@@ -135,6 +135,19 @@ public static class RetrievalMetrics
 
         // Up to 64 ranks the duplicate set is a tiny linear scan over a pooled string array, so a
         // normal top-10 query pays no HashSet. The array is cleared on return: it holds document ids.
+        double dcg = ScoreDcg(retrievedIds, graded, k, gain);
+
+        double idcg = IdealDcg(graded, k, gain, positiveCount);
+
+        return idcg == 0 ? 0 : dcg / idcg;
+    }
+
+    private static double ScoreDcg(
+        IReadOnlyCollection<string> retrievedIds,
+        IReadOnlyDictionary<string, double> graded,
+        int k,
+        NdcgGain gain)
+    {
         string[]? rentedSeen = k <= 64 ? ArrayPool<string>.Shared.Rent(k) : null;
         var seen = new SeenIds(
             rentedSeen is null ? default : rentedSeen.AsSpan(0, k),
@@ -166,9 +179,7 @@ public static class RetrievalMetrics
             }
         }
 
-        double idcg = IdealDcg(graded, k, gain, positiveCount);
-
-        return idcg == 0 ? 0 : dcg / idcg;
+        return dcg;
     }
 
     private static int ValidateAndCountPositive(IReadOnlyDictionary<string, double> gradedRelevance)

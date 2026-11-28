@@ -190,7 +190,7 @@ public sealed class LanguageAwareTokenizer : ITokenizer
         if (letterCount < 2)
             return (0, 0);
 
-        int capacity = NextPowerOfTwo(Math.Max(16, letterCount * 3 + 1));
+        int capacity = NextPowerOfTwo(Math.Max(16, (letterCount * 3) + 1));
         ulong[] rentedKeys = ArrayPool<ulong>.Shared.Rent(capacity);
         int[] rentedCounts = ArrayPool<int>.Shared.Rent(capacity);
 

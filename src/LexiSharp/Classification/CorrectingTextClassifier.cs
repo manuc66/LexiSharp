@@ -130,19 +130,7 @@ public sealed class CorrectingTextClassifier : ITextClassifier
                 continue;
             }
 
-            string? replacement = null;
-
-            if (!_vocabulary.Contains(span.Term)
-                && IsCorrectable(span.Term)
-                && (!_excludeIdentifiers || !IsEmbeddedInIdentifier(text, span)))
-            {
-                IReadOnlyList<(string Term, double Weight)> candidates = _corrector.Correct(span.Term);
-                if (candidates.Count > 0
-                    && !string.Equals(candidates[0].Term, span.Term, StringComparison.Ordinal))
-                {
-                    replacement = ApplyCase(text.AsSpan(span.Start, span.Length), candidates[0].Term);
-                }
-            }
+            string? replacement = ResolveReplacement(text, span);
 
             if (replacement is null)
             {
@@ -166,6 +154,32 @@ public sealed class CorrectingTextClassifier : ITextClassifier
 
         builder.Append(text, cursor, text.Length - cursor);
         return (builder.ToString(), true);
+    }
+
+    /// <summary>
+    /// Returns the case-preserving replacement for one span, or null when the term is known, not
+    /// correctable, embedded in an identifier, or the corrector has nothing different to offer.
+    /// </summary>
+    private string? ResolveReplacement(string text, TokenSpan span)
+    {
+        if (_vocabulary.Contains(span.Term) || !IsCorrectable(span.Term))
+        {
+            return null;
+        }
+
+        if (_excludeIdentifiers && IsEmbeddedInIdentifier(text, span))
+        {
+            return null;
+        }
+
+        IReadOnlyList<(string Term, double Weight)> candidates = _corrector.Correct(span.Term);
+        if (candidates.Count == 0
+            || string.Equals(candidates[0].Term, span.Term, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        return ApplyCase(text.AsSpan(span.Start, span.Length), candidates[0].Term);
     }
 
     private bool IsCorrectable(string term)

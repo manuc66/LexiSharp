@@ -145,7 +145,7 @@ public class HotPathAllocationTests
         var documents = new SearchDocument[64];
         for (int i = 0; i < documents.Length; i++)
         {
-            var text = string.Join(' ', Enumerable.Range(0, 6).Select(j => words[(i * 3 + j) % words.Length]));
+            var text = string.Join(' ', Enumerable.Range(0, 6).Select(j => words[((i * 3) + j) % words.Length]));
             documents[i] = new SearchDocument("doc-" + i, text, Category: categories[i % categories.Length]);
         }
 

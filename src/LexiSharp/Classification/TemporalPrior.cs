@@ -180,7 +180,7 @@ public class TemporalPrior : ITemporalPriorSource, ITextPriorSource
                 int count = categoryCounts is not null && categoryCounts.TryGetValue(category, out int c)
                     ? c
                     : 0;
-                double probability = (count + alpha) / (total + categories.Count * alpha);
+                double probability = (count + alpha) / (total + (categories.Count * alpha));
                 values[index++] = new TextEvidence(category, Math.Log(probability <= 0 ? 1e-12 : probability));
             }
 
