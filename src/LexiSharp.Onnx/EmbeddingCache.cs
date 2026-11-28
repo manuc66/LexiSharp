@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
@@ -209,14 +210,43 @@ public class PersistentEmbeddingCache : IEmbeddingProvider, IDisposable
 
     private static string Hash(string text, EmbeddingUse use)
     {
-        byte[] bytes = SHA256.HashData(Encoding.UTF8.GetBytes(text + "\u0000" + use));
-        return Convert.ToHexString(bytes);
+        // Same bytes the previous `text + "\0" + use` key produced — the cache format is unchanged —
+        // without the concatenated string, the temporary byte[] and the intermediate hex string.
+        ReadOnlySpan<char> tag = use == EmbeddingUse.Query ? "Query" : "Passage";
+        int textByteCount = Encoding.UTF8.GetByteCount(text);
+        int tagByteCount = Encoding.UTF8.GetByteCount(tag);
+        int total = textByteCount + 1 + tagByteCount;
+
+        byte[]? rented = null;
+        Span<byte> buffer = total <= 512
+            ? stackalloc byte[total]
+            : (rented = ArrayPool<byte>.Shared.Rent(total));
+
+        try
+        {
+            int written = Encoding.UTF8.GetBytes(text, buffer);
+            buffer[written] = 0;
+            Encoding.UTF8.GetBytes(tag, buffer[(written + 1)..]);
+
+            Span<byte> hash = stackalloc byte[32];
+            SHA256.HashData(buffer[..total], hash);
+
+            Span<char> hex = stackalloc char[64];
+            Convert.TryToHexString(hash, hex, out _);
+            return new string(hex);
+        }
+        finally
+        {
+            if (rented is not null)
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+            }
+        }
     }
 }
 
 /// <summary>
-/// Backwards-friendly alias for <see cref="PersistentEmbeddingCache"/>, matching the name used by
-/// LegacyCaller's original implementation.
+/// Backwards-friendly alias for <see cref="PersistentEmbeddingCache"/>.
 /// </summary>
 [System.Diagnostics.CodeAnalysis.RequiresUnreferencedCode("JSON serialization of the embedding cache requires unreferenced code.")]
 [System.Diagnostics.CodeAnalysis.RequiresDynamicCode("JSON serialization of the embedding cache requires dynamic code.")]

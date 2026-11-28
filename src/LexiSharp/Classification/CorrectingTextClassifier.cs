@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 using LexiSharp.Core;
 using LexiSharp.Linguistics;
@@ -24,14 +25,16 @@ namespace LexiSharp.Classification;
 /// </remarks>
 public sealed class CorrectingTextClassifier : ITextClassifier
 {
-    private static readonly char[] IdentifierSeparators = ['/', '\\', '~', '.', ':', '-', '_'];
+    private static readonly SearchValues<char> IdentifierSeparators =
+        SearchValues.Create("/\\~.:-_");
 
     private readonly ITextClassifier _inner;
     private readonly ITermCorrector _corrector;
     private readonly ISpanTokenizer _tokenizer;
     private readonly IReadOnlySet<string> _vocabulary;
-    private readonly Func<string, bool> _correctable;
+    private readonly Func<string, bool>? _correctable;
     private readonly double _minimumGain;
+    private readonly int _minimumLength;
     private readonly bool _excludeIdentifiers;
 
     /// <summary>Wraps <paramref name="inner"/> with correction over <paramref name="vocabulary"/>.</summary>
@@ -62,9 +65,9 @@ public sealed class CorrectingTextClassifier : ITextClassifier
         _corrector = corrector;
         _tokenizer = tokenizer ?? Tokenizer.Default;
         _vocabulary = new HashSet<string>(vocabulary, StringComparer.Ordinal);
-        _correctable = correctable ?? (term =>
-            term.Length >= minimumLength && term.All(char.IsLetter));
+        _correctable = correctable;
         _minimumGain = minimumGain;
+        _minimumLength = minimumLength;
         _excludeIdentifiers = excludeIdentifiers;
     }
 
@@ -113,12 +116,13 @@ public sealed class CorrectingTextClassifier : ITextClassifier
     private (string Text, bool Changed) Correct(string text)
     {
         IReadOnlyList<TokenSpan> spans = _tokenizer.TokenizeWithSpans(text);
-        var builder = new StringBuilder(text.Length);
+        StringBuilder? builder = null;
         int cursor = 0;
-        bool changed = false;
 
-        foreach (TokenSpan span in spans)
+        for (int i = 0; i < spans.Count; i++)
         {
+            TokenSpan span = spans[i];
+
             // N-gram tokenizers emit overlapping spans; only a span that starts at or after the
             // cursor can be replaced without rewriting text an earlier span already covered.
             if (span.Start < cursor)
@@ -126,11 +130,10 @@ public sealed class CorrectingTextClassifier : ITextClassifier
                 continue;
             }
 
-            builder.Append(text, cursor, span.Start - cursor);
-            string replacement = span.Term;
+            string? replacement = null;
 
             if (!_vocabulary.Contains(span.Term)
-                && _correctable(span.Term)
+                && IsCorrectable(span.Term)
                 && (!_excludeIdentifiers || !IsEmbeddedInIdentifier(text, span)))
             {
                 IReadOnlyList<(string Term, double Weight)> candidates = _corrector.Correct(span.Term);
@@ -138,16 +141,54 @@ public sealed class CorrectingTextClassifier : ITextClassifier
                     && !string.Equals(candidates[0].Term, span.Term, StringComparison.Ordinal))
                 {
                     replacement = ApplyCase(text.AsSpan(span.Start, span.Length), candidates[0].Term);
-                    changed = true;
                 }
             }
 
+            if (replacement is null)
+            {
+                // Nothing to rewrite here. Keep the cursor moving so a later span can replace its
+                // own slice, but do not materialize a builder for text that is returned unchanged.
+                builder?.Append(text, cursor, span.Start - cursor + span.Length);
+                cursor = span.Start + span.Length;
+                continue;
+            }
+
+            builder ??= new StringBuilder(text.Length);
+            builder.Append(text, cursor, span.Start - cursor);
             builder.Append(replacement);
             cursor = span.Start + span.Length;
         }
 
+        if (builder is null)
+        {
+            return (text, false);
+        }
+
         builder.Append(text, cursor, text.Length - cursor);
-        return (builder.ToString(), changed);
+        return (builder.ToString(), true);
+    }
+
+    private bool IsCorrectable(string term)
+    {
+        if (_correctable is not null)
+        {
+            return _correctable(term);
+        }
+
+        if (term.Length < _minimumLength)
+        {
+            return false;
+        }
+
+        foreach (char c in term)
+        {
+            if (!char.IsLetter(c))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static bool IsEmbeddedInIdentifier(string text, TokenSpan span)
@@ -155,8 +196,8 @@ public sealed class CorrectingTextClassifier : ITextClassifier
         int before = span.Start - 1;
         int after = span.Start + span.Length;
 
-        return (before >= 0 && Array.IndexOf(IdentifierSeparators, text[before]) >= 0)
-            || (after < text.Length && Array.IndexOf(IdentifierSeparators, text[after]) >= 0);
+        return (before >= 0 && IdentifierSeparators.Contains(text[before]))
+            || (after < text.Length && IdentifierSeparators.Contains(text[after]));
     }
 
     private static string ApplyCase(ReadOnlySpan<char> original, string replacement)
@@ -183,7 +224,11 @@ public sealed class CorrectingTextClassifier : ITextClassifier
 
         if (char.IsUpper(original[0]))
         {
-            return char.ToUpperInvariant(replacement[0]) + replacement[1..];
+            return string.Create(replacement.Length, replacement, static (destination, source) =>
+            {
+                destination[0] = char.ToUpperInvariant(source[0]);
+                source.AsSpan(1).CopyTo(destination[1..]);
+            });
         }
 
         return replacement;

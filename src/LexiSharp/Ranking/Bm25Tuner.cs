@@ -161,14 +161,28 @@ public static class Bm25Tuner
         var engine = new RankedTextSearchEngine(index, scorer);
 
         double[] ndcgs = new double[queries.Length];
+        var retrieved = new List<string>(Math.Max(0, k));
+
         for (int i = 0; i < queries.Length; i++)
         {
-            var results = engine.Search(queries[i].Query, new SearchOptions(Limit: k));
-            var retrieved = results.Select(r => r.DocumentId).ToList();
+            IReadOnlyList<SearchResult> results = engine.Search(queries[i].Query, new SearchOptions(Limit: k));
+            retrieved.Clear();
+            for (int r = 0; r < results.Count; r++)
+            {
+                retrieved.Add(results[r].DocumentId);
+            }
+
             ndcgs[i] = RetrievalMetrics.NdcgAtK(retrieved, queries[i].Relevance, k);
         }
 
-        double mean = ndcgs.Average();
+        double mean = 0;
+        for (int i = 0; i < ndcgs.Length; i++)
+        {
+            mean += ndcgs[i];
+        }
+
+        mean /= ndcgs.Length;
+
         (double lower, double upper) = BootstrapInterval(ndcgs, resamples);
         return new TuningPoint(k1, b, mean, lower, upper, ndcgs);
     }
@@ -184,10 +198,17 @@ public static class Bm25Tuner
         var engine = new RankedTextSearchEngine(index, scorer);
 
         double total = 0;
+        var retrieved = new List<string>(Math.Max(0, k));
+
         for (int i = 0; i < queries.Length; i++)
         {
-            var results = engine.Search(queries[i].Query, new SearchOptions(Limit: k));
-            var retrieved = results.Select(r => r.DocumentId).ToList();
+            IReadOnlyList<SearchResult> results = engine.Search(queries[i].Query, new SearchOptions(Limit: k));
+            retrieved.Clear();
+            for (int r = 0; r < results.Count; r++)
+            {
+                retrieved.Add(results[r].DocumentId);
+            }
+
             total += RetrievalMetrics.NdcgAtK(retrieved, queries[i].Relevance, k);
         }
 

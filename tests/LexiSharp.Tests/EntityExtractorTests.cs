@@ -29,4 +29,28 @@ public class EntityExtractorTests
         var result = extractor.Extract("hello world");
         Assert.Empty(result.Entities);
     }
+
+    [Fact]
+    public void ManyEntities_AreSortedStablyAndDeduplicated()
+    {
+        var entities = new List<ExtractedEntity>();
+        for (int i = 0; i < 200; i++)
+        {
+            entities.Add(new ExtractedEntity("t", "v" + i, (i * 7) % 200, 1));
+        }
+
+        var extractor = new EntityExtractor(new IEntityPattern[] { new ListPattern(entities) });
+        var result = extractor.Extract("x").Entities;
+
+        Assert.Equal(200, result.Count);
+        for (int i = 0; i < result.Count; i++)
+        {
+            Assert.Equal(i, result[i].Start);
+        }
+    }
+
+    private sealed class ListPattern(IReadOnlyList<ExtractedEntity> entities) : IEntityPattern
+    {
+        public IReadOnlyList<ExtractedEntity> Match(EntityExtractionRequest request) => entities;
+    }
 }

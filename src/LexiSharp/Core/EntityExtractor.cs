@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text.RegularExpressions;
 
 namespace LexiSharp.Core;
@@ -64,28 +65,106 @@ public sealed class EntityExtractor
 
         foreach (IEntityPattern pattern in _patterns)
         {
-            entities.AddRange(pattern.Match(request));
+            IReadOnlyList<ExtractedEntity> matched = pattern.Match(request);
+            for (int i = 0; i < matched.Count; i++)
+            {
+                entities.Add(matched[i]);
+            }
         }
 
         if (_ner is not null)
         {
-            entities.AddRange(_ner.Recognize(request.Text));
+            IReadOnlyList<ExtractedEntity> recognized = _ner.Recognize(request.Text);
+            for (int i = 0; i < recognized.Count; i++)
+            {
+                entities.Add(recognized[i]);
+            }
+        }
+
+        // Stable sort by (start, length): insertion sort below a small bound, a pooled keyed sort
+        // above it. The entity count is the number of matches in one text, usually tiny, but a
+        // pathological text must not turn the sort quadratically.
+        if (entities.Count <= 64)
+        {
+            SortSmall(entities);
+        }
+        else
+        {
+            SortLarge(entities);
         }
 
         // Deduplicate overlapping spans, keeping the first (shortest first within the same start).
-        var deduped = new List<ExtractedEntity>();
-        foreach (ExtractedEntity entity in entities.OrderBy(e => e.Start).ThenBy(e => e.Length))
+        // The accepted spans are sorted and disjoint, so only the last accepted end can overlap
+        // the next candidate; checking every accepted span would be quadratic for no gain.
+        var deduped = new List<ExtractedEntity>(entities.Count);
+        int lastEnd = -1;
+
+        foreach (ExtractedEntity entity in entities)
         {
-            bool overlaps = deduped.Any(existing =>
-                entity.Start < existing.Start + existing.Length &&
-                existing.Start < entity.Start + entity.Length);
-            if (!overlaps)
+            if (entity.Start >= lastEnd)
             {
                 deduped.Add(entity);
+                lastEnd = entity.Start + entity.Length;
             }
         }
 
         return new EntityExtractionResult(deduped);
+    }
+
+    private static bool ComesBefore(ExtractedEntity left, ExtractedEntity right) =>
+        left.Start < right.Start
+        || (left.Start == right.Start && left.Length < right.Length);
+
+    private static void SortSmall(List<ExtractedEntity> entities)
+    {
+        for (int i = 1; i < entities.Count; i++)
+        {
+            ExtractedEntity current = entities[i];
+            int j = i - 1;
+
+            while (j >= 0 && ComesBefore(current, entities[j]))
+            {
+                entities[j + 1] = entities[j];
+                j--;
+            }
+
+            entities[j + 1] = current;
+        }
+    }
+
+    private static void SortLarge(List<ExtractedEntity> entities)
+    {
+        var keyed = ArrayPool<(ExtractedEntity Entity, int Index)>.Shared.Rent(entities.Count);
+
+        try
+        {
+            for (int i = 0; i < entities.Count; i++)
+            {
+                keyed[i] = (entities[i], i);
+            }
+
+            keyed.AsSpan(0, entities.Count).Sort(static (left, right) =>
+            {
+                int byStart = left.Entity.Start.CompareTo(right.Entity.Start);
+                if (byStart != 0)
+                {
+                    return byStart;
+                }
+
+                int byLength = left.Entity.Length.CompareTo(right.Entity.Length);
+                return byLength != 0 ? byLength : left.Index.CompareTo(right.Index);
+            });
+
+            for (int i = 0; i < entities.Count; i++)
+            {
+                entities[i] = keyed[i].Entity;
+            }
+        }
+        finally
+        {
+            keyed.AsSpan(0, entities.Count).Clear();
+            ArrayPool<(ExtractedEntity Entity, int Index)>.Shared.Return(keyed);
+        }
     }
 
     /// <summary>Convenience overload for a raw text.</summary>
@@ -117,12 +196,13 @@ public sealed class RegexEntityPattern : IEntityPattern
         ArgumentNullException.ThrowIfNull(request);
 
         var results = new List<ExtractedEntity>();
-        foreach (Match match in _regex.Matches(request.Text))
+        foreach (ValueMatch match in _regex.EnumerateMatches(request.Text))
         {
-            if (match.Success)
-            {
-                results.Add(new ExtractedEntity(Type, match.Value, match.Index, match.Length));
-            }
+            results.Add(new ExtractedEntity(
+                Type,
+                request.Text.Substring(match.Index, match.Length),
+                match.Index,
+                match.Length));
         }
 
         return results;

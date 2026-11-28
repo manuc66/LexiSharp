@@ -108,15 +108,20 @@ public static class FusionWeightTuner
 
             var merger = new LearnedFusionMerger((double[])weights.Clone());
             double[] ndcgs = new double[queries.Length];
+            var retrieved = new List<string>(Math.Max(0, k));
 
             for (int q = 0; q < queries.Length; q++)
             {
-                var merged = merger.Merge(queries[q].PerEngineResults, string.Empty);
-                var retrieved = merged.Select(r => r.DocumentId).Take(k).ToList();
+                IReadOnlyList<SearchResult> merged = merger.Merge(queries[q].PerEngineResults, string.Empty);
+                FillTopDocumentIds(merged, retrieved, k);
                 ndcgs[q] = RetrievalMetrics.NdcgAtK(retrieved, queries[q].Relevance, k);
             }
 
-            grid.Add(new TuningPoint((double[])weights.Clone(), ndcgs.Average(), ndcgs));
+            double mean = 0;
+            for (int q = 0; q < ndcgs.Length; q++)
+                mean += ndcgs[q];
+
+            grid.Add(new TuningPoint((double[])weights.Clone(), mean / ndcgs.Length, ndcgs));
         }
 
         TuningPoint best = grid.OrderByDescending(p => p.MeanNdcg).First();
@@ -165,22 +170,35 @@ public static class FusionWeightTuner
         }
 
         // Equal weights baseline.
-        var equalWeights = Enumerable.Repeat(1.0, engineCount).ToArray();
+        var equalWeights = new double[engineCount];
+        Array.Fill(equalWeights, 1.0);
         var equalMerger = new LearnedFusionMerger(equalWeights);
         double[] equalNdcgs = new double[queries.Length];
+        var equalRetrieved = new List<string>(Math.Max(0, k));
         for (int q = 0; q < queries.Length; q++)
         {
-            var merged = equalMerger.Merge(queries[q].PerEngineResults, string.Empty);
-            var retrieved = merged.Select(r => r.DocumentId).Take(k).ToList();
-            equalNdcgs[q] = RetrievalMetrics.NdcgAtK(retrieved, queries[q].Relevance, k);
+            IReadOnlyList<SearchResult> merged = equalMerger.Merge(queries[q].PerEngineResults, string.Empty);
+            FillTopDocumentIds(merged, equalRetrieved, k);
+            equalNdcgs[q] = RetrievalMetrics.NdcgAtK(equalRetrieved, queries[q].Relevance, k);
         }
-        double equalMean = equalNdcgs.Average();
+
+        double equalMean = 0;
+        for (int q = 0; q < equalNdcgs.Length; q++)
+            equalMean += equalNdcgs[q];
+        equalMean /= equalNdcgs.Length;
 
         double[] deltas = new double[best.PerQueryNdcg.Length];
+        int positiveDeltas = 0;
+        double deltaMean = 0;
         for (int i = 0; i < deltas.Length; i++)
+        {
             deltas[i] = best.PerQueryNdcg[i] - equalNdcgs[i];
+            deltaMean += deltas[i];
+            if (deltas[i] > 0)
+                positiveDeltas++;
+        }
 
-        bool significant = deltas.Average() > 0 && deltas.Count(d => d > 0) > deltas.Length / 2;
+        bool significant = deltaMean > 0 && positiveDeltas > deltas.Length / 2;
 
         return new TuningResult(
             best.Weights,
@@ -198,20 +216,54 @@ public static class FusionWeightTuner
     {
         var merger = new LearnedFusionMerger((double[])weights.Clone());
         double[] ndcgs = new double[queries.Length];
+        var retrieved = new List<string>(Math.Max(0, k));
+
         for (int q = 0; q < queries.Length; q++)
         {
-            var merged = merger.Merge(queries[q].PerEngineResults, string.Empty);
-            var retrieved = merged.Select(r => r.DocumentId).Take(k).ToList();
+            IReadOnlyList<SearchResult> merged = merger.Merge(queries[q].PerEngineResults, string.Empty);
+            FillTopDocumentIds(merged, retrieved, k);
             ndcgs[q] = RetrievalMetrics.NdcgAtK(retrieved, queries[q].Relevance, k);
         }
 
-        return new TuningPoint((double[])weights.Clone(), ndcgs.Average(), ndcgs);
+        double mean = 0;
+        for (int q = 0; q < ndcgs.Length; q++)
+            mean += ndcgs[q];
+
+        return new TuningPoint((double[])weights.Clone(), mean / ndcgs.Length, ndcgs);
     }
 
     private static double MeanNdcg(
         (IReadOnlyList<IReadOnlyList<SearchResult>> PerEngineResults, IReadOnlyDictionary<string, double> Relevance)[] queries,
         int k,
-        double[] weights) => Evaluate(queries, k, weights).MeanNdcg;
+        double[] weights)
+    {
+        var merger = new LearnedFusionMerger((double[])weights.Clone());
+        var retrieved = new List<string>(Math.Max(0, k));
+        double total = 0;
+
+        for (int q = 0; q < queries.Length; q++)
+        {
+            IReadOnlyList<SearchResult> merged = merger.Merge(queries[q].PerEngineResults, string.Empty);
+            FillTopDocumentIds(merged, retrieved, k);
+            total += RetrievalMetrics.NdcgAtK(retrieved, queries[q].Relevance, k);
+        }
+
+        return total / queries.Length;
+    }
+
+    private static void FillTopDocumentIds(
+        IReadOnlyList<SearchResult> merged,
+        List<string> destination,
+        int k)
+    {
+        destination.Clear();
+        int count = Math.Min(merged.Count, k);
+
+        for (int i = 0; i < count; i++)
+        {
+            destination.Add(merged[i].DocumentId);
+        }
+    }
 
     private static double GoldenSection(Func<double, double> f, double lo, double hi)
     {

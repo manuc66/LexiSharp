@@ -212,31 +212,28 @@ public sealed class AdaptiveClassifier : ITextClassifier
         }
 
         int tail = Math.Min(currentOnly, candidateOnly);
-        double sum = 0;
-        for (int k = 0; k <= tail; k++)
+
+        // The tail probability of Binomial(n, 1/2) is summed from the tail in log space. The old
+        // shape computed C(n, k) for every k and divided by 2^n, which is O(n²) and overflows to
+        // infinity for n > 1023 — a large, balanced validation set then looked significant.
+        double logTerm = 0;
+        for (int i = 1; i <= tail; i++)
         {
-            sum += BinomialCoefficient(n, k);
+            logTerm += Math.Log(n - tail + i) - Math.Log(i);
         }
 
-        double p = 2.0 * sum / Math.Pow(2.0, n);
+        double term = Math.Exp(logTerm - (n * Math.Log(2.0)));
+        double sum = term;
+
+        for (int k = tail; k > 0; k--)
+        {
+            // pmf(k - 1) = pmf(k) * k / (n - k + 1).
+            term *= k / (double)(n - k + 1);
+            sum += term;
+        }
+
+        double p = 2.0 * sum;
         return Math.Min(1.0, p);
-    }
-
-    private static double BinomialCoefficient(int n, int k)
-    {
-        if (k < 0 || k > n)
-        {
-            return 0;
-        }
-
-        k = Math.Min(k, n - k);
-        double result = 1;
-        for (int i = 1; i <= k; i++)
-        {
-            result *= (n - k + i) / (double)i;
-        }
-
-        return result;
     }
 
     private static double Accuracy(ITextClassifier classifier, IReadOnlyList<SearchDocument> documents)

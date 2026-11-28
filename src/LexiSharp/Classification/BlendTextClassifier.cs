@@ -493,14 +493,20 @@ public sealed class BlendTextClassifier : ITextClassifier, IIncrementalTextClass
         }
 
         string? bestCategory = results.Count > 0 ? results[0].Category : null;
-        var termWeights = new Dictionary<string, double>(StringComparer.Ordinal);
-        var dominantLanes = new Dictionary<string, string>(StringComparer.Ordinal);
+        var termWeights = new Dictionary<string, (double Weight, string? Lane)>(StringComparer.Ordinal);
         double positiveTotal = 0;
 
         if (bestCategory is not null)
         {
-            foreach (string token in _tokenizer.Tokenize(text).Distinct(StringComparer.Ordinal))
+            foreach (string token in _tokenizer.Tokenize(text))
             {
+                // The accumulator doubles as the seen-set: a term already stored is not scored
+                // again by every lane.
+                if (termWeights.ContainsKey(token))
+                {
+                    continue;
+                }
+
                 double aggregate = 0;
                 double strongest = 0;
                 string? strongestLane = null;
@@ -522,12 +528,7 @@ public sealed class BlendTextClassifier : ITextClassifier, IIncrementalTextClass
 
                 if (aggregate != 0)
                 {
-                    termWeights[token] = aggregate;
-                    if (strongestLane is not null)
-                    {
-                        dominantLanes[token] = strongestLane;
-                    }
-
+                    termWeights[token] = (aggregate, strongestLane);
                     if (aggregate > 0)
                     {
                         positiveTotal += aggregate;
@@ -536,36 +537,18 @@ public sealed class BlendTextClassifier : ITextClassifier, IIncrementalTextClass
             }
         }
 
-        var termContributions = new List<TermContribution>();
-        if (positiveTotal > 0)
+        var termContributions = new List<TermContribution>(termWeights.Count);
+        foreach ((string token, (double weight, string? lane)) in termWeights)
         {
-            foreach ((string token, double weight) in termWeights)
+            termContributions.Add(new TermContribution(
+                token,
+                TermFrequency: 0,
+                DocumentFrequency: 0,
+                InverseDocumentFrequency: 0,
+                Score: positiveTotal > 0 ? weight / positiveTotal : weight)
             {
-                termContributions.Add(new TermContribution(
-                    token,
-                    TermFrequency: 0,
-                    DocumentFrequency: 0,
-                    InverseDocumentFrequency: 0,
-                    Score: weight / positiveTotal)
-                {
-                    Lane = dominantLanes.GetValueOrDefault(token),
-                });
-            }
-        }
-        else
-        {
-            foreach ((string token, double weight) in termWeights)
-            {
-                termContributions.Add(new TermContribution(
-                    token,
-                    TermFrequency: 0,
-                    DocumentFrequency: 0,
-                    InverseDocumentFrequency: 0,
-                    Score: weight)
-                {
-                    Lane = dominantLanes.GetValueOrDefault(token),
-                });
-            }
+                Lane = lane,
+            });
         }
 
         return new ClassificationExplanation(

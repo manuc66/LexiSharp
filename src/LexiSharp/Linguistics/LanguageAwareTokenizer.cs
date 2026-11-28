@@ -1,4 +1,4 @@
-using System.Globalization;
+using System.Buffers;
 
 namespace LexiSharp.Linguistics;
 
@@ -7,12 +7,56 @@ namespace LexiSharp.Linguistics;
 /// language guess, so mixed-language corpora can use a French stemmer on French text and an
 /// English one on English text.
 /// </summary>
+/// <remarks>
+/// The built-in <see cref="DetectFrenchEnglish(string)"/> detection is allocation-free: it counts
+/// character n-grams in a pooled open-addressing table instead of building a dictionary of
+/// substrings, and compares against profiles whose norms are computed once.
+/// </remarks>
 public sealed class LanguageAwareTokenizer : ITokenizer
 {
+    private static readonly string[] FrenchMarkers =
+    [
+        " le ", " la ", " les ", " de ", " des ", " et ", " est ", " dans ", " pour ",
+        " avec ", " sur ", " une ", " un ", " du ", " au ", " aux ", " que ", " qui ",
+        " sont ", " mais ", " ou ", " où ", " très ", " être ", " avoir ",
+    ];
+
+    private static readonly string[] EnglishMarkers =
+    [
+        " the ", " and ", " of ", " to ", " in ", " is ", " are ", " for ", " with ",
+        " on ", " at ", " by ", " this ", " that ", " these ", " those ", " be ", " have ",
+    ];
+
+    /// <summary>
+    /// The accented French letters in both cases, as a vectorized search set. The marker path used
+    /// to lowercase the whole text and test each accent with <c>Contains</c>.
+    /// </summary>
+    private static readonly SearchValues<char> FrenchAccentChars =
+        SearchValues.Create("éèàçùôîëÉÈÀÇÙÔÎË");
+
+    private static readonly Dictionary<ulong, double> FrenchProfile = BuildProfile(
+        "le la les de des du et est dans pour avec sur une un que qui sont mais ou très être avoir " +
+        "ce cette ces il elle nous vous ils elles pas plus comme aussi tout faire dire voir savoir " +
+        "pouvoir vouloir devoir prendre donner aller venir partir rester trouver penser demander " +
+        "réponse question travail journée semaine année aujourd'hui demain hier matin soir");
+
+    private static readonly Dictionary<ulong, double> EnglishProfile = BuildProfile(
+        "the and of to in is are for with on at by this that these those be have has had do does did " +
+        "will would can could should may might must shall not no yes all any some more most other " +
+        "such only own same so than too very just because as until while about against between " +
+        "through during before after above below from up down out off over under again further " +
+        "then once here there when where why how");
+
+    private static readonly double FrenchProfileNorm = ProfileNorm(FrenchProfile);
+    private static readonly double EnglishProfileNorm = ProfileNorm(EnglishProfile);
+
+    private const int MaxAnalysedLetters = 2000;
+
     private readonly ITokenizer _defaultTokenizer;
     private readonly ITokenizer _alternateTokenizer;
     private readonly Func<string, string> _detectLanguage;
     private readonly string _alternateLanguage;
+    private readonly bool _builtInDetection;
 
     /// <summary>
     /// Creates a tokenizer that uses <paramref name="alternateTokenizer"/> when
@@ -24,6 +68,16 @@ public sealed class LanguageAwareTokenizer : ITokenizer
         ITokenizer alternateTokenizer,
         Func<string, string> detectLanguage,
         string alternateLanguage = "fr")
+        : this(defaultTokenizer, alternateTokenizer, detectLanguage, alternateLanguage, builtInDetection: false)
+    {
+    }
+
+    private LanguageAwareTokenizer(
+        ITokenizer defaultTokenizer,
+        ITokenizer alternateTokenizer,
+        Func<string, string> detectLanguage,
+        string alternateLanguage,
+        bool builtInDetection)
     {
         ArgumentNullException.ThrowIfNull(defaultTokenizer);
         ArgumentNullException.ThrowIfNull(alternateTokenizer);
@@ -33,155 +87,307 @@ public sealed class LanguageAwareTokenizer : ITokenizer
         _alternateTokenizer = alternateTokenizer;
         _detectLanguage = detectLanguage;
         _alternateLanguage = alternateLanguage;
+        _builtInDetection = builtInDetection;
     }
 
     /// <summary>Uses a built-in heuristic (French vs English) to pick between two tokenizers.</summary>
     public static LanguageAwareTokenizer FrenchEnglish(ITokenizer english, ITokenizer french) =>
-        new(english, french, DetectFrenchEnglish, "fr");
+        new(english, french, DetectFrenchEnglish, "fr", builtInDetection: true);
 
     /// <summary>
     /// Detects French vs English using character n-gram profiles (n = 2 and 3), falling back to
     /// a function-word/accents heuristic for very short texts.
     /// </summary>
-    public static string DetectFrenchEnglish(string text)
+    public static string DetectFrenchEnglish(string text) => DetectFrenchEnglish(text.AsSpan());
+
+    internal static string DetectFrenchEnglish(ReadOnlySpan<char> text)
     {
-        if (string.IsNullOrWhiteSpace(text))
+        int firstNonWhitespace = 0;
+        while (firstNonWhitespace < text.Length && char.IsWhiteSpace(text[firstNonWhitespace]))
+            firstNonWhitespace++;
+
+        if (firstNonWhitespace == text.Length)
             return "en";
 
-        string lower = text.ToLowerInvariant();
-
         // Short titles ("IP-1883 fix") are too sparse for n-gram profiles: use markers.
-        if (lower.Length < 20)
-        {
-            return DetectByMarkers(lower);
-        }
+        if (text.Length < 20)
+            return DetectByMarkers(text);
 
-        Dictionary<string, double> inputProfile = BuildProfile(lower);
-        double frenchSimilarity = ProfileSimilarity(inputProfile, FrenchProfile);
-        double englishSimilarity = ProfileSimilarity(inputProfile, EnglishProfile);
+        double frenchSimilarity;
+        double englishSimilarity;
+
+        (frenchSimilarity, englishSimilarity) = ProfileSimilarities(text);
 
         if (Math.Abs(frenchSimilarity - englishSimilarity) < 0.02)
-        {
-            return DetectByMarkers(lower);
-        }
+            return DetectByMarkers(text);
 
         return frenchSimilarity > englishSimilarity ? "fr" : "en";
     }
 
-    private static string DetectByMarkers(string lower)
+    private static string DetectByMarkers(ReadOnlySpan<char> text)
     {
-        if (lower.Contains('é') || lower.Contains('è') || lower.Contains('à') || lower.Contains('ç') ||
-            lower.Contains('ù') || lower.Contains('ô') || lower.Contains('î') || lower.Contains('ë'))
+        if (text.IndexOfAny(FrenchAccentChars) >= 0)
             return "fr";
 
-        string[] frenchMarkers =
-        [
-            " le ", " la ", " les ", " de ", " des ", " et ", " est ", " dans ", " pour ",
-            " avec ", " sur ", " une ", " un ", " du ", " au ", " aux ", " que ", " qui ",
-            " sont ", " mais ", " ou ", " où ", " très ", " être ", " avoir ",
-        ];
-
-        string[] englishMarkers =
-        [
-            " the ", " and ", " of ", " to ", " in ", " is ", " are ", " for ", " with ",
-            " on ", " at ", " by ", " this ", " that ", " these ", " those ", " be ", " have ",
-        ];
-
         int frenchScore = 0;
-        int englishScore = 0;
-        foreach (string marker in frenchMarkers)
+        foreach (string marker in FrenchMarkers)
         {
-            if (lower.Contains(marker))
-            {
+            if (text.Contains(marker, StringComparison.OrdinalIgnoreCase))
                 frenchScore++;
-            }
         }
 
-        foreach (string marker in englishMarkers)
+        int englishScore = 0;
+        foreach (string marker in EnglishMarkers)
         {
-            if (lower.Contains(marker))
-            {
+            if (text.Contains(marker, StringComparison.OrdinalIgnoreCase))
                 englishScore++;
-            }
         }
 
         return frenchScore > englishScore ? "fr" : "en";
     }
 
-    private static double ProfileSimilarity(Dictionary<string, double> input, IReadOnlyDictionary<string, double> profile)
+    private static bool ContainsLowercased(ReadOnlySpan<char> text, string marker)
     {
-        double dot = 0;
-        double normInput = 0;
-        double normProfile = 0;
+        if (marker.Length == 0)
+            return true;
 
-        foreach ((string gram, double value) in input)
+        for (int start = 0; start + marker.Length <= text.Length; start++)
         {
-            normInput += value * value;
-            if (profile.TryGetValue(gram, out double reference))
+            int offset = 0;
+            while (offset < marker.Length
+                && char.ToLowerInvariant(text[start + offset]) == marker[offset])
             {
-                dot += value * reference;
+                offset++;
             }
+
+            if (offset == marker.Length)
+                return true;
         }
 
-        foreach (double value in profile.Values)
-        {
-            normProfile += value * value;
-        }
-
-        if (normInput <= 0 || normProfile <= 0)
-        {
-            return 0;
-        }
-
-        return dot / (Math.Sqrt(normInput) * Math.Sqrt(normProfile));
+        return false;
     }
 
-    private static Dictionary<string, double> BuildProfile(string text)
+    private static bool ContainsLowercased(ReadOnlySpan<char> text, char marker)
     {
-        var profile = new Dictionary<string, double>(StringComparer.Ordinal);
-        string letters = new string(text.Where(char.IsLetter).ToArray());
-        int limit = Math.Min(letters.Length, 2000);
-
-        for (int n = 2; n <= 3; n++)
+        foreach (char c in text)
         {
-            for (int i = 0; i + n <= limit; i++)
+            if (char.ToLowerInvariant(c) == marker)
+                return true;
+        }
+
+        return false;
+    }
+
+    private static (double French, double English) ProfileSimilarities(ReadOnlySpan<char> text)
+    {
+        int letterCount = 0;
+        foreach (char c in text)
+        {
+            if (char.IsLetter(c) && ++letterCount >= MaxAnalysedLetters)
+                break;
+        }
+
+        if (letterCount < 2)
+            return (0, 0);
+
+        int capacity = NextPowerOfTwo(Math.Max(16, letterCount * 3 + 1));
+        ulong[] rentedKeys = ArrayPool<ulong>.Shared.Rent(capacity);
+        int[] rentedCounts = ArrayPool<int>.Shared.Rent(capacity);
+
+        try
+        {
+            Span<ulong> keys = rentedKeys.AsSpan(0, capacity);
+            Span<int> counts = rentedCounts.AsSpan(0, capacity);
+            keys.Clear();
+
+            int seen = 0;
+            char previous = '\0';
+            char beforePrevious = '\0';
+
+            foreach (char raw in text)
             {
-                string gram = letters.Substring(i, n);
-                profile[gram] = profile.TryGetValue(gram, out double count) ? count + 1 : 1;
+                if (!char.IsLetter(raw))
+                    continue;
+
+                char current = char.ToLowerInvariant(raw);
+
+                if (seen >= 1)
+                    AddCount(keys, counts, PackBigram(previous, current));
+
+                if (seen >= 2)
+                    AddCount(keys, counts, PackTrigram(beforePrevious, previous, current));
+
+                beforePrevious = previous;
+                previous = current;
+
+                if (++seen >= MaxAnalysedLetters)
+                    break;
             }
+
+            double frenchDot = 0;
+            double englishDot = 0;
+            double inputNorm = 0;
+
+            for (int slot = 0; slot < capacity; slot++)
+            {
+                ulong key = keys[slot];
+                if (key == 0)
+                    continue;
+
+                int count = counts[slot];
+                inputNorm += (double)count * count;
+
+                if (FrenchProfile.TryGetValue(key, out double frenchReference))
+                    frenchDot += count * frenchReference;
+
+                if (EnglishProfile.TryGetValue(key, out double englishReference))
+                    englishDot += count * englishReference;
+            }
+
+            if (inputNorm <= 0)
+                return (0, 0);
+
+            double inputNormRoot = Math.Sqrt(inputNorm);
+
+            return (
+                frenchDot / (inputNormRoot * Math.Sqrt(FrenchProfileNorm)),
+                englishDot / (inputNormRoot * Math.Sqrt(EnglishProfileNorm)));
+        }
+        finally
+        {
+            ArrayPool<ulong>.Shared.Return(rentedKeys);
+            ArrayPool<int>.Shared.Return(rentedCounts);
+        }
+    }
+
+    private static void AddCount(Span<ulong> keys, Span<int> counts, ulong key)
+    {
+        int mask = keys.Length - 1;
+        int slot = (int)(Mix(key) & (uint)mask);
+
+        while (true)
+        {
+            ulong existing = keys[slot];
+
+            if (existing == key)
+            {
+                counts[slot]++;
+                return;
+            }
+
+            if (existing == 0)
+            {
+                keys[slot] = key;
+                counts[slot] = 1;
+                return;
+            }
+
+            slot = (slot + 1) & mask;
+        }
+    }
+
+    private static int NextPowerOfTwo(int value)
+    {
+        int result = 16;
+        while (result < value)
+            result <<= 1;
+        return result;
+    }
+
+    private static ulong Mix(ulong value)
+    {
+        value ^= value >> 33;
+        value *= 0xff51afd7ed558ccdUL;
+        value ^= value >> 33;
+        return value;
+    }
+
+    private static ulong PackBigram(char first, char second) =>
+        0x8000_0000_0000_0000UL | ((ulong)(ushort)first << 16) | (ushort)second;
+
+    private static ulong PackTrigram(char first, char second, char third) =>
+        ((ulong)(ushort)first << 32) | ((ulong)(ushort)second << 16) | (ushort)third;
+
+    private static Dictionary<ulong, double> BuildProfile(string text)
+    {
+        var profile = new Dictionary<ulong, double>();
+
+        int seen = 0;
+        char previous = '\0';
+        char beforePrevious = '\0';
+
+        foreach (char raw in text)
+        {
+            if (!char.IsLetter(raw))
+                continue;
+
+            char current = char.ToLowerInvariant(raw);
+
+            if (seen >= 1)
+            {
+                ulong bigram = PackBigram(previous, current);
+                profile[bigram] = profile.TryGetValue(bigram, out double bigramCount) ? bigramCount + 1 : 1;
+            }
+
+            if (seen >= 2)
+            {
+                ulong trigram = PackTrigram(beforePrevious, previous, current);
+                profile[trigram] = profile.TryGetValue(trigram, out double trigramCount) ? trigramCount + 1 : 1;
+            }
+
+            beforePrevious = previous;
+            previous = current;
+            seen++;
         }
 
         return profile;
     }
 
-    private static readonly IReadOnlyDictionary<string, double> FrenchProfile = BuildProfile(
-        "le la les de des du et est dans pour avec sur une un que qui sont mais ou très être avoir " +
-        "ce cette ces il elle nous vous ils elles pas plus comme aussi tout faire dire voir savoir " +
-        "pouvoir vouloir devoir prendre donner aller venir partir rester trouver penser demander " +
-        "réponse question travail journée semaine année aujourd'hui demain hier matin soir");
-
-    private static readonly IReadOnlyDictionary<string, double> EnglishProfile = BuildProfile(
-        "the and of to in is are for with on at by this that these those be have has had do does did " +
-        "will would can could should may might must shall not no yes all any some more most other " +
-        "such only own same so than too very just because as until while about against between " +
-        "through during before after above below from up down out off over under again further " +
-        "then once here there when where why how");
+    private static double ProfileNorm(Dictionary<ulong, double> profile)
+    {
+        double norm = 0;
+        foreach (double value in profile.Values)
+            norm += value * value;
+        return norm;
+    }
 
     /// <inheritdoc />
     public IReadOnlyList<string> Tokenize(string text)
     {
-        ITokenizer tokenizer = _detectLanguage(text) == _alternateLanguage ? _alternateTokenizer : _defaultTokenizer;
+        if (text is null)
+        {
+            // Preserve the old null behaviour for a custom detector: it was handed the null, and the
+            // chosen tokenizer decided what to do with it. The built-in detector reads null as empty.
+            ITokenizer fallback = _detectLanguage(text!) == _alternateLanguage
+                ? _alternateTokenizer
+                : _defaultTokenizer;
+            return fallback.Tokenize(text!);
+        }
+
+        ITokenizer tokenizer = Select(text.AsSpan());
         return tokenizer.Tokenize(text);
     }
 
     /// <inheritdoc />
-    public IReadOnlyList<string> Tokenize(ReadOnlySpan<char> text) =>
-        Tokenize(text.ToString());
+    public IReadOnlyList<string> Tokenize(ReadOnlySpan<char> text)
+    {
+        ITokenizer tokenizer = Select(text);
+        return tokenizer.Tokenize(text);
+    }
 
     /// <inheritdoc />
     public void TokenizeInto(ReadOnlySpan<char> text, List<string> destination)
     {
-        ITokenizer tokenizer = _detectLanguage(text.ToString()) == _alternateLanguage ? _alternateTokenizer : _defaultTokenizer;
+        ITokenizer tokenizer = Select(text);
         tokenizer.TokenizeInto(text, destination);
+    }
+
+    private ITokenizer Select(ReadOnlySpan<char> text)
+    {
+        string language = _builtInDetection
+            ? DetectFrenchEnglish(text)
+            : _detectLanguage(text.ToString());
+
+        return language == _alternateLanguage ? _alternateTokenizer : _defaultTokenizer;
     }
 }

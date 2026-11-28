@@ -10,6 +10,7 @@ public class TemporalPrior : ITemporalPriorSource, ITextPriorSource
 {
     private readonly Dictionary<(DayOfWeek Weekday, int Block), Dictionary<string, int>> _counts;
     private readonly Dictionary<(DayOfWeek Weekday, int Block), int> _totals;
+    private readonly Dictionary<(DayOfWeek Weekday, int Block), IReadOnlyList<TextEvidence>> _evidence;
     private readonly HashSet<string> _categories;
     private readonly int _blockHours;
     private readonly int _minSupport;
@@ -20,9 +21,9 @@ public class TemporalPrior : ITemporalPriorSource, ITextPriorSource
     public static TemporalPrior Empty { get; } = new(Array.Empty<ObservedAssignment>());
 
     private TemporalPrior(
-        Dictionary<(DayOfWeek, int), Dictionary<string, int>> counts,
-        Dictionary<(DayOfWeek, int), int> totals,
-        HashSet<string> categories,
+        (Dictionary<(DayOfWeek, int), Dictionary<string, int>> Counts,
+         Dictionary<(DayOfWeek, int), int> Totals,
+         HashSet<string> Categories) state,
         int blockHours,
         int minSupport,
         double alpha,
@@ -33,64 +34,37 @@ public class TemporalPrior : ITemporalPriorSource, ITextPriorSource
             throw new ArgumentOutOfRangeException(nameof(alpha), alpha, "alpha must be finite.");
         }
 
-        _counts = counts;
-        _totals = totals;
-        _categories = categories;
+        _counts = state.Counts;
+        _totals = state.Totals;
+        _categories = state.Categories;
         _blockHours = blockHours <= 0 ? 3 : blockHours;
         _minSupport = minSupport < 0 ? 0 : minSupport;
         _alpha = alpha <= 0 ? 0.5 : alpha;
         _now = now;
+        _evidence = BuildEvidence(_counts, _totals, _categories, _blockHours, _minSupport, _alpha);
     }
 
     /// <summary>Builds a prior from past assignments.</summary>
     public TemporalPrior(IEnumerable<ObservedAssignment> history)
-        : this(
-            BuildCounts(history, 3),
-            BuildTotals(history, 3),
-            BuildCategories(history),
-            3,
-            3,
-            0.5,
-            null)
+        : this(BuildState(history, 3), 3, 3, 0.5, null)
     {
     }
 
     /// <summary>Builds a prior from past assignments.</summary>
     public TemporalPrior(IEnumerable<ObservedAssignment> history, int blockHours, int minSupport = 3, double alpha = 0.5)
-        : this(
-            BuildCounts(history, blockHours <= 0 ? 3 : blockHours),
-            BuildTotals(history, blockHours <= 0 ? 3 : blockHours),
-            BuildCategories(history),
-            blockHours,
-            minSupport,
-            alpha,
-            null)
+        : this(BuildState(history, blockHours), blockHours, minSupport, alpha, null)
     {
     }
 
     /// <summary>Builds a prior from past assignments, using the supplied clock when asked for <see cref="ITextPriorSource"/>.</summary>
     public TemporalPrior(IEnumerable<ObservedAssignment> history, Func<DateTimeOffset> now, int blockHours = 3, int minSupport = 3, double alpha = 0.5)
-        : this(
-            BuildCounts(history, blockHours <= 0 ? 3 : blockHours),
-            BuildTotals(history, blockHours <= 0 ? 3 : blockHours),
-            BuildCategories(history),
-            blockHours,
-            minSupport,
-            alpha,
-            now)
+        : this(BuildState(history, blockHours), blockHours, minSupport, alpha, now)
     {
     }
 
     /// <summary>Builds a prior anchored to a fixed instant when asked for <see cref="ITextPriorSource"/>.</summary>
     public TemporalPrior(IEnumerable<ObservedAssignment> history, DateTimeOffset now, int blockHours = 3, int minSupport = 3, double alpha = 0.5)
-        : this(
-            BuildCounts(history, blockHours <= 0 ? 3 : blockHours),
-            BuildTotals(history, blockHours <= 0 ? 3 : blockHours),
-            BuildCategories(history),
-            blockHours,
-            minSupport,
-            alpha,
-            () => now)
+        : this(BuildState(history, blockHours), blockHours, minSupport, alpha, () => now)
     {
     }
 
@@ -159,14 +133,80 @@ public class TemporalPrior : ITemporalPriorSource, ITextPriorSource
     }
 
     /// <inheritdoc />
-    public IReadOnlyList<TextEvidence> Prior(DateTimeOffset when) =>
-        Probabilities(when.DayOfWeek, when.Hour)
-            .Select(kv => new TextEvidence(kv.Key, Math.Log(kv.Value <= 0 ? 1e-12 : kv.Value)))
-            .ToList();
-
-    private static Dictionary<(DayOfWeek, int), Dictionary<string, int>> BuildCounts(IEnumerable<ObservedAssignment> history, int blockHours)
+    public IReadOnlyList<TextEvidence> Prior(DateTimeOffset when)
     {
+        if (_evidence.Count == 0)
+        {
+            return Array.Empty<TextEvidence>();
+        }
+
+        return _evidence.TryGetValue((when.DayOfWeek, when.Hour / _blockHours), out IReadOnlyList<TextEvidence>? evidence)
+            ? evidence
+            : Array.Empty<TextEvidence>();
+    }
+
+    /// <summary>
+    /// Precomputes the log-probability evidence of every bucket that clears the support floor, so a
+    /// prediction over a date pays no allocation and no LINQ pass.
+    /// </summary>
+    private static Dictionary<(DayOfWeek Weekday, int Block), IReadOnlyList<TextEvidence>> BuildEvidence(
+        Dictionary<(DayOfWeek, int), Dictionary<string, int>> counts,
+        Dictionary<(DayOfWeek, int), int> totals,
+        HashSet<string> categories,
+        int blockHours,
+        int minSupport,
+        double alpha)
+    {
+        var evidence = new Dictionary<(DayOfWeek, int), IReadOnlyList<TextEvidence>>();
+
+        if (categories.Count == 0)
+        {
+            return evidence;
+        }
+
+        foreach (var (bucket, total) in totals)
+        {
+            if (total < minSupport)
+            {
+                continue;
+            }
+
+            counts.TryGetValue(bucket, out Dictionary<string, int>? categoryCounts);
+            var values = new TextEvidence[categories.Count];
+            int index = 0;
+
+            foreach (string category in categories)
+            {
+                int count = categoryCounts is not null && categoryCounts.TryGetValue(category, out int c)
+                    ? c
+                    : 0;
+                double probability = (count + alpha) / (total + categories.Count * alpha);
+                values[index++] = new TextEvidence(category, Math.Log(probability <= 0 ? 1e-12 : probability));
+            }
+
+            evidence[bucket] = Array.AsReadOnly(values);
+        }
+
+        return evidence;
+    }
+
+    /// <summary>
+    /// Builds the per-bucket counts, totals and category set in one pass. The three builders this
+    /// replaces each enumerated <paramref name="history"/>; a one-shot sequence therefore fed the
+    /// counts and left the totals and categories empty.
+    /// </summary>
+    private static (
+        Dictionary<(DayOfWeek, int), Dictionary<string, int>> Counts,
+        Dictionary<(DayOfWeek, int), int> Totals,
+        HashSet<string> Categories) BuildState(
+        IEnumerable<ObservedAssignment> history,
+        int blockHours)
+    {
+        int blockSize = blockHours <= 0 ? 3 : blockHours;
         var counts = new Dictionary<(DayOfWeek, int), Dictionary<string, int>>();
+        var totals = new Dictionary<(DayOfWeek, int), int>();
+        var categories = new HashSet<string>(StringComparer.Ordinal);
+
         foreach (ObservedAssignment assignment in history ?? [])
         {
             if (string.IsNullOrWhiteSpace(assignment.Category))
@@ -174,52 +214,24 @@ public class TemporalPrior : ITemporalPriorSource, ITextPriorSource
                 continue;
             }
 
-            int block = assignment.Hour / blockHours;
-            if (!counts.TryGetValue((assignment.Weekday, block), out Dictionary<string, int>? categories))
+            int block = assignment.Hour / blockSize;
+            var key = (assignment.Weekday, block);
+
+            if (!counts.TryGetValue(key, out Dictionary<string, int>? bucket))
             {
-                categories = new Dictionary<string, int>(StringComparer.Ordinal);
-                counts.Add((assignment.Weekday, block), categories);
+                bucket = new Dictionary<string, int>(StringComparer.Ordinal);
+                counts.Add(key, bucket);
             }
 
-            categories[assignment.Category] = categories.TryGetValue(assignment.Category, out int count)
+            bucket[assignment.Category] = bucket.TryGetValue(assignment.Category, out int count)
                 ? count + 1
                 : 1;
+
+            totals[key] = totals.TryGetValue(key, out int total) ? total + 1 : 1;
+            categories.Add(assignment.Category);
         }
 
-        return counts;
-    }
-
-    private static Dictionary<(DayOfWeek, int), int> BuildTotals(IEnumerable<ObservedAssignment> history, int blockHours)
-    {
-        var totals = new Dictionary<(DayOfWeek, int), int>();
-        foreach (ObservedAssignment assignment in history ?? [])
-        {
-            if (string.IsNullOrWhiteSpace(assignment.Category))
-            {
-                continue;
-            }
-
-            int block = assignment.Hour / blockHours;
-            totals[(assignment.Weekday, block)] = totals.TryGetValue((assignment.Weekday, block), out int total)
-                ? total + 1
-                : 1;
-        }
-
-        return totals;
-    }
-
-    private static HashSet<string> BuildCategories(IEnumerable<ObservedAssignment> history)
-    {
-        var categories = new HashSet<string>(StringComparer.Ordinal);
-        foreach (ObservedAssignment assignment in history ?? [])
-        {
-            if (!string.IsNullOrWhiteSpace(assignment.Category))
-            {
-                categories.Add(assignment.Category);
-            }
-        }
-
-        return categories;
+        return (counts, totals, categories);
     }
 }
 
@@ -275,6 +287,6 @@ public class TimeOfDayPrior : TemporalPrior
 /// </summary>
 public readonly record struct ObservedAssignment(DayOfWeek Weekday, int Hour, string Category)
 {
-    /// <summary>Alias for <see cref="Category"/>, matching LegacyCaller's vocabulary.</summary>
+    /// <summary>Alias for <see cref="Category"/>.</summary>
     public string SubjectKey => Category;
 }
