@@ -268,6 +268,7 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `FeatureState` | enum | — | What a feature set knows about one feature: it is present, it is known to be absent, or the source could not determine it. A binary question answers no for both… |
 | `FusedTextClassifier` | class | `IIncrementalTextClassifier`, `ITextClassifier` | Blends two text classifiers by probability: (1 - w) · P(first) + w · P(second). |
 | `IdfMode` | enum | — | How term evidence is scaled by corpus rarity during classification. Term frequency is always counted from the training corpus; this knob decides whether (and… |
+| `LeadingTokenPrior` | class | `TokenPositionPrior` | A log-prior from the first tokens of a text. |
 | `LinearClassifier` | class | `ITermWeightedClassifier`, `ITextClassifier` | The text convenience over LinearClassifier: a SearchDocument model over Text. |
 | `LinearClassifier<TItem>` | class | — | A multinomial logistic regression over the same IFeatureSource seam as the question trees, trained with AdaGrad and a deterministic shuffle. |
 | `LinearClassifierOptions` | record | — | Tunable knobs for LinearClassifier: the AdaGrad pass, the vocabulary floor, and the abstention threshold. |
@@ -281,6 +282,7 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `NeighborVote` | enum | — | How a neighbour's similarity becomes a vote. |
 | `NumericThresholdQuestion` | record | `FeatureQuestion` | True when a feature's numeric value is at or above the threshold. A missing value — the feature is absent, carries no number, or carries NaN — answers no, which… |
 | `ObservedAssignment` | record struct | — | One past assignment, with the local time it happened at. |
+| `ObservedText` | record struct | — | One past text and the category it was assigned to. |
 | `OnlineBucketMetrics` | record | — | Accuracy and macro-F1 for one slice of the stream. |
 | `OnlineClassificationEvaluator` | class | — | Replays a labelled stream through any ITextClassifier: predict first, then learn. |
 | `OnlineCoveragePoint` | record | — | One point of the precision/coverage curve. |
@@ -289,6 +291,9 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `OnlineReport` | record | — | The outcome of one predict-then-learn run. |
 | `PredictionScope` | record | — | Restricts a prediction to an explicit candidate set. |
 | `PriorLane` | record | — | One source of log-prior bonuses on categories a model already holds. |
+| `PriorValidationSample` | record struct | — | One validation observation for tuning prior weights: the text and the category that was right. |
+| `PriorWeightTuner` | class | — | Fits the weights of log-prior sources on a validation split by minimizing log-loss, optionally after a temperature has been applied to the base classifier. |
+| `PriorWeightTuning` | record | — | The weights a PriorWeightTuner chose, aligned with the source list. |
 | `QuestionAnswer` | record | — | One question and the answer a particular item gave it. |
 | `RandomForestClassifier` | class | `ITextClassifier` | The text convenience over RandomForestClassifier: a SearchDocument forest over Text. |
 | `RandomForestClassifier<TItem>` | class | — | A bagged forest of DecisionTreeClassifier trees: each tree sees a bootstrap sample and a random subset of the features, and the forest averages their… |
@@ -304,8 +309,11 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `TimeOfDayPrior` | class | `TemporalPrior` | Alias for TemporalPrior. |
 | `TimeSeriesSplit` | record | — | A split of a labelled stream into a training prefix and a test suffix. |
 | `TimeSeriesSplitter` | class | — | Helpers for candidate-scoped, time-ordered evaluation. |
+| `TokenPosition` | enum | — | Which end of a text a TokenPositionPrior reads. |
+| `TokenPositionPrior` | class | `ITextPriorSource` | A log-prior over categories derived from the tokens at one end of the text: how often a token at that position was seen with each category in the observations,… |
+| `TrailingTokenPrior` | class | `TokenPositionPrior` | A log-prior from the last tokens of a text. |
 | `UnknownIndicatorSource<TItem>` | class | `IFeatureSource` | Turns every unknown feature into an explicit binary indicator named prefix + feature, so a model that only asks binary questions can learn the difference… |
-| `VocabularyGate` | class | `VocabularyOverlapGate` | Backwards-friendly alias for VocabularyOverlapGate, matching the name used by LegacyCaller. |
+| `VocabularyGate` | class | `VocabularyOverlapGate` | Backwards-friendly alias for VocabularyOverlapGate. |
 | `VocabularyOverlapGate` | class | `ITextClassifier` | ITextClassifier decorator that drops categories sharing no token with the query: a model may still return a distribution for an unseen text, and a strong prior… |
 
 #### `LexiSharp.Compression`
@@ -699,7 +707,7 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `BertWordPieceTokenizer` | class | `IOnnxTokenizer` | A BERT WordPiece tokenizer over a vocab.txt: the tokenizer most BERT-derived encoders and cross-encoders (including the MiniLM family) publish beside their ONNX… |
 | `BpeOnnxTokenizer` | class | `IOnnxTokenizer` | A byte-level BPE tokenizer loaded from a HuggingFace tokenizer.json — the file most modern exports actually ship, where vocab.json and merges.txt are no longer… |
 | `BpeOnnxTokenizerOptions` | class | — | Options for BpeOnnxTokenizer: the file carries the vocabulary and the merges, the caller states the byte-level and special-token conventions. |
-| `EmbeddingCache` | class | `PersistentEmbeddingCache` | Backwards-friendly alias for PersistentEmbeddingCache, matching the name used by LegacyCaller's original implementation. |
+| `EmbeddingCache` | class | `PersistentEmbeddingCache` | Backwards-friendly alias for PersistentEmbeddingCache. |
 | `OnnxCrossEncoderOptions` | class | — | Everything the pairwise scorer needs from the caller. As with the dense encoder, no default guesses a checkpoint: the export states its own tensor names, its… |
 | `OnnxCrossEncoderScorer` | class | `ICrossEncoderScorer`, `IDisposable` | A pairwise relevance model backed by an ONNX Runtime session: the shipped implementation of ICrossEncoderScorer for a local cross-encoder, ready for… |
 | `OnnxPooling` | enum | — | How a token-level model output is reduced to one vector per text. |
