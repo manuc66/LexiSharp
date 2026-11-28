@@ -533,11 +533,7 @@ public sealed class NaiveBayesClassifier
         }
 
         int count = classTerms.TryGetValue(term, out int value) ? value : 0;
-        int total = 0;
-        foreach (int c in classTerms.Values)
-        {
-            total += c;
-        }
+        int total = _classTokenCounts.TryGetValue(category, out int classTokenCount) ? classTokenCount : 0;
 
         if (total == 0)
         {

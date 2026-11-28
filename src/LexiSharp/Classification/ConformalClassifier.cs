@@ -28,6 +28,7 @@ public sealed class ConformalClassifier<TInner> : ITextClassifier, IExplainableT
     private double _alpha;
 
     private double[] _scores = [];
+    private IReadOnlyList<double> _scoresView = Array.Empty<double>();
     private double _quantile = double.NaN;
     private bool _calibrated;
 
@@ -137,7 +138,7 @@ public sealed class ConformalClassifier<TInner> : ITextClassifier, IExplainableT
     public double Quantile => _quantile;
 
     /// <summary>The calibration non-conformity scores, sorted ascending.</summary>
-    public IReadOnlyList<double> NonConformityScores => Array.AsReadOnly(_scores);
+    public IReadOnlyList<double> NonConformityScores => _scoresView;
 
     /// <summary>Recomputes the calibration from <paramref name="calibrationDocuments"/>.</summary>
     public void Calibrate(IEnumerable<SearchDocument> calibrationDocuments)
@@ -168,6 +169,7 @@ public sealed class ConformalClassifier<TInner> : ITextClassifier, IExplainableT
 
         scores.Sort();
         _scores = scores.ToArray();
+        _scoresView = Array.AsReadOnly(_scores);
 
         if (scores.Count == 0 || scores.Count < _minCalibrationSize)
         {
@@ -238,6 +240,7 @@ public sealed class ConformalClassifier<TInner> : ITextClassifier, IExplainableT
 
         Array.Sort(scores);
         _scores = scores;
+        _scoresView = Array.AsReadOnly(scores);
         _alpha = alpha;
         _minCalibrationSize = minSize;
 
@@ -279,23 +282,29 @@ public sealed class ConformalClassifier<TInner> : ITextClassifier, IExplainableT
             ? 1.0 - _quantile
             : 1.0 - _alpha;
 
-        var included = new List<ClassificationResult>();
-        foreach (ClassificationResult result in predicted)
+        int cap = topK is > 0 ? Math.Min(topK.Value, predicted.Count) : predicted.Count;
+        var included = new List<ClassificationResult>(cap);
+
+        for (int i = 0; i < predicted.Count; i++)
         {
+            ClassificationResult result = predicted[i];
             if (result.Probability >= threshold - 1e-12)
             {
                 included.Add(result);
+                if (included.Count == cap)
+                {
+                    break;
+                }
             }
         }
 
-        if (topK.HasValue && topK.Value > 0 && included.Count > topK.Value)
+        var categories = new List<string>(included.Count);
+        for (int i = 0; i < included.Count; i++)
         {
-            included = included.Take(topK.Value).ToList();
+            categories.Add(included[i].Category);
         }
 
-        return new PredictionSet(
-            included.Select(result => result.Category).ToList(),
-            included);
+        return new PredictionSet(categories, included);
     }
 
     /// <inheritdoc />

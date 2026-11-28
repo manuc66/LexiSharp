@@ -97,13 +97,29 @@ public class CorrectingTextClassifierTests
     public void CustomGate_CanExcludeOovTokens()
     {
         var inner = new RecordingClassifier(new NaiveBayesClassifier());
-        inner.Train(new[] { new SearchDocument("1", "LegacyCaller", Category: "A") });
-        var corrector = new DamerauLevenshteinTermCorrector(new[] { "LegacyCaller" });
+        inner.Train(new[] { new SearchDocument("1", "lexisharp", Category: "A") });
+        var corrector = new DamerauLevenshteinTermCorrector(new[] { "lexisharp" });
         var ranker = new CorrectingTextClassifier(
-            inner, corrector, new[] { "LegacyCaller" }, correctable: _ => false);
+            inner, corrector, new[] { "lexisharp" }, correctable: _ => false);
 
-        _ = ranker.Predict("windowtracke", limit: 3);
-        Assert.DoesNotContain(inner.Inputs, input => input.Contains("LegacyCaller", StringComparison.Ordinal));
+        _ = ranker.Predict("lexishar", limit: 3);
+        Assert.DoesNotContain(inner.Inputs, input => input.Contains("lexisharp", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void CorrectionPreservesCaseOfUnchangedTokens()
+    {
+        var inner = new RecordingClassifier(new NaiveBayesClassifier());
+        inner.Train(new[] { new SearchDocument("1", "hello world", Category: "A") });
+        var corrector = new DamerauLevenshteinTermCorrector(new[] { "hello", "world" });
+        var ranker = new CorrectingTextClassifier(inner, corrector, new[] { "hello", "world" });
+
+        _ = ranker.Predict("Helo World", limit: 3);
+
+        // The corrected text replaces "Helo" at its source span; "World" never participates in a
+        // correction and must keep its casing rather than be rewritten to the tokenizer's term.
+        Assert.Contains("Hello World", inner.Inputs);
+        Assert.DoesNotContain("Hello world", inner.Inputs);
     }
 
     [Fact]

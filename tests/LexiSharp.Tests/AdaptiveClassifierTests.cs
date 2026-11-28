@@ -98,4 +98,49 @@ public class AdaptiveClassifierTests
         Assert.False(adaptive.TrySwap(worse, validation));
         Assert.Same(current, adaptive.Current);
     }
+
+    [Fact]
+    public void TrySwapSignificant_LargeBalancedDisagreement_DoesNotSwap()
+    {
+        // 1 000 documents where only the candidate is right, 990 where only the current model is,
+        // and 10 where both are. The candidate is more accurate, but McNemar is not significant
+        // (p ≈ 0.82). With 1 990 discordant pairs the old exact test divided a finite sum by
+        // 2^1990 = infinity and reported p = 0, so a noise-level swap passed.
+        var current = new PatternClassifier(role: "current");
+        var candidate = new PatternClassifier(role: "candidate");
+
+        var validation = new List<SearchDocument>(2_000);
+        for (int i = 0; i < 1_000; i++)
+            validation.Add(new SearchDocument("good-" + i, "good", Category: "A"));
+        for (int i = 0; i < 990; i++)
+            validation.Add(new SearchDocument("bad-" + i, "bad", Category: "B"));
+        for (int i = 0; i < 10; i++)
+            validation.Add(new SearchDocument("both-" + i, "both", Category: "A"));
+
+        var adaptive = new AdaptiveClassifier(current);
+
+        Assert.False(adaptive.TrySwapSignificant(candidate, validation, alpha: 0.05));
+        Assert.Same(current, adaptive.Current);
+    }
+
+    private sealed class PatternClassifier(string role) : ITextClassifier
+    {
+        public void Train(IEnumerable<SearchDocument> documents)
+        {
+        }
+
+        public IReadOnlyList<ClassificationResult> Predict(
+            string text,
+            int limit = 3,
+            IReadOnlySet<string>? excludedCategories = null) =>
+            Array.Empty<ClassificationResult>();
+
+        public string? PredictBest(string text, IReadOnlySet<string>? excludedCategories = null) =>
+            text switch
+            {
+                "good" => role == "candidate" ? "A" : "B",
+                "bad" => role == "current" ? "B" : "A",
+                _ => "A",
+            };
+    }
 }

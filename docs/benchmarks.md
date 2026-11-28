@@ -2106,6 +2106,122 @@ what the algorithm allocates; on the 2 000-document benchmark the tokenizer hide
 was compared with the previous implementation on 10 000 documents of 30 tokens: identical node for
 node, down to every question, separation, balance, child weight, cluster size and top-feature list.
 
+### 1.2.0 additions — allocation, not latency
+
+The components added in 1.2.0 sit on the prediction path, so they were measured the same way the
+search path is: `GC.GetAllocatedBytesForCurrentThread`, after warm-up, per call, on the machine at
+the top of this page (Release, .NET 10.0.14). These are not BenchmarkDotNet runs and the columns
+price allocation only. The measurement is pinned by
+`HotPathAllocationTests.NewComponentsStayWithinTheirAllocationBudgets`; run
+`dotnet test --filter FullyQualifiedName~HotPathAllocationTests` to reproduce.
+
+| What | Before | After |
+|---|---:|---:|
+| `LanguageAwareTokenizer.DetectFrenchEnglish` | 16,600 B | **0 B** |
+| `LanguageAwareTokenizer.Tokenize` (French text) | 18,568 B | **1,968 B** |
+| `LanguageAwareTokenizer.Tokenize` (English text) | 17,568 B | **1,104 B** |
+| `VocabularyOverlapGate.Predict` | 3,008 B | **2,512 B** |
+| `CorrectingTextClassifier.Predict` (a correction) | 4,488 B | **3,840 B** |
+| `CorrectingTextClassifier.Predict` (no correction) | 2,832 B | **2,528 B** |
+| `TemporalPrior.Prior` | 1,480 B | **0 B** |
+| `ConformalClassifier.PredictSet` | 2,360 B | **2,336 B** |
+| `EntityExtractor.Extract` | 4,096 B | **1,240 B** |
+| `BlendTextClassifier.Explain` | 6,176 B | **5,656 B** |
+| `RetrievalMetrics.NdcgAtK`, 30 judged docs, k = 10 | 3,793 B | **120 B** |
+| `DamerauLevenshteinTermCorrector.Correct`, 2 000 terms | 758,867 B | **1,128 B** |
+
+**The language detector was a dictionary of substrings.** It lowercased the whole text, built a
+`new string(text.Where(char.IsLetter).ToArray())`, then allocated a `string` for every 2-gram and
+3-gram and inserted them into a `Dictionary<string,double>` — about 4 000 strings for the 2 000
+letters the profile analyses — and recomputed the reference profile's norm on every call. It now
+folds each character as it scans, packs a bigram or trigram into one `ulong`, and counts in an
+open-addressing table rented from `ArrayPool`; the reference profiles store the same packed keys
+and their norms are computed once at type initialization. Both profiles are scored in the same pass
+over that table. Detection is allocation-free. An indicative warm-loop stopwatch read on the same
+host (seven rounds after warm-up, not a BenchmarkDotNet measurement) is **3.1 µs/op against 20.7
+µs/op** on the French sentence and **2.6 µs/op against 12.6 µs/op** on the English one. What
+remains in the `Tokenize` rows is the token list and the term strings the tokenizer must return.
+
+**The temporal prior rebuilt the same dictionary per prediction.** `Prior(instant)` called
+`Probabilities`, which allocated a `Dictionary<string,double>` and then a LINQ `Select`/`ToList`
+over it, producing a fresh `TextEvidence` object per category on every call. The buckets that
+clear `MinSupport` are now computed once at construction and returned as a read-only view, so a
+prediction over a date allocates nothing.
+
+**Entity extraction sorted with LINQ and deduplicated quadratically.** `OrderBy(...).ThenBy(...)`
+plus a `deduped.Any(...)` per candidate, and `Regex.Matches` materialized a `Match` per hit. The
+list is sorted in place — stable insertion sort up to 64 matches, a pooled keyed sort above that,
+so a pathological text does not go quadratic — overlap is decided against the last accepted end
+only (the accepted spans are sorted and disjoint), and `Regex.EnumerateMatches` yields `ValueMatch`
+structs. A text with a URL, a path and a domain falls from 4.1 KB to 1.2 KB.
+
+**The explain path called an O(vocabulary) `TermWeight` once per token.** `NaiveBayesClassifier`
+recomputed the class's total count by summing every term count in the class, for every token the
+blend asked about: O(tokens × vocabulary) with no allocation to show it. The total is already held
+as `_classTokenCounts`, the denominator the class prior uses, so `TermWeight` is one dictionary
+lookup and the training path did not gain a counter. `BlendTextClassifier.Explain` also stopped
+building a `Distinct` set plus two dictionaries, and deduplicates through its accumulator.
+
+**The Damerau-Levenshtein corrector allocated a matrix per vocabulary term.** `Correct` walked the
+whole vocabulary calling a method that allocated `new int[a.Length + 1, b.Length + 1]` for every
+candidate, and its "is the term in the vocabulary" test was a LINQ `Contains` over a `List`. The
+distance now uses three rows (stack for short terms, pooled otherwise), skips candidates whose
+length differs by more than `MaxDistance`, and membership is a `HashSet` lookup. On 2 000 terms the
+call allocates 1.1 KB instead of 758.9 KB. The corrector predates 1.2.0, but
+`CorrectingTextClassifier` is what puts it on this path per unknown token.
+
+**Tuning loops no longer allocate a list per query.** `Bm25Tuner` and `FusionWeightTuner` built a
+`List<string>` of document ids per query through `Select(...).ToList()`, and the fusion tuner's
+coordinate-descent probe allocated a `TuningPoint`, a per-query array and a weight clone for every
+golden-section evaluation. The id buffer is reused across queries and the mean-nDCG probe returns a
+`double`, so a refinement run allocates the grid points it keeps rather than one record per probe.
+
+The metric those loops call was copying and sorting the whole relevance map per query.
+`RetrievalMetrics.NdcgAtK` now uses a normal ordinal dictionary in place instead of copying it,
+and selects the top-k relevance levels with a bounded min-heap on a `stackalloc`/pooled span
+instead of `OrderByDescending` over every value. On a 30-document judged map at k = 10 the call
+falls from 3,793 B to 120 B per query; the remainder is the boxed enumerator of the dictionary's
+values interface, not the metric's own buffers. The
+values are unchanged: the same levels are summed in descending order, so every existing nDCG
+assertion still holds.
+
+The allocation figures do not price latency, and some of the changes are CPU wins rather than
+allocation wins. `TermWeight` drops a factor of the vocabulary: with 20 000 terms in a class it
+reads **~43 ns instead of ~18 µs** per call, because the old shape summed every count. The
+corrector drops a matrix allocation and a string comparison per candidate. The language detector
+trades a per-call dictionary for a pooled table pass — no GC pressure, but not free: it clears and
+walks up to 8 192 slots for a 2 000-letter text. Those two timings are warm-loop stopwatch reads,
+not BenchmarkDotNet measurements, and are indicative only.
+
+**The low-level shape.** Where the data allowed it, these paths now work on spans instead of
+strings: `ReadOnlySpan<char>` for the detector's text, the corrector's token slice and case
+inspection, `MemoryExtensions.Contains` for the identifier separators, and `string.Create` to
+rebuild a corrected token without an intermediate concatenation. Storage that fits on the stack is
+`stackalloc` (three Damerau rows up to 127 characters, the 32-byte SHA-256 digest and its 64
+characters of hex, the nDCG top-k buffer up to 256 levels); storage that can be longer is rented
+from `ArrayPool` and returned. No hand-written `Vector128`/`Vector256` kernel was added, because
+none of these loops is vector-shaped: they are dictionary probes, hash-table inserts, edit-distance
+rows and string comparisons, not element-wise arithmetic over flat arrays. The vectorized work that
+does exist on these paths is the runtime's — `SearchValues<char>` for the French accent markers and
+the tokenizer's word scan (which the span overload now reaches without materialising the text),
+`text.Contains(..., OrdinalIgnoreCase)` for the function words, `SearchValues<char>` for the
+identifier separators, `Span.Clear` for the n-gram table,
+`Encoding.UTF8` for the cache key, `SHA256.HashData` for the digest, `Convert.TryToHexString` for
+the key, and the regex engine for entity matches.
+
+**What the trade is.** The temporal prior now retains one `TextEvidence` per category per bucket
+that clears support — up to 56 buckets × categories — instead of rebuilding them per call; a prior
+over thousands of categories therefore keeps megabytes alive. The language detector rents and
+clears a pooled n-gram table (8 192 slots for a 2 000-letter text) instead of allocating a
+dictionary: no GC, but the pass is real, and it is still 6–14× faster than the old detector. The
+nDCG call still boxes the dictionary's values enumerator (120 B); removing that would mean
+duplicating the metric for concrete collection types. `VocabularyOverlapGate`, `CorrectingTextClassifier`
+and `ConformalClassifier.PredictSet` fall only 1–16 % because the inner classifier and the tokenizer
+dominate; the change removes the decorator's own churn, not the model's. `BlendTextClassifier.Explain`
+falls 8 % for the same reason, and its real win is the CPU-side O(1) `TermWeight`. The tuners allocate
+less per query and per probe, but the search dominates their wall time. Those are the places where
+the gain is bounded rather than dramatic.
+
 ## Nearest neighbours (`NearestNeighborClassificationBenchmarks`)
 
 Synthetic in-memory corpus: 2 000 documents of 20 tokens over 5 categories, 16 queries per

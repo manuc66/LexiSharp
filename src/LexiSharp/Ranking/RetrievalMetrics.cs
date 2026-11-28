@@ -1,3 +1,4 @@
+using System.Buffers;
 using LexiSharp.Core;
 
 namespace LexiSharp.Ranking;
@@ -122,32 +123,90 @@ public static class RetrievalMetrics
         if (gradedRelevance.Count == 0)
             return 0;
 
-        if (gradedRelevance.Values.Any(level => double.IsNaN(level) || double.IsInfinity(level) || level < 0))
-            throw new ArgumentOutOfRangeException(nameof(gradedRelevance), "Relevance gains must be non-negative and finite.");
+        int positiveCount = ValidateAndCountPositive(gradedRelevance);
 
-        var graded = new Dictionary<string, double>(gradedRelevance, StringComparer.Ordinal);
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        double dcg = 0;
-        int rank = 1;
-
-        foreach (var id in retrievedIds)
+        // The metric has always used ordinal ids, whatever comparer the caller's map carries. A
+        // normal Dictionary is already ordinal, so only an unusual map is copied.
+        IReadOnlyDictionary<string, double> graded = gradedRelevance;
+        if (!UsesOrdinalComparer(gradedRelevance))
         {
-            if (rank > k)
-                break;
-
-            if (!seen.Add(id))
-                continue;
-
-            if (graded.TryGetValue(id, out var level) && level > 0)
-                dcg += GainOf(level, gain) / Math.Log2(rank + 1);
-
-            rank++;
+            graded = new Dictionary<string, double>(gradedRelevance, StringComparer.Ordinal);
         }
 
-        double idcg = IdealDcg(graded.Values.OrderByDescending(level => level), k, gain);
+        // Up to 64 ranks the duplicate set is a tiny linear scan over a pooled string array, so a
+        // normal top-10 query pays no HashSet. The array is cleared on return: it holds document ids.
+        double dcg = ScoreDcg(retrievedIds, graded, k, gain);
+
+        double idcg = IdealDcg(graded, k, gain, positiveCount);
 
         return idcg == 0 ? 0 : dcg / idcg;
     }
+
+    private static double ScoreDcg(
+        IReadOnlyCollection<string> retrievedIds,
+        IReadOnlyDictionary<string, double> graded,
+        int k,
+        NdcgGain gain)
+    {
+        string[]? rentedSeen = k <= 64 ? ArrayPool<string>.Shared.Rent(k) : null;
+        var seen = new SeenIds(
+            rentedSeen is null ? default : rentedSeen.AsSpan(0, k),
+            k > 64 ? new HashSet<string>(Math.Min(k, retrievedIds.Count), StringComparer.Ordinal) : null);
+        double dcg = 0;
+        int rank = 1;
+
+        try
+        {
+            foreach (var id in retrievedIds)
+            {
+                if (rank > k)
+                    break;
+
+                if (!seen.Add(id))
+                    continue;
+
+                if (graded.TryGetValue(id, out var level) && level > 0)
+                    dcg += GainOf(level, gain) / Math.Log2(rank + 1);
+
+                rank++;
+            }
+        }
+        finally
+        {
+            if (rentedSeen is not null)
+            {
+                ArrayPool<string>.Shared.Return(rentedSeen, clearArray: true);
+            }
+        }
+
+        return dcg;
+    }
+
+    private static int ValidateAndCountPositive(IReadOnlyDictionary<string, double> gradedRelevance)
+    {
+        int positiveCount = 0;
+
+        foreach (double level in gradedRelevance.Values)
+        {
+            if (!double.IsFinite(level) || level < 0)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(gradedRelevance), "Relevance gains must be non-negative and finite.");
+            }
+
+            if (level > 0)
+            {
+                positiveCount++;
+            }
+        }
+
+        return positiveCount;
+    }
+
+    private static bool UsesOrdinalComparer(IReadOnlyDictionary<string, double> map) =>
+        map is Dictionary<string, double> dictionary
+        && (ReferenceEquals(dictionary.Comparer, StringComparer.Ordinal)
+            || ReferenceEquals(dictionary.Comparer, EqualityComparer<string>.Default));
 
     private static double GainOf(double relevanceLevel, NdcgGain gain) =>
         gain == NdcgGain.Linear ? relevanceLevel : Math.Pow(2, relevanceLevel) - 1;
@@ -289,8 +348,7 @@ public static class RetrievalMetrics
         if (gradedRelevance.Count == 0)
             return new TieAwareMetric(0, 0, 0);
 
-        if (gradedRelevance.Values.Any(level => double.IsNaN(level) || double.IsInfinity(level) || level < 0))
-            throw new ArgumentOutOfRangeException(nameof(gradedRelevance), "Relevance gains must be non-negative and finite.");
+        int positiveCount = ValidateAndCountPositive(gradedRelevance);
 
         // Deduplicate exactly as the plain metric does. A repeated id contributes at its first rank,
         // and its later score must not be allowed to open a second class.
@@ -370,9 +428,46 @@ public static class RetrievalMetrics
             }
         }
 
-        double idcg = IdealDcg(gradedRelevance.Values.OrderByDescending(level => level), k, gain);
+        double idcg = IdealDcg(gradedRelevance, k, gain, positiveCount);
 
         return idcg == 0 ? new TieAwareMetric(0, 0, 0) : new TieAwareMetric(expected / idcg, minimum / idcg, maximum / idcg);
+    }
+
+    /// <summary>
+    /// Duplicate-id set for a top-k list. Up to 64 ranks it is a short linear scan over a pooled
+    /// array — the set is tiny and never hashes — and beyond that a <see cref="HashSet{T}"/>.
+    /// </summary>
+    private ref struct SeenIds
+    {
+        private readonly Span<string> _small;
+        private readonly HashSet<string>? _large;
+        private int _count;
+
+        public SeenIds(Span<string> small, HashSet<string>? large)
+        {
+            _small = small;
+            _large = large;
+            _count = 0;
+        }
+
+        public bool Add(string id)
+        {
+            if (_large is not null)
+            {
+                return _large.Add(id);
+            }
+
+            for (int i = 0; i < _count; i++)
+            {
+                if (string.Equals(_small[i], id, StringComparison.Ordinal))
+                {
+                    return false;
+                }
+            }
+
+            _small[_count++] = id;
+            return true;
+        }
     }
 
     private static int CountMatches(IReadOnlyCollection<string> retrievedIds, IReadOnlyCollection<string> relevantIds, int k)
@@ -418,27 +513,110 @@ public static class RetrievalMetrics
     /// it, by a different amount per query. The ideal ranking is the one that puts the available relevant
     /// documents first, so a level of 0 is not in it at any position.
     /// <para>
-    /// The input is expected ordered, which is what makes "the best k" well defined; the caller sorts.
+    /// The top <c>k</c> levels are selected in one pass with a bounded min-heap and summed in
+    /// descending order. That is the same sequence the full sort produced, without copying the map or
+    /// allocating a sort buffer per query — the tuners call this once per query per grid point.
     /// </para>
     /// </remarks>
-    private static double IdealDcg(IEnumerable<double> orderedRelevance, int k, NdcgGain gain)
+    private static double IdealDcg(
+        IReadOnlyDictionary<string, double> gradedRelevance,
+        int k,
+        NdcgGain gain,
+        int positiveCount)
     {
-        double idcg = 0;
-        int rank = 1;
-
-        foreach (var level in orderedRelevance)
+        int take = Math.Min(k, positiveCount);
+        if (take == 0)
         {
-            if (rank > k)
-                break;
-
-            if (level > 0)
-            {
-                idcg += GainOf(level, gain) / Math.Log2(rank + 1);
-                rank++;
-            }
+            return 0;
         }
 
-        return idcg;
+        double[]? rented = null;
+        Span<double> top = take <= 256
+            ? stackalloc double[take]
+            : (rented = ArrayPool<double>.Shared.Rent(take));
+
+        try
+        {
+            int size = 0;
+
+            foreach (double level in gradedRelevance.Values)
+            {
+                if (level <= 0)
+                {
+                    continue;
+                }
+
+                if (size < take)
+                {
+                    top[size] = level;
+                    if (++size == take)
+                    {
+                        BuildMinHeap(top[..size]);
+                    }
+                }
+                else if (level > top[0])
+                {
+                    top[0] = level;
+                    SiftDown(top[..size], 0);
+                }
+            }
+
+            top[..size].Sort();
+
+            double idcg = 0;
+            int rank = 1;
+
+            for (int i = size - 1; i >= 0; i--)
+            {
+                idcg += GainOf(top[i], gain) / Math.Log2(rank + 1);
+                rank++;
+            }
+
+            return idcg;
+        }
+        finally
+        {
+            if (rented is not null)
+            {
+                ArrayPool<double>.Shared.Return(rented);
+            }
+        }
+    }
+
+    private static void BuildMinHeap(Span<double> values)
+    {
+        for (int i = (values.Length / 2) - 1; i >= 0; i--)
+        {
+            SiftDown(values, i);
+        }
+    }
+
+    private static void SiftDown(Span<double> values, int index)
+    {
+        while (true)
+        {
+            int left = (index * 2) + 1;
+            if (left >= values.Length)
+            {
+                return;
+            }
+
+            int smallest = left;
+            int right = left + 1;
+
+            if (right < values.Length && values[right] < values[left])
+            {
+                smallest = right;
+            }
+
+            if (values[smallest] >= values[index])
+            {
+                return;
+            }
+
+            (values[index], values[smallest]) = (values[smallest], values[index]);
+            index = smallest;
+        }
     }
 }
 

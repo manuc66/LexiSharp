@@ -94,18 +94,48 @@ public class VocabularyOverlapGate : ITextClassifier
     {
         ArgumentNullException.ThrowIfNull(text);
 
+        if (limit <= 0)
+        {
+            return Array.Empty<ClassificationResult>();
+        }
+
         IReadOnlyList<string> tokens = _tokenizer.Tokenize(text);
         if (tokens.Count == 0)
         {
-            return [];
+            return Array.Empty<ClassificationResult>();
         }
 
         IReadOnlyList<ClassificationResult> predicted = _inner.Predict(text, limit: int.MaxValue, excludedCategories);
-        return predicted
-            .Where(result => _vocabulary.TryGetValue(result.Category, out HashSet<string>? terms)
-                && terms.Overlaps(tokens))
-            .Take(limit)
-            .ToList();
+        var results = new List<ClassificationResult>(Math.Min(limit, predicted.Count));
+
+        for (int i = 0; i < predicted.Count; i++)
+        {
+            ClassificationResult result = predicted[i];
+            if (_vocabulary.TryGetValue(result.Category, out HashSet<string>? terms)
+                && HasOverlap(terms, tokens))
+            {
+                results.Add(result);
+                if (results.Count == limit)
+                {
+                    break;
+                }
+            }
+        }
+
+        return results;
+    }
+
+    private static bool HasOverlap(HashSet<string> terms, IReadOnlyList<string> tokens)
+    {
+        for (int i = 0; i < tokens.Count; i++)
+        {
+            if (terms.Contains(tokens[i]))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <inheritdoc />
@@ -117,8 +147,7 @@ public class VocabularyOverlapGate : ITextClassifier
 }
 
 /// <summary>
-/// Backwards-friendly alias for <see cref="VocabularyOverlapGate"/>, matching the name used by
-/// LegacyCaller.
+/// Backwards-friendly alias for <see cref="VocabularyOverlapGate"/>.
 /// </summary>
 public sealed class VocabularyGate : VocabularyOverlapGate
 {

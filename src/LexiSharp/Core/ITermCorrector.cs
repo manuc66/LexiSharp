@@ -61,14 +61,16 @@ public sealed class PassthroughTermCorrector : ITermCorrector
 /// </remarks>
 public sealed class DamerauLevenshteinTermCorrector : ITermCorrector
 {
-    private readonly IReadOnlyList<string> _vocabulary;
+    private readonly IReadOnlyCollection<string> _vocabulary;
+    private readonly HashSet<string> _vocabularySet;
 
     /// <param name="vocabulary">The terms the index holds.</param>
     /// <param name="maxDistance">Maximum edit distance to consider (default 2).</param>
     public DamerauLevenshteinTermCorrector(IEnumerable<string> vocabulary, int maxDistance = 2)
     {
         ArgumentNullException.ThrowIfNull(vocabulary);
-        _vocabulary = vocabulary.Distinct(StringComparer.Ordinal).ToList();
+        _vocabularySet = new HashSet<string>(vocabulary, StringComparer.Ordinal);
+        _vocabulary = _vocabularySet;
         MaxDistance = Math.Max(1, maxDistance);
     }
 
@@ -86,7 +88,7 @@ public sealed class DamerauLevenshteinTermCorrector : ITermCorrector
         var results = new List<(string Term, double Weight)>();
 
         // Original term first, if present.
-        if (_vocabulary.Contains(term, StringComparer.Ordinal))
+        if (_vocabularySet.Contains(term))
             results.Add((term, 1.0));
 
         foreach (var candidate in _vocabulary)
@@ -94,43 +96,79 @@ public sealed class DamerauLevenshteinTermCorrector : ITermCorrector
             if (string.Equals(candidate, term, StringComparison.Ordinal))
                 continue;
 
-            int distance = DamerauLevenshtein(term, candidate);
+            if (Math.Abs(candidate.Length - term.Length) > MaxDistance)
+                continue;
+
+            int distance = DamerauLevenshtein(term, candidate, MaxDistance);
 
             if (distance > 0 && distance <= MaxDistance)
                 results.Add((candidate, 1.0 / (1.0 + distance)));
         }
 
-        return results
-            .OrderByDescending(x => x.Weight)
-            .ThenBy(x => x.Term, StringComparer.Ordinal)
-            .ToList();
+        results.Sort(static (left, right) =>
+        {
+            int byWeight = right.Weight.CompareTo(left.Weight);
+            return byWeight != 0 ? byWeight : string.CompareOrdinal(left.Term, right.Term);
+        });
+
+        return results;
     }
 
-    private static int DamerauLevenshtein(string a, string b)
+    private static int DamerauLevenshtein(string a, string b, int maxDistance)
     {
         if (a.Length == 0) return b.Length;
         if (b.Length == 0) return a.Length;
+        if (Math.Abs(a.Length - b.Length) > maxDistance) return maxDistance + 1;
 
-        int[,] d = new int[a.Length + 1, b.Length + 1];
+        int width = b.Length + 1;
 
-        for (int i = 0; i <= a.Length; i++) d[i, 0] = i;
-        for (int j = 0; j <= b.Length; j++) d[0, j] = j;
+        // Three rows — previous-previous, previous, current — are all the transposition rule
+        // needs. The matrix this replaces allocated (a.Length + 1) × (b.Length + 1) integers per
+        // candidate, once per vocabulary term.
+        int[]? rented = null;
+        Span<int> rows = width * 3 <= 384
+            ? stackalloc int[width * 3]
+            : (rented = System.Buffers.ArrayPool<int>.Shared.Rent(width * 3));
 
-        for (int i = 1; i <= a.Length; i++)
+        Span<int> beforePrevious = rows[..width];
+        Span<int> previous = rows.Slice(width, width);
+        Span<int> current = rows.Slice(width * 2, width);
+
+        try
         {
-            for (int j = 1; j <= b.Length; j++)
+            for (int j = 0; j <= b.Length; j++)
+                previous[j] = j;
+
+            for (int i = 1; i <= a.Length; i++)
             {
-                int cost = a[i - 1] == b[j - 1] ? 0 : 1;
+                current[0] = i;
 
-                d[i, j] = Math.Min(
-                    Math.Min(d[i - 1, j] + 1, d[i, j - 1] + 1),
-                    d[i - 1, j - 1] + cost);
+                for (int j = 1; j <= b.Length; j++)
+                {
+                    int cost = a[i - 1] == b[j - 1] ? 0 : 1;
 
-                if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1])
-                    d[i, j] = Math.Min(d[i, j], d[i - 2, j - 2] + cost);
+                    int value = Math.Min(
+                        Math.Min(previous[j] + 1, current[j - 1] + 1),
+                        previous[j - 1] + cost);
+
+                    if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1])
+                        value = Math.Min(value, beforePrevious[j - 2] + cost);
+
+                    current[j] = value;
+                }
+
+                Span<int> recycled = beforePrevious;
+                beforePrevious = previous;
+                previous = current;
+                current = recycled;
             }
-        }
 
-        return d[a.Length, b.Length];
+            return previous[b.Length];
+        }
+        finally
+        {
+            if (rented is not null)
+                System.Buffers.ArrayPool<int>.Shared.Return(rented);
+        }
     }
 }
