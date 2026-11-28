@@ -221,4 +221,32 @@ public class GradedRelevanceTests
         Assert.True(gradedGood > gradedBad, $"graded {gradedGood} should beat {gradedBad}");
         Assert.Equal(binaryGood, binaryBad, 10);
     }
+
+    [Fact]
+    public void MoreThan256RelevanceLevels_UseThePooledHeapAndScoreAPerfectRankingAsOne()
+    {
+        var grades = new Dictionary<string, double>();
+        var retrieved = new List<string>();
+        for (int i = 0; i < 300; i++)
+        {
+            string id = "doc" + i;
+            grades[id] = 300 - i;
+            retrieved.Add(id);
+        }
+
+        Assert.Equal(1.0, RetrievalMetrics.NdcgAtK(retrieved, grades, 300), 12);
+    }
+
+    [Fact]
+    public void GradedRelevance_WithANonOrdinalComparer_StillMatchesByIdentity()
+    {
+        var grades = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Doc"] = 2,
+        };
+
+        // Ids are compared ordinally whatever comparer the caller's map carries.
+        Assert.Equal(0, RetrievalMetrics.NdcgAtK(new[] { "doc" }, grades, 1), 12);
+        Assert.Equal(1.0, RetrievalMetrics.NdcgAtK(new[] { "Doc" }, grades, 1), 12);
+    }
 }

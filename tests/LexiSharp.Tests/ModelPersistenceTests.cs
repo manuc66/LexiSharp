@@ -286,6 +286,27 @@ public class ModelPersistenceTests
     }
 
     [Fact]
+    public void NearestNeighbor_WithAnInvalidEmbeddingRole_Throws()
+    {
+        var embeddings = new HashingEmbeddingProvider(dimension: 64);
+        var model = new NearestNeighborClassifier(embeddings);
+        model.Train(Corpus);
+
+        using var buffer = new MemoryStream();
+        ClassificationModelSerializer.Save(model, buffer);
+        byte[] bytes = buffer.ToArray();
+
+        // 4 magic + 4 version + kind + 4 empty hash + mode + K + vote + temperature + minProb + k1 + b.
+        bytes[54] = 99;
+
+        // The reflective loader wraps the state reader's exception.
+        var exception = Assert.ThrowsAny<Exception>(() =>
+            ClassificationModelSerializer.LoadNearestNeighbor(new MemoryStream(bytes), embeddings: embeddings));
+
+        Assert.IsType<InvalidDataException>(exception.InnerException ?? exception);
+    }
+
+    [Fact]
     public void BlendedModelsAreRefused()
     {
         var fused = new FusedTextClassifier(new NaiveBayesClassifier(), new NaiveBayesClassifier());

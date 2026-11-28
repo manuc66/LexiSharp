@@ -49,6 +49,23 @@ public class EntityExtractorTests
         }
     }
 
+    [Fact]
+    public void OverlappingSpans_KeepTheFirstAcceptedEnd()
+    {
+        var entities = new List<ExtractedEntity>
+        {
+            new("t", "first", 0, 5),
+            new("t", "overlap", 3, 4),
+            new("t", "touching", 5, 2),
+            new("t", "last", 10, 1),
+        };
+
+        var extractor = new EntityExtractor(new IEntityPattern[] { new ListPattern(entities) });
+        var result = extractor.Extract("x").Entities;
+
+        Assert.Equal(new[] { "first", "touching", "last" }, result.Select(e => e.Value));
+    }
+
     private sealed class ListPattern(IReadOnlyList<ExtractedEntity> entities) : IEntityPattern
     {
         public IReadOnlyList<ExtractedEntity> Match(EntityExtractionRequest request) => entities;
