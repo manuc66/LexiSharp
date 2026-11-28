@@ -31,4 +31,62 @@ public class LanguageDetectionTests
     {
         Assert.Equal("en", LanguageAwareTokenizer.DetectFrenchEnglish(""));
     }
+
+    [Theory]
+    [InlineData("", "en")]
+    [InlineData(" \t ", "en")]
+    [InlineData("ÉÈÀÇ", "fr")]
+    [InlineData("éèàçùôîë le la les", "fr")]
+    [InlineData("aé", "fr")]
+    [InlineData("a!", "en")]
+    [InlineData("the and of to in is are for with on at by this that", "en")]
+    public void MarkerAndGuardPaths(string text, string expected)
+    {
+        Assert.Equal(expected, LanguageAwareTokenizer.DetectFrenchEnglish(text));
+    }
+
+    [Fact]
+    public void ProfileSimilarities_RanksFrenchAndEnglish()
+    {
+        // The real sentence exercises the profile path: a French sentence must score higher on the
+        // French profile than the English one, and the reverse for the English sentence.
+        string french = "Le développement de la bibliothèque est dans le dépôt avec les autres projets";
+        string english = "The development of the library is in the repository with the other projects";
+
+        Assert.Equal("fr", LanguageAwareTokenizer.DetectFrenchEnglish(french));
+        Assert.Equal("en", LanguageAwareTokenizer.DetectFrenchEnglish(english));
+    }
+
+    [Fact]
+    public void AnalysisLimit_DoesNotChangeTheDecision()
+    {
+        // Over 2 000 letters: both the counting pass and the emitting pass must stop at the cap.
+        string longText = new string('a', 2_100)
+            + " Le développement de la bibliothèque est dans le dépôt avec les autres projets";
+
+        Assert.Equal("fr", LanguageAwareTokenizer.DetectFrenchEnglish(longText));
+    }
+
+    [Fact]
+    public void Tokenizer_SpanOverload_SelectsTheAlternateTokenizer()
+    {
+        var tokenizer = LanguageAwareTokenizer.FrenchEnglish(Tokenizer.Default, new MarkerTokenizer());
+        var english = "The development of the library is in the repository with the other projects";
+
+        Assert.Equal(Tokenizer.Default.Tokenize(english), tokenizer.Tokenize(english.AsSpan()));
+
+        // The accent path routes the same call to the alternate tokenizer, which tags its output.
+        var french = tokenizer.Tokenize("déploiement".AsSpan());
+        Assert.Contains("MarkerTokenizer", french);
+    }
+
+    private sealed class MarkerTokenizer : ITokenizer
+    {
+        public IReadOnlyList<string> Tokenize(string text) => ["MarkerTokenizer"];
+
+        public IReadOnlyList<string> Tokenize(ReadOnlySpan<char> text) => ["MarkerTokenizer"];
+
+        public void TokenizeInto(ReadOnlySpan<char> text, List<string> destination) =>
+            destination.Add("MarkerTokenizer");
+    }
 }
