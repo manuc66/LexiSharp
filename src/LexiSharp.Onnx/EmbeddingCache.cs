@@ -212,7 +212,13 @@ public class PersistentEmbeddingCache : IEmbeddingProvider, IDisposable
     {
         // Same bytes the previous `text + "\0" + use` key produced — the cache format is unchanged —
         // without the concatenated string, the temporary byte[] and the intermediate hex string.
-        ReadOnlySpan<char> tag = use == EmbeddingUse.Query ? "Query" : "Passage";
+        // An undefined enum value keeps its numeric name, so it cannot collide with a named role.
+        ReadOnlySpan<char> tag = use switch
+        {
+            EmbeddingUse.Query => "Query",
+            EmbeddingUse.Passage => "Passage",
+            _ => use.ToString(),
+        };
         int textByteCount = Encoding.UTF8.GetByteCount(text);
         int tagByteCount = Encoding.UTF8.GetByteCount(tag);
         int total = textByteCount + 1 + tagByteCount;

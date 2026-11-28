@@ -433,6 +433,9 @@ public sealed class NearestNeighborClassifier
         var trainingUse = (EmbeddingUse)reader.ReadByte();
         var predictionUse = (EmbeddingUse)reader.ReadByte();
 
+        if (!Enum.IsDefined(trainingUse) || !Enum.IsDefined(predictionUse))
+            throw new InvalidDataException("A stored embedding role is invalid.");
+
         var options = new NearestNeighborOptions
         {
             K = k,

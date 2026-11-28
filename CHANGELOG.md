@@ -1,4 +1,4 @@
-## [Unreleased]
+## [1.3.0] — 2026-11-29
 
 ### Added
 
@@ -38,10 +38,39 @@
   optional calibration as `LXFA` v1, and `PreferenceSnapshotSerializer` writes a preference model
   as `LXPR` v1; both end with a SHA-256, and an unknown version, a codec mismatch or a tampered byte
   is refused.
+- **Position priors and validation-tuned weights.** `TokenPositionPrior` with `LeadingTokenPrior` and
+  `TrailingTokenPrior` turns observed openings and endings into additive log-priors through the
+  existing `ITextPriorSource` / `PriorLane` seam. `PriorWeightTuner.Fit` chooses their weights by
+  minimizing log-loss on a validation split, optionally after temperature calibration, with two
+  distinct slices to avoid double-dipping. Additive only; no existing signature changed.
+- **Hot-path allocation pins.** `HotPathAllocationTests` budgets every rewritten hot component,
+  and `docs/benchmarks.md` records the measured allocations and the method behind them.
 
 No existing public signature changed; the new surface is additive in `LexiSharp.Adaptive`.
 The namespace is experimental for one release: the preference reranker's context seam may change
 in a minor release.
+
+### Changed
+
+- **Hot paths reworked without an API break.** `LanguageAwareTokenizer` detects language through a
+  pooled open-addressing n-gram table instead of building ~4,000 substrings per call;
+  `DamerauLevenshteinTermCorrector` uses a three-row pooled edit matrix instead of an `int[,]` per
+  term; `NaiveBayesClassifier.TermWeight` is O(1) instead of summing the vocabulary;
+  `EntityExtractor` sorts and deduplicates in linear time; `RetrievalMetrics.NdcgAtK` selects the
+  top levels with a min-heap instead of sorting every gain; the two tuners reuse their buffers.
+  `AdaptiveClassifier.TrySwapSignificant` sums the binomial tail in log space, so a large balanced
+  validation set no longer overflows into a false significant result. `CorrectingTextClassifier`
+  preserves the casing and punctuation of unchanged tokens instead of rebuilding the whole text
+  from normalized tokens. `TemporalPrior` builds its evidence once and enumerates history once;
+  predictions are unchanged. `docs/benchmarks.md` carries the measured allocations.
+- **The package version moves to 1.3.0.** The adaptive layer and the position priors shipped on
+  `main` after `v1.2.0`; they are part of this release, not a patch of 1.2.0.
+
+### Fixed
+
+- **An undefined `EmbeddingUse` no longer shares the passage cache key.** `EmbeddingCache.Hash`
+  keeps the legacy numeric suffix for values outside the enum, and `NearestNeighborClassifier`
+  rejects invalid stored embedding roles just as the centroid loader already did.
 
 ## [1.2.0] — 2026-11-24
 
