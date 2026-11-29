@@ -58,5 +58,4 @@ public sealed class P0Tests
             ["q1"] = new Dictionary<string, double> { ["d1"] = 1 },
         },
     };
-
 }
