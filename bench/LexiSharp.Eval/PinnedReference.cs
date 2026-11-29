@@ -84,6 +84,13 @@ internal sealed record PinnedReference
                 "the version by hand.");
         }
 
+        if (self.RegressionPins.Count == 0 || self.IndexFingerprints.Count == 0)
+        {
+            throw new InvalidOperationException(
+                $"{RelativePath} must contain at least one regression pin and one index fingerprint; " +
+                "an empty assertion set cannot verify a build.");
+        }
+
         return self;
     }
 

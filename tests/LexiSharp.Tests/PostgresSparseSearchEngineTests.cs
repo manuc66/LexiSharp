@@ -107,6 +107,55 @@ public class PostgresSparseSearchEngineTests
     private static SearchDocument Doc(string id, string text) => new(id, text);
 
     [SkippableFact]
+    public void Index_WhenEmbeddingFails_RollsBackPreviousCorpus()
+    {
+        Skip.If(ConnectionString is null, "POSTGRES_TEST_CONNECTION not set.");
+        Skip.If(!VectorExtensionAvailable(), "vector extension unavailable.");
+
+        Run(engine =>
+        {
+            engine.Add(Doc("old", "red apple"));
+
+            Assert.Throws<KeyNotFoundException>(() => engine.Index([
+                Doc("new-red", "red apple"),
+                Doc("new-broken", "not configured"),
+            ]));
+
+            IReadOnlyList<SearchResult> results = engine.Search("red apple");
+            Assert.Equal(["old"], results.Select(result => result.DocumentId));
+        });
+    }
+
+    [SkippableFact]
+    public void Index_WithSingleConnectionPool_DoesNotDeadlock()
+    {
+        Skip.If(ConnectionString is null, "POSTGRES_TEST_CONNECTION not set.");
+        Skip.If(!VectorExtensionAvailable(), "vector extension unavailable.");
+
+        var connection = new NpgsqlConnectionStringBuilder(ConnectionString!)
+        {
+            MaxPoolSize = 1,
+            Timeout = 2,
+        };
+        var options = new PostgresSparseOptions
+        {
+            Vocabulary = Vocabulary,
+            Table = $"lexisharp_sparse_pool_{Guid.NewGuid():N}",
+        };
+        using var engine = new PostgresSparseSearchEngine(connection.ConnectionString, new StubSparseProvider(Docs), options);
+        try
+        {
+            engine.Index([Doc("red", "red apple"), Doc("green", "green apple")]);
+
+            Assert.Equal(2, engine.Search("red apple").Count);
+        }
+        finally
+        {
+            engine.DropSchema();
+        }
+    }
+
+    [SkippableFact]
     public void EnsureSchema_CreatesSparseColumnAndHnswIndex()
     {
         Skip.If(ConnectionString is null, "POSTGRES_TEST_CONNECTION not set.");

@@ -649,9 +649,11 @@ public static class Program
 
         var queries = rawQueries
             .Select(item => qrels.TryGetValue(item.Id, out var judged)
-                // A judged query is graded whenever any judgment carries a level, so the CLI and
-                // the BEIR harness agree on what a qrels file means.
-                ? new BenchmarkQuery(item.Id, item.Text, judged)
+                // Zero-grade judgments are explicit non-relevance, not relevant documents. Keep
+                // only positive gains for both the graded and binary metric views.
+                ? new BenchmarkQuery(item.Id, item.Text, judged
+                    .Where(pair => pair.Value > 0)
+                    .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal))
                 : new BenchmarkQuery(item.Id, item.Text, Array.Empty<string>()))
             .ToList();
 
@@ -718,14 +720,16 @@ public static class Program
                 throw new FormatException($"Expected 'qid\\tdocid[\\tgrade]' but got: {line}");
 
             // The grade column is optional: absent or unparsable means "relevant", the binary
-            // convention every qrels file starts from. A parsed grade is clamped to the binary
-            // projection, so a qrels file mixing levels and bare judgments is still coherent.
+            // convention every qrels file starts from. A parsed zero is an explicit non-relevant
+            // judgment and must not fall back to the default grade of one.
             double grade = 1;
 
             if (columns.Length >= 3
-                && double.TryParse(columns[2], NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed)
-                && parsed > 0)
+                && double.TryParse(columns[2], NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed))
             {
+                if (!double.IsFinite(parsed) || parsed < 0)
+                    throw new FormatException($"Qrel grade must be non-negative and finite: {columns[2]}");
+
                 grade = parsed;
             }
 
