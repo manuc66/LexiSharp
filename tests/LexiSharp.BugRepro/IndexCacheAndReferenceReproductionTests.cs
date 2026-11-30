@@ -7,7 +7,7 @@ using Xunit;
 
 namespace LexiSharp.BugRepro;
 
-public sealed class P0Tests
+public sealed class IndexCacheAndReferenceReproductionTests
 {
     [Fact]
     public void P0_01_IndexCache_MustNotReuseAnotherCorpus()
