@@ -966,12 +966,12 @@ public sealed class NaiveBayesClassifier
             if (excludedCategories is not null && excludedCategories.Contains(pair.Key))
                 continue;
 
-            logProbabilities[idx] = LogProbability(pair.Key, pair.Value, query) / _options.Temperature;
+            logProbabilities[idx] = LogProbability(pair.Key, pair.Value, query);
             categories[idx] = pair.Key;
             idx++;
         }
 
-        return NormalizeAndRank(categories, logProbabilities, idx, limit);
+        return NormalizeAndRank(categories, logProbabilities, idx, limit, _options.Temperature);
     }
 
     /// <summary>
@@ -1195,12 +1195,14 @@ public sealed class NaiveBayesClassifier
         if (classDocumentCount <= 0 || selectedTerms.Count == 0)
             return logProbability;
 
-        // Presence lookup for the query, so each retained term is scored once.
-        var present = new HashSet<string>(StringComparer.Ordinal);
+        // Fractional token weights interpolate between absence and full presence. Repeated
+        // tokens add evidence, but a Bernoulli feature is still bounded by full presence.
+        var presenceWeights = new Dictionary<string, double>(StringComparer.Ordinal);
         foreach (var token in query.Tokens)
-            present.Add(token.Token);
-
-        int complementDocs = _documentCount - classDocumentCount;
+        {
+            presenceWeights.TryGetValue(token.Token, out double weight);
+            presenceWeights[token.Token] = Math.Min(1.0, weight + token.Weight);
+        }
 
         var classDocTerms = _termDocumentCountsByClass.TryGetValue(category, out var cdt)
             ? cdt
@@ -1214,13 +1216,16 @@ public sealed class NaiveBayesClassifier
             if (pPresent <= 0.0) pPresent = alpha / (classDocumentCount + (2.0 * alpha));
             if (pPresent >= 1.0) pPresent = 1.0 - (alpha / (classDocumentCount + (2.0 * alpha)));
 
-            bool isPresent = present.Contains(term);
-            double factor = isPresent ? pPresent : (1.0 - pPresent);
+            double presenceWeight = presenceWeights.GetValueOrDefault(term);
+            double presentFactor = pPresent > 0.0
+                ? pPresent
+                : alpha / (classDocumentCount + (2.0 * alpha));
+            double absentFactor = 1.0 - pPresent;
+            if (absentFactor <= 0.0)
+                absentFactor = alpha / (classDocumentCount + (2.0 * alpha));
 
-            if (factor <= 0.0)
-                factor = alpha / (classDocumentCount + (2.0 * alpha));
-
-            logProbability += Math.Log(factor);
+            logProbability += (presenceWeight * Math.Log(presentFactor))
+                + ((1.0 - presenceWeight) * Math.Log(absentFactor));
         }
 
         return logProbability;
@@ -1305,7 +1310,7 @@ public sealed class NaiveBayesClassifier
     }
 
     private static IReadOnlyList<ClassificationResult> NormalizeAndRank(
-        string[] categories, double[] logProbabilities, int count, int limit)
+        string[] categories, double[] logProbabilities, int count, int limit, double temperature)
     {
         if (count <= 0)
             return Array.Empty<ClassificationResult>();
@@ -1319,7 +1324,10 @@ public sealed class NaiveBayesClassifier
 
         for (int i = 0; i < count; i++)
         {
-            probabilities[i] = Math.Exp(logProbabilities[i] - max);
+            // Center before dividing by temperature. With a very small positive temperature,
+            // dividing the raw negative log-likelihoods first overflows every entry to -infinity;
+            // centering keeps the maximum at zero and the softmax a valid point mass.
+            probabilities[i] = Math.Exp((logProbabilities[i] - max) / temperature);
             sum += probabilities[i];
         }
 

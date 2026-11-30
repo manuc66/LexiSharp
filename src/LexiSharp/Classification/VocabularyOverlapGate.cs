@@ -107,6 +107,7 @@ public class VocabularyOverlapGate : ITextClassifier
 
         IReadOnlyList<ClassificationResult> predicted = _inner.Predict(text, limit: int.MaxValue, excludedCategories);
         var results = new List<ClassificationResult>(Math.Min(limit, predicted.Count));
+        double survivingMass = 0;
 
         for (int i = 0; i < predicted.Count; i++)
         {
@@ -115,12 +116,20 @@ public class VocabularyOverlapGate : ITextClassifier
                 && HasOverlap(terms, tokens))
             {
                 results.Add(result);
-                if (results.Count == limit)
-                {
-                    break;
-                }
+                survivingMass += result.Probability;
             }
         }
+
+        // Filtering removes probability mass as well as categories. Renormalize before applying
+        // the requested limit so the returned values still form a distribution.
+        if (survivingMass > 0)
+        {
+            for (int i = 0; i < results.Count; i++)
+                results[i] = results[i] with { Probability = results[i].Probability / survivingMass };
+        }
+
+        if (results.Count > limit)
+            results.RemoveRange(limit, results.Count - limit);
 
         return results;
     }

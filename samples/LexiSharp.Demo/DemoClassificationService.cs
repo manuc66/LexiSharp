@@ -239,7 +239,12 @@ public sealed class DemoClassificationService
     public OnlineEvalDto OnlineEvaluate()
     {
         var warmup = _documents.Take(5).ToList();
-        var stream = _documents.Select((d, i) => new OnlineEvaluationExample(d, Block: i / 5)).ToList();
+        // Predict-then-learn starts after the examples the model was warmed on. Replaying the warm-up
+        // would score documents whose labels had already been learned and inflate every online metric.
+        var stream = _documents
+            .Skip(warmup.Count)
+            .Select((d, i) => new OnlineEvaluationExample(d, Block: i / 5))
+            .ToList();
 
         var report = OnlineClassificationEvaluator.Evaluate(
             () => new NaiveBayesClassifier(_tokenizer),

@@ -12,6 +12,7 @@ import random
 from pathlib import Path
 
 import numpy as np
+import sklearn
 from sklearn.isotonic import IsotonicRegression
 from sklearn.linear_model import LogisticRegression
 
@@ -81,7 +82,7 @@ def main() -> int:
         json.dumps(
             {
                 "source": "scikit-learn",
-                "version": "1.9.1",
+                "version": sklearn.__version__,
                 "note": (
                     "IsotonicRegression(out_of_bounds=clip, y_min=0, y_max=1); "
                     "LogisticRegression(C=1e12, lbfgs)."

@@ -26,6 +26,9 @@ public sealed class AsyncCrossEncoderReranker : IAsyncReranker
         if (limit is < 1)
             throw new ArgumentOutOfRangeException(nameof(limit), limit, "limit must be at least 1.");
 
+        if (double.IsNaN(minimumScore))
+            throw new ArgumentOutOfRangeException(nameof(minimumScore), minimumScore, "minimumScore must not be NaN.");
+
         _scorer = scorer;
         _limit = limit;
         _minimumScore = minimumScore;

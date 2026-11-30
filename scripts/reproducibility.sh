@@ -13,7 +13,7 @@
 # Usage:  scripts/reproducibility.sh [--quick|--full] [--repeats N]
 #           --quick  skip the stages that cost hours (default)
 #           --full   run them too: every corpus, the benchmark suite
-#           --repeats N   determinism repetitions (default 5)
+#           --repeats N   determinism repetitions, integer >= 2 (default 5)
 #
 # Writes every log and machine-readable result under artifacts/reproducibility/ and
 # prints a summary table. Exits 1 if any stage that must be stable was not.
@@ -41,7 +41,18 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --quick)   MODE=quick ;;
     --full)    MODE=full ;;
-    --repeats) REPEATS="$2"; shift ;;
+    --repeats)
+      if [[ $# -lt 2 ]]; then
+        echo "--repeats requires an integer >= 2" >&2
+        exit 2
+      fi
+      if [[ ! "$2" =~ ^0*([2-9]|[1-9][0-9]+)$ ]]; then
+        echo "--repeats requires an integer >= 2 (got: $2)" >&2
+        exit 2
+      fi
+      REPEATS="$2"
+      shift
+      ;;
     -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac

@@ -115,21 +115,40 @@ public static class CalibrationMetrics
     {
         var rng = new Random(20261122);
         var eces = new double[resamples];
+        var sampledBins = new BinStat[bins];
 
         for (int r = 0; r < resamples; r++)
         {
-            double sum = 0;
+            Array.Clear(sampledBins);
+
             for (int i = 0; i < predictions.Count; i++)
             {
                 int idx = rng.Next(predictions.Count);
                 double p = predictions[idx];
                 int outcome = outcomes[idx] == 1 ? 1 : 0;
                 int bin = Math.Min(bins - 1, (int)(p * bins));
-                // Approximate per-resample ECE by accumulating per-sample contribution.
-                // Exact binning per resample is O(n*bins) and not worth it for a CI.
-                sum += Math.Abs(p - outcome);
+                ref var stat = ref sampledBins[bin];
+                stat.Count++;
+                stat.ConfidenceSum += p;
+                stat.OutcomeSum += outcome;
             }
-            eces[r] = sum / predictions.Count;
+
+            // ECE is computed from each resample's bin accuracies, not from the mean absolute
+            // error of its individual predictions (MAE). Reusing the bin buffer keeps this exact
+            // calculation O(n + bins) per resample.
+            double ece = 0;
+
+            for (int b = 0; b < bins; b++)
+            {
+                ref var stat = ref sampledBins[b];
+                if (stat.Count == 0)
+                    continue;
+
+                double gap = Math.Abs((stat.ConfidenceSum / stat.Count) - (stat.OutcomeSum / stat.Count));
+                ece += ((double)stat.Count / predictions.Count) * gap;
+            }
+
+            eces[r] = ece;
         }
 
         Array.Sort(eces);

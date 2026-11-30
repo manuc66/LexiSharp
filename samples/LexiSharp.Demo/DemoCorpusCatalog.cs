@@ -12,11 +12,21 @@ namespace LexiSharp.Demo;
 /// <param name="Label">A human-readable name for the UI.</param>
 /// <param name="Documents">Everything the five lanes are built over.</param>
 /// <param name="SampleQueries">Queries offered as chips, each one with at least one known relevant document.</param>
+/// <param name="EvaluationQueries">
+/// The selected corpus's own queries and positive qrels. Empty relevance means the corpus has no
+/// usable judgement for that query; it is never replaced with another corpus's labels.
+/// </param>
 public sealed record DemoCorpusSet(
     string Key,
     string Label,
     IReadOnlyList<SearchDocument> Documents,
-    IReadOnlyList<string> SampleQueries);
+    IReadOnlyList<string> SampleQueries,
+    IReadOnlyList<DemoCorpusQuery>? EvaluationQueries = null);
+
+/// <summary>One corpus query and its positive relevance judgements, keyed by document id.</summary>
+public sealed record DemoCorpusQuery(
+    string Text,
+    IReadOnlyDictionary<string, double> Relevance);
 
 /// <summary>One corpus the demo could run on, as reported by <c>/api/meta</c>.</summary>
 /// <param name="Key">The <c>--corpus</c> value.</param>
@@ -100,7 +110,8 @@ public static class DemoCorpusCatalog
                 BuiltIn,
                 "Built-in · hand-written demo corpus",
                 DemoCorpus.Build(),
-                DemoCorpus.SampleQueries);
+                DemoCorpus.SampleQueries,
+                DemoCorpus.EvaluationQueries);
         }
 
         foreach ((string candidate, string label) in Beir)
@@ -140,7 +151,14 @@ public static class DemoCorpusCatalog
                 $"The {key} corpus is not in {root}. Fetch it with the harness: {FetchHint(key)}");
         }
 
-        return new DemoCorpusSet(key, label, ReadDocuments(directory, key), ReadSampleQueries(directory, key));
+        IReadOnlyList<DemoCorpusQuery> evaluationQueries = ReadEvaluationQueries(directory, key);
+
+        return new DemoCorpusSet(
+            key,
+            label,
+            ReadDocuments(directory, key),
+            evaluationQueries.Take(SampleQueryCount).Select(query => query.Text).ToList(),
+            evaluationQueries);
     }
 
     /// <summary>
@@ -225,20 +243,17 @@ public static class DemoCorpusCatalog
     }
 
     /// <summary>
-    /// Reads example queries from the corpus's own <c>queries.jsonl</c>, keeping only those with at
-    /// least one positive judgement in <c>test.tsv</c> so every chip is a query that has a known
-    /// relevant document. File order is preserved, which makes the chips the same on every start.
+    /// Reads the corpus's own queries and qrels. Positive judgements filter the evaluation set and
+    /// the suggestion chips; a missing or entirely non-positive qrels file leaves the queries
+    /// available but unlabelled, so the demo says it cannot calibrate or score them.
     /// </summary>
-    private static List<string> ReadSampleQueries(string directory, string key)
+    private static List<DemoCorpusQuery> ReadEvaluationQueries(string directory, string key)
     {
-        HashSet<string> judged = ReadJudgedQueryIds(directory);
-        var queries = new List<string>(SampleQueryCount);
+        var relevanceByQuery = ReadRelevance(directory);
+        var queries = new List<(string Id, string Text)>();
 
         foreach (string line in File.ReadLines(Path.Combine(directory, "queries.jsonl")))
         {
-            if (queries.Count == SampleQueryCount)
-                break;
-
             if (string.IsNullOrWhiteSpace(line))
                 continue;
 
@@ -248,48 +263,68 @@ public static class DemoCorpusCatalog
             string? id = String(root, "_id");
             string? text = String(root, "text");
 
-            if (id is null || string.IsNullOrWhiteSpace(text))
-                continue;
-
-            if (judged.Count != 0 && !judged.Contains(id))
-                continue;
-
-            queries.Add(text);
+            if (id is not null && !string.IsNullOrWhiteSpace(text))
+                queries.Add((id, text));
         }
 
-        if (queries.Count == 0)
+        if (relevanceByQuery.Count == 0)
+        {
+            return queries
+                .Select(query => new DemoCorpusQuery(
+                    query.Text,
+                    new Dictionary<string, double>(StringComparer.Ordinal)))
+                .ToList();
+        }
+
+        var evaluated = queries
+            .Where(query => relevanceByQuery.ContainsKey(query.Id))
+            .Select(query => new DemoCorpusQuery(query.Text, relevanceByQuery[query.Id]))
+            .ToList();
+
+        if (evaluated.Count == 0)
             throw new DemoCorpusException($"{key}: no query in queries.jsonl has a positive judgement in qrels/test.tsv.");
 
-        return queries;
+        return evaluated;
     }
 
     /// <summary>
-    /// The query ids carrying a positive score in <c>qrels/test.tsv</c>. Rows that do not parse are
-    /// skipped rather than assuming a header line: the file has one today, and reading it that way
-    /// keeps the demo working against a qrels file without one instead of silently dropping a
-    /// judgement.
+    /// Positive qrels grouped by query id. Rows that do not parse are skipped rather than assuming a
+    /// header line, so a qrels file without one works too. Grades are retained for nDCG; calibration
+    /// only needs to know whether a judged document is relevant.
     /// </summary>
-    private static HashSet<string> ReadJudgedQueryIds(string directory)
+    private static Dictionary<string, IReadOnlyDictionary<string, double>> ReadRelevance(string directory)
     {
         string path = Path.Combine(directory, "qrels", "test.tsv");
 
         if (!File.Exists(path))
-            return [];
+            return new(StringComparer.Ordinal);
 
-        var ids = new HashSet<string>(StringComparer.Ordinal);
+        var relevance = new Dictionary<string, Dictionary<string, double>>(StringComparer.Ordinal);
 
         foreach (string line in File.ReadLines(path))
         {
             string[] parts = line.Split('\t');
 
-            if (parts.Length < 3)
+            if (parts.Length < 3
+                || !double.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out double score)
+                || !double.IsFinite(score) || score <= 0)
+            {
                 continue;
+            }
 
-            if (double.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out double score) && score > 0)
-                ids.Add(parts[0]);
+            if (!relevance.TryGetValue(parts[0], out var documents))
+            {
+                documents = new Dictionary<string, double>(StringComparer.Ordinal);
+                relevance[parts[0]] = documents;
+            }
+
+            documents[parts[1]] = score;
         }
 
-        return ids;
+        return relevance.ToDictionary(
+            pair => pair.Key,
+            pair => (IReadOnlyDictionary<string, double>)pair.Value,
+            StringComparer.Ordinal);
     }
 
     private static string? String(JsonElement element, string property) =>

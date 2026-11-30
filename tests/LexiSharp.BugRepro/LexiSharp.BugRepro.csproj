@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <IsPackable>false</IsPackable>
+    <!-- The harness assemblies grant internal access to this existing test identity. -->
+    <AssemblyName>LexiSharp.Tests</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.12.0" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="4.0.1" />
+    <PackageReference Include="Microsoft.AspNetCore.TestHost" Version="10.0.15" />
+    <PackageReference Include="MessagePack" Version="3.1.12" />
+    <PackageReference Include="Npgsql" Version="11.0.0" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.32.0" />
+    <PackageReference Include="Microsoft.ML.Tokenizers" Version="3.0.0" />
+  </ItemGroup>
+  <ItemGroup>
+    <Reference Include="LexiSharp"><HintPath>../../src/LexiSharp/bin/Release/net10.0/LexiSharp.dll</HintPath></Reference>
+    <Reference Include="LexiSharp.AspNetCore"><HintPath>../../src/LexiSharp.AspNetCore/bin/Release/net10.0/LexiSharp.AspNetCore.dll</HintPath></Reference>
+    <Reference Include="LexiSharp.MessagePack"><HintPath>../../src/LexiSharp.MessagePack/bin/Release/net10.0/LexiSharp.MessagePack.dll</HintPath></Reference>
+    <Reference Include="LexiSharp.Postgres"><HintPath>../../src/LexiSharp.Postgres/bin/Release/net10.0/LexiSharp.Postgres.dll</HintPath></Reference>
+    <Reference Include="LexiSharp.Onnx"><HintPath>../../src/LexiSharp.Onnx/bin/Release/net10.0/LexiSharp.Onnx.dll</HintPath></Reference>
+    <Reference Include="LexiSharp.Eval"><HintPath>../../bench/LexiSharp.Eval/bin/Release/net10.0/LexiSharp.Eval.dll</HintPath></Reference>
+    <Reference Include="LexiSharp.Cli"><HintPath>../../bench/LexiSharp.Cli/bin/Release/net10.0/LexiSharp.Cli.dll</HintPath></Reference>
+    <Reference Include="LexiSharp.Demo"><HintPath>../../samples/LexiSharp.Demo/bin/Release/net10.0/LexiSharp.Demo.dll</HintPath></Reference>
+  </ItemGroup>
+</Project>

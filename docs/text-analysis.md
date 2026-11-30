@@ -769,10 +769,10 @@ using (var file = File.OpenRead("classifier.lxcl"))
 }
 ```
 
-The format is versioned binary (`LXCL`, version 2) and carries the trained state: the tree's
-questions, the forest's trees, the linear model's coefficients and virtual categories, or the
-centroid's sums, counts and global mean, plus the vocabulary, the prediction options and the
-correction ledger. Version 1 is refused rather than guessed. `Load` dispatches on the stored kind and returns an
+The format is versioned binary (`LXCL`, version 3) and carries the trained state: the tree's
+questions and leaf smoothing, the forest's trees, the linear model's coefficients and virtual
+categories, or the centroid's sums, counts and global mean, plus the vocabulary, the prediction
+options and the correction ledger. Older versions are refused rather than guessed. `Load` dispatches on the stored kind and returns an
 `ITextClassifier`; the typed loaders return the concrete type, so `Explain`, `TopFeatures` and
 `Reinforce` survive the round trip. A version mismatch, the wrong kind, a bad magic or a truncated
 file throws instead of guessing, and the stored feature-space hash is verified against the loaded

@@ -76,6 +76,14 @@ internal sealed record PinnedReference
                 row.TryGetProperty("variants", out var variants) ? variants.GetString() : null)),
         };
 
+        Validate(self);
+        return self;
+    }
+
+    public const int CurrentSchemaVersion = 1;
+
+    private static void Validate(PinnedReference self)
+    {
         if (self.SchemaVersion != CurrentSchemaVersion)
         {
             throw new InvalidOperationException(
@@ -84,10 +92,13 @@ internal sealed record PinnedReference
                 "the version by hand.");
         }
 
-        return self;
+        if (self.RegressionPins.Count == 0 || self.IndexFingerprints.Count == 0)
+        {
+            throw new InvalidOperationException(
+                $"{RelativePath} must contain at least one regression pin and one index fingerprint; " +
+                "an empty assertion set cannot verify a build.");
+        }
     }
-
-    public const int CurrentSchemaVersion = 1;
 
     private static IReadOnlyList<T> ReadArray<T>(JsonElement root, string name, Func<JsonElement, T> read)
     {

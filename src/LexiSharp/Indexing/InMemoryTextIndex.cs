@@ -825,6 +825,14 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
     {
         ArgumentNullException.ThrowIfNull(document);
 
+        // Reject invalid named fields before touching an existing document or publishing any of
+        // the new body's postings. The empty string is reserved for the default body field.
+        if (document.TextFields is { Count: > 0 } textFields)
+        {
+            foreach (string field in textFields.Keys)
+                TextFields.ValidateNamed(field, nameof(SearchDocument.TextFields));
+        }
+
         if (_documents.ContainsKey(document.Id))
             Remove(document.Id);
 
@@ -881,7 +889,7 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
 
                 foreach (var (field, text) in fields)
                 {
-                    TextFields.Validate(field, nameof(SearchDocument.TextFields));
+                    TextFields.ValidateNamed(field, nameof(SearchDocument.TextFields));
 
                     next += TextFields.PositionGap;
                     int start = next;
@@ -1120,6 +1128,9 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
         allTokens.AddRange(added);
         _tokens[documentId] = allTokens;
 
+        lock (_positionCacheLock)
+            EvictPositionCache(documentId);
+
         _lengthsByOrdinal[ordinal] += addedCount;
         _totalTokens += addedCount;
         InvalidateDerivedPostings();
@@ -1156,13 +1167,7 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
         _tokens.Remove(documentId);
 
         lock (_positionCacheLock)
-        {
-            if (_positionCache.Remove(documentId))
-            {
-                var node = _positionCacheOrder.Find(documentId);
-                if (node is not null) _positionCacheOrder.Remove(node);
-            }
-        }
+            EvictPositionCache(documentId);
 
         _totalTokens -= _lengthsByOrdinal[ordinal];
 
@@ -1247,6 +1252,11 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
         _sortedTerms.Clear();
         Volatile.Write(ref _fuzzyTrie, null);
         _tokens.Clear();
+        lock (_positionCacheLock)
+        {
+            _positionCache.Clear();
+            _positionCacheOrder.Clear();
+        }
         _corpusFrequencies.Clear();
         _fieldFrequencies.Clear();
         _fieldLengths.Clear();
@@ -1265,7 +1275,7 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
     /// <inheritdoc />
     public IReadOnlyList<string> GetTerms(string documentId) =>
         _tokens.TryGetValue(documentId, out var terms)
-            ? terms
+            ? terms.ToList()
             : Array.Empty<string>();
 
     /// <inheritdoc />
@@ -1273,6 +1283,13 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
     {
         if (!_postings.TryGetValue(term, out var posting))
             return Array.Empty<int>();
+
+        if (!_storePositions)
+        {
+            // Lazy positions always come from the token list. A flat posting built for scoring
+            // contains frequencies but no authoritative positions in this mode.
+            return GetLazyPositions(documentId, term);
+        }
 
         var flat = posting.Flat;
         if (flat is not null && flat.Epoch == _epoch &&
@@ -1285,12 +1302,6 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
                 int length = flat.Frequencies[idx];
                 return new ArraySegment<int>(flat.Positions, start, length);
             }
-        }
-
-        if (!_storePositions)
-        {
-            // Lazy path: derive positions from the token list, memoized per document.
-            return GetLazyPositions(documentId, term);
         }
 
         if (_documents.TryGetValue(documentId, out int ord) &&
@@ -1340,6 +1351,16 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
             TouchPositionCache(documentId);
             return arr;
         }
+    }
+
+    private void EvictPositionCache(string documentId)
+    {
+        if (!_positionCache.Remove(documentId))
+            return;
+
+        var node = _positionCacheOrder.Find(documentId);
+        if (node is not null)
+            _positionCacheOrder.Remove(node);
     }
 
     private void TouchPositionCache(string documentId)
@@ -1678,7 +1699,7 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
                 flat.Ordinals,
                 flat.Frequencies,
                 AccumulationLengths(),
-                withPositions ? FlatPositionsFor(posting, flat) : null);
+                withPositions && _storePositions ? FlatPositionsFor(posting, flat) : null);
             return true;
         }
 
@@ -1757,12 +1778,17 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
         }
         offsets[count] = total;
 
-        var positions = new int[total];
+        // A positionless index still builds this flat posting for frequencies and bounds, but it
+        // must not publish a zero-filled array as though those were real positions.
+        var positions = _storePositions ? new int[total] : [];
         int at = 0;
-        for (i = 0; i < count; i++)
+        if (_storePositions)
         {
-            entries[i].Positions.CopyTo(positions, at);
-            at += entries[i].Frequency;
+            for (i = 0; i < count; i++)
+            {
+                entries[i].Positions.CopyTo(positions, at);
+                at += entries[i].Frequency;
+            }
         }
 
         // The bound is read against the same length array the accumulation loops read, so a

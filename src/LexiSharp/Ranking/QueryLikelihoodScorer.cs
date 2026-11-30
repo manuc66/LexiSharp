@@ -168,11 +168,19 @@ public sealed class QueryLikelihoodScorer : ITermOverlapScorer, IQueryPlannableS
 
             long collectionTokens = index.CorpusTokenCount;
 
-            int retained = 0;
-            var terms = new string[queryTerms.Count];
-            var probabilities = new double[queryTerms.Count];
+            // Query likelihood has no query-frequency mode: like its Score and Explain paths, the
+            // plan scores each distinct query term once. The engine deliberately hands plans the
+            // raw list so scorers that *do* count repetitions can, which makes this deduplication
+            // part of the scorer's policy rather than something the plan may omit.
+            var distinctTerms = queryTerms is DistinctTermList
+                ? queryTerms
+                : TermDeduplicator.Distinct(queryTerms);
 
-            foreach (var term in queryTerms)
+            int retained = 0;
+            var terms = new string[distinctTerms.Count];
+            var probabilities = new double[distinctTerms.Count];
+
+            foreach (var term in distinctTerms)
             {
                 // Terms unseen in the whole corpus carry no information.
                 int cf = index.CorpusFrequency(term);
@@ -184,7 +192,7 @@ public sealed class QueryLikelihoodScorer : ITermOverlapScorer, IQueryPlannableS
                 retained++;
             }
 
-            if (retained < queryTerms.Count)
+            if (retained < distinctTerms.Count)
             {
                 Array.Resize(ref terms, retained);
                 Array.Resize(ref probabilities, retained);

@@ -207,6 +207,12 @@ internal sealed class CachedReranker : IReranker, IDisposable
     /// </summary>
     private float Remember(string queryKey, string documentId, float score)
     {
+        if (!float.IsFinite(score))
+        {
+            throw new InvalidOperationException(
+                $"The reranker returned a non-finite score for document '{documentId}'; it cannot be cached.");
+        }
+
         if (_scores.TryAdd((queryKey, documentId), score))
         {
             Append(queryKey, documentId, score);
@@ -272,7 +278,8 @@ internal sealed class CachedReranker : IReranker, IDisposable
             string[] parts = line.Split('\t');
 
             if (parts.Length != 3
-                || !float.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out float score))
+                || !float.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out float score)
+                || !float.IsFinite(score))
             {
                 // A kill during a write leaves exactly one of these, at the end. A count of more than
                 // one is corruption and still is not a reason to throw away the readable majority.

@@ -509,7 +509,7 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
         if (spanRun is { } span)
         {
             return CutPage(
-                options, top, span.Counts.Ordinal, span.Counts.ScoredDocuments, span.ScoreStarted, started, instrumented);
+                options, top, span.Counts.ScoredDocuments, span.ScoreStarted, started, instrumented);
         }
 
         var prepared = BuildQuery(query, options, knownFields);
@@ -654,7 +654,7 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
                     ScoreCandidate(documentId, document: null);
                 }
 
-                return CutPage(options, top, ordinal, scoredDocuments, scoreStarted, started, instrumented);
+                return CutPage(options, top, scoredDocuments, scoreStarted, started, instrumented);
             }
 
             // Convention: a score of exactly 0 means "not a match".
@@ -685,6 +685,11 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
         // document are provably not in play and the page cut resolves it.
         void ScoreCandidate(string documentId, SearchDocument? document)
         {
+            // Id exclusion is independent of document materialization: the id-only candidate path
+            // must honor it before scoring too.
+            if (options.ExcludedDocumentIds is { Count: > 0 } excluded && excluded.Contains(documentId))
+                return;
+
             // Structured filters gate the corpus before any relevance math is paid for.
             if (document is not null && !options.PassesFilters(document))
                 return;
@@ -737,7 +742,7 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
                 ? 0
                 : _scopedScorer.ScoreScoped(documentId, scopedTerms, _index);
 
-        return CutPage(options, top, ordinal, scoredDocuments, scoreStarted, started, instrumented);
+        return CutPage(options, top, scoredDocuments, scoreStarted, started, instrumented);
     }
 
     /// <summary>
@@ -750,7 +755,6 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
     private IReadOnlyList<SearchResult> CutPage(
         SearchOptions options,
         TopRankedWindow top,
-        long ordinal,
         long scoredDocuments,
         long scoreStarted,
         long started,
@@ -791,10 +795,11 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
 
         if (instrumented)
         {
-            // ordinal counts every document that passed the filters and phrase gates, which is the
-            // number relevance math was actually paid for -- not the corpus, not the page.
+            // Candidate telemetry counts documents whose relevance score was computed, including
+            // scores of zero and documents later removed by a threshold -- not merely the matches
+            // that reached the ranked window.
             _telemetry.SearchCompleted(
-                EngineName, started, results.Length, (int)Math.Min(ordinal, (long)int.MaxValue));
+                EngineName, started, results.Length, (int)Math.Min(scoredDocuments, (long)int.MaxValue));
         }
 
         return results;
@@ -2162,8 +2167,20 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
         if (options.IsEmpty || _index.Count == 0)
             return 0;
 
-        var parsed = QueryParser.Parse(query, _tokenizer, KnownFieldNames(query, options));
         long total = 0;
+
+        if (!options.ParseQuerySyntax)
+        {
+            // Literal mode does not consult QueryParser: `-alpha` is the ordinary term `alpha`,
+            // not a prohibited atom with an empty scoring list.
+            var literalTerms = TokenizeQueryTerms(query);
+            for (int i = 0; i < literalTerms.Count; i++)
+                total += _index.DocumentFrequency(literalTerms[i]);
+
+            return total;
+        }
+
+        var parsed = QueryParser.Parse(query, _tokenizer, KnownFieldNames(query, options));
 
         for (int i = 0; i < parsed.AllTerms.Count; i++)
             total += _index.DocumentFrequency(parsed.AllTerms[i]);

@@ -85,7 +85,13 @@ public static class SegmentCommands
                 case "--analyzer" when i + 1 < args.Length:
                     analyzer = args[++i];
                     break;
-                case "--top-k" when i + 1 < args.Length && int.TryParse(args[i + 1], out int depth):
+                case "--top-k" when i + 1 < args.Length:
+                    if (!int.TryParse(args[i + 1], NumberStyles.None, CultureInfo.InvariantCulture, out int depth) || depth <= 0)
+                    {
+                        Console.Error.WriteLine($"--top-k expects a positive integer, got '{args[i + 1]}'.");
+                        return 2;
+                    }
+
                     topK = depth;
                     i++;
                     break;
@@ -138,10 +144,11 @@ public static class SegmentCommands
                 or ArgumentException
                 or UnauthorizedAccessException
                 or JsonException
-                or FormatException)
+                or FormatException
+                or OverflowException)
         {
             Console.Error.WriteLine($"Error: {exception.Message}");
-            return 1;
+            return exception is ArgumentException or FormatException or OverflowException ? 2 : 1;
         }
     }
 

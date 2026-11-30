@@ -59,8 +59,8 @@ public sealed class PostgresSparseSearchEngine : ITextSearchEngine, IDisposable,
 
         if (!_options.IsValid)
             throw new ArgumentException(
-                "Schema and table must match [A-Za-z0-9_], the vocabulary must be non-empty with non-negative" +
-                " coordinates, Dimension when set must be positive, HNSW parameters must be positive, and a" +
+                "Schema and table must match [A-Za-z0-9_], the vocabulary must be non-empty with coordinates" +
+                " inside [0, Dimension), Dimension when set must be positive, HNSW parameters must be positive, and a" +
                 " field weight must name a non-empty field with a defined class.",
                 nameof(options));
 
@@ -177,13 +177,25 @@ public sealed class PostgresSparseSearchEngine : ITextSearchEngine, IDisposable,
         ArgumentNullException.ThrowIfNull(documents);
 
         using var connection = _dataSource.OpenConnection();
+        using var transaction = connection.BeginTransaction();
 
-        using var command = connection.CreateCommand();
-        command.CommandText = $"TRUNCATE {_options.QualifiedTableName}"; // NOSONAR:S2077 (identifier only, validated + quoted)
-        command.ExecuteNonQuery();
+        using (var command = connection.CreateCommand())
+        {
+            command.CommandText = $"TRUNCATE {_options.QualifiedTableName}"; // NOSONAR:S2077 (identifier only, validated + quoted)
+            command.Transaction = transaction;
+            command.ExecuteNonQuery();
+        }
 
-        foreach (var document in documents)
-            Add(document);
+        foreach (SearchDocument document in documents)
+        {
+            ArgumentNullException.ThrowIfNull(document);
+            IReadOnlyDictionary<string, float> weights = _embeddings
+                .GetSparseEmbeddingAsync(document.Text, EmbeddingUse.Passage, CancellationToken.None)
+                .GetAwaiter().GetResult();
+            InsertAsync(connection, transaction, document, weights, CancellationToken.None).GetAwaiter().GetResult();
+        }
+
+        transaction.Commit();
     }
 
     /// <inheritdoc />
@@ -226,11 +238,22 @@ public sealed class PostgresSparseSearchEngine : ITextSearchEngine, IDisposable,
         ArgumentNullException.ThrowIfNull(document);
 
         var weights = await _embeddings.GetSparseEmbeddingAsync(document.Text, EmbeddingUse.Passage, cancellationToken).ConfigureAwait(false);
-        string literal = SparseVectorText.Format(ToCoordinates(weights), _options.ResolvedDimension);
-
         await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
 
+        await InsertAsync(connection, null, document, weights, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task InsertAsync(
+        NpgsqlConnection connection,
+        NpgsqlTransaction? transaction,
+        SearchDocument document,
+        IReadOnlyDictionary<string, float> weights,
+        CancellationToken cancellationToken)
+    {
+        string literal = SparseVectorText.Format(ToCoordinates(weights), _options.ResolvedDimension);
         await using var command = connection.CreateCommand();
+        if (transaction is not null)
+            command.Transaction = transaction;
 
         var tsvExpr = PostgresSchema.TsvExpression(_options.AsIndexOptions(), "EXCLUDED.content", "EXCLUDED.text_fields", "tsv_up");
         var tsvInsertExpr = PostgresSchema.TsvExpression(_options.AsIndexOptions(), "@content", "@text_fields", "tsv");

@@ -118,6 +118,8 @@ public static class MessagePackTextIndexPersistence
             throw new InvalidOperationException("The stream does not contain a valid LexiSharp index.", exception);
         }
 
+        StoredIndexValidation.Validate(stored);
+
         if (stored.Version is not (FormatVersion or OldestReadableVersion))
             throw new NotSupportedException(
                 $"Unsupported index format version {stored.Version} " +

@@ -199,6 +199,9 @@ public sealed class PmiTermExpander : ITermExpander
     {
         ArgumentNullException.ThrowIfNull(terms);
 
+        if (_options.MaxTermsPerInputTerm <= 0 || _options.MaxTotalTerms <= 0)
+            return Array.Empty<ExpandedTerm>();
+
         var result = new List<ExpandedTerm>();
         var inputs = new HashSet<string>(terms, StringComparer.Ordinal);
         var chosen = new HashSet<string>(inputs, StringComparer.Ordinal);
@@ -215,6 +218,9 @@ public sealed class PmiTermExpander : ITermExpander
             int taken = 0;
             foreach (var association in neighbors)
             {
+                if (result.Count >= _options.MaxTotalTerms)
+                    break;
+
                 if (chosen.Contains(association.Neighbor))
                     continue;
 

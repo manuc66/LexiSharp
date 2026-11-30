@@ -130,7 +130,7 @@ that is not claimed.
 
 Both readings are regression pins — `nfcorpus/closest-2021`, `nfcorpus/best-observed`,
 `scifact/best-observed`, `arguana/closest-2021`, `arguana/best-observed` — in
-[`pinned.json`](../bench/LexiSharp.Eval/reference/pinned.json), and `--verify-reference` replays
+[`pinned.json`](https://github.com/manuc66/LexiSharp/blob/main/bench/LexiSharp.Eval/reference/pinned.json), and `--verify-reference` replays
 each one with the settings above, so a change in the tokenizer or the scorer moves them and the gate
 says so.
 
@@ -321,7 +321,7 @@ surface: the mean moves by the size of the gap, not by how many queries it decid
 clause per query-token occurrence, and on a corpus whose every test query is a whole ~200-word
 argument, counting them was said to be worth **+0.0705** (0.2197 to 0.2902 at k1=0.9/b=0.4). It is
 withdrawn, and no published release ever carried it — see the
-[changelog](../CHANGELOG.md#withdrawn) for the provenance.
+[changelog](https://github.com/manuc66/LexiSharp/blob/main/CHANGELOG.md#withdrawn) for the provenance.
 
 Re-measured on 1,406 queries with the English analysis, at the reference's own k1=0.9/b=0.4:
 
@@ -370,7 +370,7 @@ dotnet run --project bench/LexiSharp.Eval -c Release -- --dataset nfcorpus --no-
 dotnet run --project bench/LexiSharp.Eval -c Release -- --verify-reference
 ```
 
-See [the harness README](../bench/LexiSharp.Eval/README.md) for what each flag changes and
+See [the harness README](https://github.com/manuc66/LexiSharp/blob/main/bench/LexiSharp.Eval/README.md) for what each flag changes and
 `reference/pinned.json` for the measured values.
 
 **NFCorpus, the one corpus where the whole stack is measured** (nDCG@10 / MAP@10 / MRR@10 /
@@ -702,7 +702,7 @@ dotnet run --project bench/LexiSharp.Eval -c Release -- --dataset arguana --no-t
 The vectors are SPLADE-v3 through the full-precision ONNX export (`splade-v3.onnx`, 532 138 951
 bytes, sha256 `9e472022f478fec8…`), truncated to 256 tokens and pruned to the 256 highest-weighted
 terms per text. Documents are encoded as `title + "\n" + text`; queries as their text verbatim.
-[The producer's README](../bench/LexiSharp.Eval/sparse/README.md) carries the install, the model
+[The producer's README](https://github.com/manuc66/LexiSharp/blob/main/bench/LexiSharp.Eval/sparse/README.md) carries the install, the model
 download, the tokenizer route and the file format. The vectors are **not** committed: they are
 tens of megabytes derived from a CC BY-NC-SA model, and the README is how to regenerate them.
 

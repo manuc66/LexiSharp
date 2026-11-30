@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.ML.Tokenizers;
@@ -103,10 +104,8 @@ public sealed class SentencePieceOnnxTokenizer : IOnnxTokenizer
             _options.AddBeginningOfSentence,
             _options.AddEndOfSentence);
         string modelHash = Convert.ToHexString(SHA256.HashData(model));
-        string configuration =
-            $"{modelHash}|{_options.AddBeginningOfSentence}|{_options.AddEndOfSentence}|" +
-            $"{_options.PrefixId}|{_options.SuffixId}|{_options.GraphVocabularySize}|" +
-            $"{(_options.IdMap is null ? "nomap" : "map")}";
+        string configuration = FormattableString.Invariant(
+            $"{modelHash}|{_options.AddBeginningOfSentence}|{_options.AddEndOfSentence}|{_options.PrefixId}|{_options.SuffixId}|{_options.GraphVocabularySize}|{_options.PairSeparatorId}|{DescribeIdMap()}");
         _fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(configuration)));
     }
 
@@ -203,6 +202,27 @@ public sealed class SentencePieceOnnxTokenizer : IOnnxTokenizer
         }
 
         return new OnnxTokenizedText(ids, types);
+    }
+
+    private string DescribeIdMap()
+    {
+        if (_options.IdMap is null)
+            return "nomap";
+
+        // A delegate has no stable serialization. Fingerprint its behavior over every id the model
+        // can emit instead, so two closures such as id => id + 1 and id => id + 2 cannot alias.
+        var description = new StringBuilder("map");
+
+        for (int id = 0; id < _tokenizer.Vocabulary.Count; id++)
+        {
+            int mapped = _options.IdMap(id);
+            description.Append('|')
+                .Append(id.ToString(CultureInfo.InvariantCulture))
+                .Append(':')
+                .Append(mapped.ToString(CultureInfo.InvariantCulture));
+        }
+
+        return description.ToString();
     }
 
     private int[] Truncate(List<int> ids, int maxSequenceLength)

@@ -76,7 +76,11 @@ public sealed class Tokenizer : ISpanTokenizer
     public Tokenizer(TokenizerOptions? options = null)
     {
         _options = (options ?? TokenizerOptions.Default).Sanitize();
-        _stopWords = _options.RemoveStopWords ? _options.GetStopWords() : null;
+        _stopWords = _options.RemoveStopWords
+            ? _options.StopWords is null
+                ? _options.GetStopWords()
+                : new HashSet<string>(_options.StopWords, StringComparer.OrdinalIgnoreCase)
+            : null;
         _stripPossessives = _options.StripPossessives;
 
         if (_options.WordJoiners is { Length: > 0 } joiners)
@@ -161,16 +165,17 @@ public sealed class Tokenizer : ISpanTokenizer
 
         // A term is its own source slice only where nothing in the pipeline replaces it. An n-gram
         // pass renumbers the terms, a stop-word list is asked a question a span cannot answer, and a
-        // stemmer or the possessive trim builds a new term outright; the joining scans emit through
-        // a path that does not fill this buffer. Each of those materializes, so the caller is told to
-        // take the string path rather than handed a term it cannot resolve.
+        // stemmer or the possessive trim builds a new term outright; the joining scans and standalone
+        // symbols emit through paths that do not fill this buffer. Each of those materializes, so the
+        // caller is told to take the string path rather than handed a term it cannot resolve.
         if (_useNgrams ||
             _stopWords is not null ||
             _options.Stemmer is not null ||
             _stripPossessives ||
             _asciiJoiners is not null ||
             _nonAsciiJoiners is not null ||
-            _conditionalJoins)
+            _conditionalJoins ||
+            _symbolTerms is not null)
         {
             return -1;
         }
@@ -296,6 +301,21 @@ public sealed class Tokenizer : ISpanTokenizer
 
             if (status != OperationStatus.Done)
                 throw new ArgumentException("The input contains an invalid Unicode code point.", nameof(text));
+
+            if (_symbolTerms is not null && _symbolTerms.Contains(text[position]))
+            {
+                // A configured symbol is a token of its own in the flat scan too. Flush the word
+                // before it so `a©b` is `a`, `©`, `b`, matching the joining scan.
+                if (wordStart >= 0)
+                {
+                    EmitWord(text, wordStart, position, terms, spans, ref normalized);
+                    wordStart = -1;
+                }
+
+                EmitStandalone(text, position, rune.Utf16SequenceLength, terms, spans);
+                position += rune.Utf16SequenceLength;
+                continue;
+            }
 
             if (Rune.IsLetterOrDigit(rune))
             {

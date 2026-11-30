@@ -85,6 +85,15 @@ def encoder_graph(ids_type, output_rank=3, output_type=TensorProto.FLOAT, matrix
     return helper.make_graph(nodes, "tiny-encoder", inputs, [output], initializers)
 
 
+def two_output_encoder_graph():
+    graph = encoder_graph(TensorProto.INT64)
+    graph.node.append(helper.make_node("Identity", ["last_hidden_state"], ["alternate_hidden_state"]))
+    graph.output.append(
+        helper.make_tensor_value_info("alternate_hidden_state", TensorProto.FLOAT, ["batch", "seq", HIDDEN])
+    )
+    return graph
+
+
 def cross_encoder_graph(ids_type, output_type=TensorProto.FLOAT, labels=1, rank=2):
     inputs = [
         helper.make_tensor_value_info("input_ids", ids_type, ["batch", "seq"]),
@@ -142,6 +151,7 @@ KNOWN = np.array([[i * 10 + d for d in range(HIDDEN)] for i in range(VOCAB)], dt
 
 if __name__ == "__main__":
     save(encoder_graph(TensorProto.INT64), "tiny-encoder.onnx")
+    save(two_output_encoder_graph(), "tiny-encoder-two-outputs.onnx")
     save(encoder_graph(TensorProto.INT64, matrix=KNOWN), "tiny-encoder-known.onnx")
     save(encoder_graph(TensorProto.INT32), "tiny-encoder-int32.onnx")
     save(encoder_graph(TensorProto.INT64, output_type=TensorProto.FLOAT16), "tiny-encoder-fp16.onnx")

@@ -132,6 +132,7 @@ internal static class OnlineEvaluationStatistics
         var accuracy = new double[resamples];
         var macro = new double[resamples];
         var confusion = new int[categoryCount * categoryCount];
+        var abstentions = new int[categoryCount];
         var random = new Random(seed); // NOSONAR:S2245 (fixed seed: the interval is reproducible)
 
         for (int r = 0; r < resamples; r++)
@@ -149,6 +150,8 @@ internal static class OnlineEvaluationStatistics
 
                     if (p >= 0)
                         confusion[(a * categoryCount) + p]++;
+                    else
+                        abstentions[a]++;
 
                     if (a == p)
                         correct++;
@@ -158,7 +161,7 @@ internal static class OnlineEvaluationStatistics
             }
 
             accuracy[r] = sampled == 0 ? 0 : (double)correct / sampled;
-            macro[r] = MacroF1(confusion, categoryCount);
+            macro[r] = MacroF1(confusion, abstentions, categoryCount);
         }
 
         return (accuracy, macro);
@@ -195,7 +198,7 @@ internal static class OnlineEvaluationStatistics
         return values;
     }
 
-    private static double MacroF1(int[] confusion, int categoryCount)
+    private static double MacroF1(int[] confusion, int[] abstentions, int categoryCount)
     {
         double sum = 0;
         int present = 0;
@@ -204,7 +207,9 @@ internal static class OnlineEvaluationStatistics
         {
             int tp = confusion[(c * categoryCount) + c];
             int fp = 0;
-            int fn = 0;
+            // An abstention predicts no category: for the true class it is a false negative, not
+            // a row that disappears from the confusion matrix.
+            int fn = abstentions[c];
 
             for (int other = 0; other < categoryCount; other++)
             {

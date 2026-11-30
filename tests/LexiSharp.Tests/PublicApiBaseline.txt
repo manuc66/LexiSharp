@@ -355,7 +355,7 @@ F|LexiSharp.Benchmarking.BenchmarkDeltaVerdict|Improved|LexiSharp.Benchmarking.B
 F|LexiSharp.Benchmarking.BenchmarkDeltaVerdict|Unchanged|LexiSharp.Benchmarking.BenchmarkDeltaVerdict|static|0
 F|LexiSharp.Classification.BlendContext|Empty|LexiSharp.Classification.BlendContext|static
 F|LexiSharp.Classification.CentroidClassifierOptions|Default|LexiSharp.Classification.CentroidClassifierOptions|static
-F|LexiSharp.Classification.ClassificationModelSerializer|CurrentVersion|System.Int32|static|2
+F|LexiSharp.Classification.ClassificationModelSerializer|CurrentVersion|System.Int32|static|3
 F|LexiSharp.Classification.CorpusDividerOptions|Default|LexiSharp.Classification.CorpusDividerOptions|static
 F|LexiSharp.Classification.DecisionTreeOptions|Default|LexiSharp.Classification.DecisionTreeOptions|static
 F|LexiSharp.Classification.FeatureKind|Binary|LexiSharp.Classification.FeatureKind|static|0

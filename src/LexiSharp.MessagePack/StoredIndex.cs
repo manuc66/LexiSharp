@@ -45,3 +45,31 @@ internal sealed record StoredSparseIndex(
 internal sealed record StoredSparseEntry(
     [property: Key(0)] StoredDocument Document,
     [property: Key(1)] Dictionary<string, float> Weights);
+
+internal static class StoredIndexValidation
+{
+    public static void Validate(StoredIndex? stored)
+    {
+        if (stored is null
+            || stored.Tokenizer is null
+            || stored.Tokenizer.TypeName is null
+            || stored.Documents is null
+            || stored.Documents.Any(document => !IsValidDocument(document)))
+        {
+            throw new InvalidOperationException("The stream does not contain a valid LexiSharp index.");
+        }
+    }
+
+    public static void Validate(StoredSparseIndex? stored)
+    {
+        if (stored is null
+            || stored.Entries is null
+            || stored.Entries.Any(entry => entry is null || !IsValidDocument(entry.Document) || entry.Weights is null))
+        {
+            throw new InvalidOperationException("The stream does not contain a valid LexiSharp sparse index.");
+        }
+    }
+
+    private static bool IsValidDocument(StoredDocument? document) =>
+        document is not null && document.Id is not null && document.Text is not null;
+}

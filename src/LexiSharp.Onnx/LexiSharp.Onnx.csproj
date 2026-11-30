@@ -29,6 +29,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="LexiSharp.Onnx.Tests" />
+    <InternalsVisibleTo Include="LexiSharp.Tests" />
   </ItemGroup>
 
   <ItemGroup>

@@ -105,7 +105,7 @@ twice. Every figure below is reproducible with a command on the
   workflow.
 - **A claim withdrawn before it was published.** An earlier figure on ArguAna is not reproducible by
   any code path in this repository, and no release carried it; the measurement behind the withdrawal is
-  in [evaluation](evaluation.md), the provenance in the [changelog](../CHANGELOG.md#withdrawn).
+  in [evaluation](evaluation.md), the provenance in the [changelog](https://github.com/manuc66/LexiSharp/blob/main/CHANGELOG.md#withdrawn).
 - **Where the composed stack pays off.** Fusing a dense retriever with BM25 beats both parents on
   **all three** corpora: NFCorpus 0.333 against 0.308/0.304, SciFact **0.686** against
   0.662/0.655, ArguAna 0.350 against 0.320/0.313. A cross-encoder on top is **corpus-dependent**:

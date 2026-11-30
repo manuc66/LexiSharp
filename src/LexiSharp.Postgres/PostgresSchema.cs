@@ -83,6 +83,41 @@ public static class PostgresSchema
             """;
     }
 
+    /// <summary>Adds the backend's configured text column to an existing shared table.</summary>
+    internal static void EnsureContentColumn(
+        NpgsqlConnection connection,
+        string qualifiedTableName,
+        string contentField)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentException.ThrowIfNullOrWhiteSpace(qualifiedTableName);
+
+        if (!SafeIdentifier.IsValid(contentField))
+            throw new ArgumentException("The content field must match [A-Za-z0-9_].", nameof(contentField));
+
+        using var command = connection.CreateCommand();
+        command.CommandText = $"ALTER TABLE {qualifiedTableName} ADD COLUMN IF NOT EXISTS {SafeIdentifier.QuoteIdentifier(contentField)} text;"; // NOSONAR:S2077
+        command.ExecuteNonQuery();
+    }
+
+    /// <summary>Asynchronous <see cref="EnsureContentColumn"/>.</summary>
+    internal static async Task EnsureContentColumnAsync(
+        NpgsqlConnection connection,
+        string qualifiedTableName,
+        string contentField,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentException.ThrowIfNullOrWhiteSpace(qualifiedTableName);
+
+        if (!SafeIdentifier.IsValid(contentField))
+            throw new ArgumentException("The content field must match [A-Za-z0-9_].", nameof(contentField));
+
+        await using var command = connection.CreateCommand();
+        command.CommandText = $"ALTER TABLE {qualifiedTableName} ADD COLUMN IF NOT EXISTS {SafeIdentifier.QuoteIdentifier(contentField)} text;"; // NOSONAR:S2077
+        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     /// <summary>
     /// The tsvector expression used to derive <c>tsv</c> from a content reference.
     /// </summary>

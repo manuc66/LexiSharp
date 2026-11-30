@@ -23,14 +23,15 @@ namespace LexiSharp.Classification;
 /// The format is little-endian and starts with the magic <c>LXCL</c>, an <see cref="int"/> version,
 /// a kind byte and the feature-space hash. <see cref="CurrentVersion"/> is the only version this
 /// build reads; a mismatch throws <see cref="InvalidDataException"/> instead of guessing. Version 2
-/// added the linear model's virtual categories and its correction options; a version-1 file is
-/// refused rather than guessed, and the 0.x migration is to retrain and save again.
+/// added the linear model's virtual categories and its correction options; version 3 added the
+/// decision tree's leaf smoothing. Older files are refused rather than guessed, and the migration
+/// is to retrain and save again.
 /// </para>
 /// </remarks>
 public static class ClassificationModelSerializer
 {
     /// <summary>The only format version this build reads.</summary>
-    public const int CurrentVersion = 2;
+    public const int CurrentVersion = 3;
 
     private static ReadOnlySpan<byte> Magic => "LXCL"u8;
 

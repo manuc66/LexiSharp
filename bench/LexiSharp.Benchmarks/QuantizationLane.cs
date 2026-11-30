@@ -163,10 +163,39 @@ internal static class QuantizationLane
             overlap += quantized.Pages[q].Count(id => exactPage.Contains(id));
         }
 
-        double recall = overlap / (double)(queries.Length * TopK);
+        // A corpus smaller than the advertised cut has no tenth result. Recall@10 is therefore
+        // overlap@min(10, corpus size), not overlap divided by ten imaginary slots.
+        double recall = ComputeRecall(exact.Pages, quantized.Pages, size);
 
         PrintRow(size, corpusKind, "f32", exact, dimension, recall: null);
         PrintRow(size, corpusKind, "int8", quantized, dimension, recall);
+    }
+
+    internal static double ComputeRecall(
+        IReadOnlyList<string[]> exactPages,
+        IReadOnlyList<string[]> quantizedPages,
+        int corpusSize)
+    {
+        ArgumentNullException.ThrowIfNull(exactPages);
+        ArgumentNullException.ThrowIfNull(quantizedPages);
+
+        if (exactPages.Count != quantizedPages.Count)
+            throw new ArgumentException("Exact and quantized pages must cover the same queries.", nameof(quantizedPages));
+
+        int depth = Math.Min(TopK, corpusSize);
+
+        if (depth == 0 || exactPages.Count == 0)
+            return 0;
+
+        int overlap = 0;
+
+        for (int q = 0; q < exactPages.Count; q++)
+        {
+            var exactPage = exactPages[q].ToHashSet(StringComparer.Ordinal);
+            overlap += quantizedPages[q].Count(id => exactPage.Contains(id));
+        }
+
+        return overlap / (double)(exactPages.Count * depth);
     }
 
     private static void PrintRow(int size, string corpusKind, string representation, EngineRun run, int dimension, double? recall)

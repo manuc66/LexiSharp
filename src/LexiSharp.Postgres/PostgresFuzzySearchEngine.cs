@@ -1,6 +1,5 @@
 using LexiSharp.Core;
 using Npgsql;
-using NpgsqlTypes;
 
 namespace LexiSharp.Postgres;
 
@@ -92,6 +91,7 @@ public sealed class PostgresFuzzySearchEngine : ITextSearchEngine, IDisposable, 
         PostgresExtensionInstaller.Install(connection, extension);
 
         PostgresSchema.CreateDocumentTable(connection, baseOptions);
+        PostgresSchema.EnsureContentColumn(connection, _options.QualifiedTableName, _options.ContentField);
 
         if (_options.IncludePhonetic)
         {
@@ -133,6 +133,7 @@ public sealed class PostgresFuzzySearchEngine : ITextSearchEngine, IDisposable, 
         await PostgresExtensionInstaller.InstallAsync(connection, extension, cancellationToken).ConfigureAwait(false);
 
         await PostgresSchema.CreateDocumentTableAsync(connection, baseOptions, cancellationToken).ConfigureAwait(false);
+        await PostgresSchema.EnsureContentColumnAsync(connection, _options.QualifiedTableName, _options.ContentField, cancellationToken).ConfigureAwait(false);
 
         if (_options.IncludePhonetic)
         {
@@ -286,7 +287,7 @@ public sealed class PostgresFuzzySearchEngine : ITextSearchEngine, IDisposable, 
 
         while (reader.Read())
         {
-            double score = reader.GetFloat(4);
+            double score = reader.GetFloat(5);
 
             if (double.IsNaN(score) || double.IsInfinity(score) || score <= 0)
                 continue;
@@ -294,7 +295,7 @@ public sealed class PostgresFuzzySearchEngine : ITextSearchEngine, IDisposable, 
             if (score < options.MinimumScore)
                 continue;
 
-            var document = ReadDocument(reader);
+            var document = PostgresDocumentReader.Read(reader);
 
             if (!PostgresDocumentExclusion.Passes(options, document.Id))
                 continue;
@@ -355,7 +356,7 @@ public sealed class PostgresFuzzySearchEngine : ITextSearchEngine, IDisposable, 
                 : $"WHERE {levenshtein}{filterSql}";
 
             return $"""
-                SELECT id, content, category, fields, 1 - ({_options.ContentField} <-> @query) AS score
+                SELECT id, {_options.ContentField}, category, fields, text_fields, 1 - ({_options.ContentField} <-> @query) AS score
                 FROM {_options.QualifiedTableName}
                 {where}
                 ORDER BY {_options.ContentField} <-> @query ASC, {PostgresSchema.OrdinalIdTieBreak}
@@ -368,7 +369,7 @@ public sealed class PostgresFuzzySearchEngine : ITextSearchEngine, IDisposable, 
             : $"({_options.ContentField} % @query{phonetic}) AND {levenshtein}";
 
         return $"""
-            SELECT id, content, category, fields, similarity({_options.ContentField}, @query) AS score
+            SELECT id, {_options.ContentField}, category, fields, text_fields, similarity({_options.ContentField}, @query) AS score
             FROM {_options.QualifiedTableName}
             WHERE {conditions}{filterSql}
             ORDER BY score DESC, {PostgresSchema.OrdinalIdTieBreak}
@@ -376,58 +377,12 @@ public sealed class PostgresFuzzySearchEngine : ITextSearchEngine, IDisposable, 
             """;
     }
 
-    private void Insert(NpgsqlConnection connection, NpgsqlTransaction? transaction, SearchDocument document)
-    {
-        using var command = connection.CreateCommand();
-
-        string columnList = _options.IncludePhonetic ? "id, content, category, fields, metaphone" : "id, content, category, fields";
-        string valueList = _options.IncludePhonetic
-            ? "@id, @content, @category, @fields, metaphone(@content, 4)"
-            : "@id, @content, @category, @fields";
-
-        string upsertSql = $"""
-            INSERT INTO {_options.QualifiedTableName} ({columnList})
-            VALUES ({valueList})
-            ON CONFLICT (id) DO UPDATE
-                SET content = EXCLUDED.content,
-                    category = EXCLUDED.category,
-                    fields = EXCLUDED.fields
-                    {(_options.IncludePhonetic ? $", metaphone = metaphone(EXCLUDED.content, 4)" : string.Empty)};
-            """;
-
-        // Identifiers only are interpolated (validated [A-Za-z0-9_]+ and quoted); values are parameters.
-        command.CommandText = upsertSql; // NOSONAR:S2077
-
-        if (transaction is not null)
-            command.Transaction = transaction;
-
-        command.Parameters.AddWithValue("id", document.Id);
-        command.Parameters.AddWithValue("content", document.Text);
-        command.Parameters.AddWithValue("category", (object?)document.Category ?? DBNull.Value);
-
-        var fieldsParameter = command.Parameters.AddWithValue(
-            "fields",
-            document.Fields is null ? DBNull.Value : System.Text.Json.JsonSerializer.Serialize(document.Fields, PostgresJsonContext.Default.IReadOnlyDictionaryStringString));
-        fieldsParameter.NpgsqlDbType = NpgsqlDbType.Jsonb;
-
-        command.ExecuteNonQuery();
-    }
-
-    private static SearchDocument ReadDocument(NpgsqlDataReader reader)
-    {
-        string id = reader.GetString(0);
-        string content = reader.GetString(1);
-        string? category = reader.IsDBNull(2) ? null : reader.GetString(2);
-        var fields = reader.IsDBNull(3) ? null : DeserializeFields(reader.GetString(3));
-
-        return new SearchDocument(id, content, fields, category);
-    }
-
-    private static IReadOnlyDictionary<string, string>? DeserializeFields(string? json)
-    {
-        if (string.IsNullOrEmpty(json))
-            return null;
-
-        return System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(json, PostgresJsonContext.Default.DictionaryStringString);
-    }
+    private void Insert(NpgsqlConnection connection, NpgsqlTransaction? transaction, SearchDocument document) =>
+        PostgresDocumentWriter.Insert(
+            connection,
+            transaction,
+            new PostgresIndexOptions { Schema = _options.Schema, Table = _options.Table },
+            document,
+            _options.ContentField,
+            _options.IncludePhonetic);
 }

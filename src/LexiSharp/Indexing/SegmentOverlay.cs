@@ -560,7 +560,7 @@ internal sealed class SegmentOverlay
 
         foreach (var (field, text) in fields)
         {
-            TextFields.Validate(field, nameof(document));
+            TextFields.ValidateNamed(field, nameof(document));
 
             next += TextFields.PositionGap;
 
@@ -728,6 +728,14 @@ internal sealed class SegmentOverlay
             {
                 _postings.Remove(term);
                 _positionsByTerm.Remove(term);
+            }
+            else
+            {
+                // The ordinal may be reused by the next Add. Forget which document was touched
+                // last so AppendSpans/AddStrings emits a fresh posting instead of treating the
+                // reused ordinal as already recorded.
+                _positionsByTerm[term].LastOrdinal = -1;
+                _positionsByTerm[term].CurrentFrequency = 0;
             }
         }
 

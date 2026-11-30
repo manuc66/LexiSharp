@@ -241,41 +241,110 @@ public sealed class LinearClassifier<TItem>
 
     private void Standardize(List<PendingItem> pending)
     {
-        var sums = new double[_featuresById.Length];
-        var sumSquares = new double[_featuresById.Length];
-        var counts = new int[_featuresById.Length];
+        // Scale before squaring. E[x²] - E[x]² overflows for otherwise ordinary finite features
+        // around 1e200, and a direct sum of squares has the same problem. With every value divided
+        // by its feature's largest magnitude, both the mean and the centered variance stay bounded.
+        var scales = new double[_featuresById.Length];
+        var scaledSums = new double[_featuresById.Length];
+        var scaledMeans = new double[_featuresById.Length];
+        var scaledVariances = new double[_featuresById.Length];
 
-        foreach (var item in pending)
-        {
-            foreach (string feature in item.Features.Features)
-            {
-                if (!_featureIds.TryGetValue(feature, out int id))
-                    continue;
-
-                if (item.Features.Kind(feature) != FeatureKind.Numeric)
-                    continue;
-
-                if (item.Features.NumericValue(feature) is not { } value || double.IsNaN(value))
-                    continue;
-
-                sums[id] += value;
-                sumSquares[id] += value * value;
-                counts[id]++;
-            }
-        }
+        AccumulateNumericScales(pending, scales);
+        AccumulateScaledSums(pending, scales, scaledSums);
 
         for (int id = 0; id < _featuresById.Length; id++)
         {
-            if (counts[id] == 0)
+            if (scales[id] == 0)
+                continue;
+
+            scaledMeans[id] = scaledSums[id] / pending.Count;
+            _numericMeans[id] = scaledMeans[id] * scales[id];
+        }
+
+        AccumulateScaledVariances(pending, scales, scaledMeans, scaledVariances);
+
+        for (int id = 0; id < _featuresById.Length; id++)
+        {
+            if (scales[id] == 0)
                 continue;
 
             // Every item is in the denominator, not only the items that carried a value: an
             // absent numeric feature is a zero in the vector, and a z-score that ignores those
             // zeros is not centered on the data the model actually sees.
-            double mean = sums[id] / pending.Count;
-            double variance = (sumSquares[id] / pending.Count) - (mean * mean);
-            _numericMeans[id] = mean;
-            _numericStandardDeviations[id] = variance > 0 ? Math.Sqrt(variance) : 0;
+            _numericStandardDeviations[id] = Math.Sqrt(scaledVariances[id] / pending.Count) * scales[id];
+        }
+    }
+
+    private bool TryGetNumericValue(
+        PendingItem item,
+        string feature,
+        double[]? scales,
+        out int id,
+        out double value)
+    {
+        if (!_featureIds.TryGetValue(feature, out id)
+            || item.Features.Kind(feature) != FeatureKind.Numeric
+            || (scales is not null && scales[id] == 0)
+            || item.Features.NumericValue(feature) is not { } numericValue
+            || double.IsNaN(numericValue))
+        {
+            value = 0;
+            return false;
+        }
+
+        value = numericValue;
+        return true;
+    }
+
+    private void AccumulateNumericScales(List<PendingItem> pending, double[] scales)
+    {
+        foreach (var item in pending)
+        {
+            foreach (string feature in item.Features.Features)
+            {
+                if (TryGetNumericValue(item, feature, scales: null, out int id, out double value))
+                    scales[id] = Math.Max(scales[id], Math.Abs(value));
+            }
+        }
+    }
+
+    private void AccumulateScaledSums(
+        List<PendingItem> pending,
+        double[] scales,
+        double[] scaledSums)
+    {
+        foreach (var item in pending)
+        {
+            foreach (string feature in item.Features.Features)
+            {
+                if (TryGetNumericValue(item, feature, scales, out int id, out double value))
+                    scaledSums[id] += value / scales[id];
+            }
+        }
+    }
+
+    private void AccumulateScaledVariances(
+        List<PendingItem> pending,
+        double[] scales,
+        double[] scaledMeans,
+        double[] scaledVariances)
+    {
+        foreach (var item in pending)
+        {
+            foreach (string feature in item.Features.Features)
+            {
+                if (!TryGetNumericValue(item, feature, scales, out int id, out double value))
+                    continue;
+
+                double centered = value - _numericMeans[id];
+                // Prefer the original-domain difference: dividing two near-equal, very large
+                // values first can erase their last distinguishable bits. If opposite signs make
+                // the subtraction overflow, the scaled difference is the safe equivalent.
+                double scaledCentered = double.IsFinite(centered)
+                    ? centered / scales[id]
+                    : (value / scales[id]) - scaledMeans[id];
+                scaledVariances[id] += scaledCentered * scaledCentered;
+            }
         }
     }
 
@@ -289,16 +358,8 @@ public sealed class LinearClassifier<TItem>
 
         for (int i = 0; i < pending.Count; i++)
         {
-            int count = 0;
-
-            foreach (string feature in pending[i].Features.Features)
-            {
-                if (_featureIds.ContainsKey(feature))
-                    count++;
-            }
-
-            counts[i] = count;
-            total += count;
+            counts[i] = CountFeatures(pending[i]);
+            total += counts[i];
         }
 
         var featureIds = new int[total];
@@ -310,16 +371,7 @@ public sealed class LinearClassifier<TItem>
         {
             var item = pending[i];
             int start = offset;
-
-            foreach (string feature in item.Features.Features)
-            {
-                if (!_featureIds.TryGetValue(feature, out int id))
-                    continue;
-
-                featureIds[offset] = id;
-                featureValues[offset] = ValueOf(id, feature, item.Features);
-                offset++;
-            }
+            AppendFeatures(item, featureIds, featureValues, ref offset);
 
             sparse.Add(new SparseItem(
                 _categoryIndex[item.Category],
@@ -329,6 +381,59 @@ public sealed class LinearClassifier<TItem>
         }
 
         return (sparse, featureIds, featureValues);
+    }
+
+    private int CountFeatures(PendingItem item)
+    {
+        int count = 0;
+
+        foreach (string feature in item.Features.Features)
+        {
+            if (_featureIds.ContainsKey(feature))
+                count++;
+        }
+
+        if (_options.StandardizeNumericFeatures)
+        {
+            for (int id = 0; id < _featuresById.Length; id++)
+            {
+                if (IsStandardizedNumeric(id) && !item.Features.Contains(_featuresById[id]))
+                    count++;
+            }
+        }
+
+        return count;
+    }
+
+    private void AppendFeatures(
+        PendingItem item,
+        int[] featureIds,
+        double[] featureValues,
+        ref int offset)
+    {
+        foreach (string feature in item.Features.Features)
+        {
+            if (!_featureIds.TryGetValue(feature, out int id))
+                continue;
+
+            featureIds[offset] = id;
+            featureValues[offset] = ValueOf(id, feature, item.Features, item.Features.Kind(feature));
+            offset++;
+        }
+
+        if (_options.StandardizeNumericFeatures)
+        {
+            for (int id = 0; id < _featuresById.Length; id++)
+            {
+                string feature = _featuresById[id];
+                if (!IsStandardizedNumeric(id) || item.Features.Contains(feature))
+                    continue;
+
+                featureIds[offset] = id;
+                featureValues[offset] = ValueOf(id, feature, item.Features, FeatureKind.Numeric);
+                offset++;
+            }
+        }
     }
 
     private void TrainEpochs(List<SparseItem> sparse, int[] featureIds, double[] featureValues)
@@ -526,6 +631,24 @@ public sealed class LinearClassifier<TItem>
                 logits[c] += _weights[offset + c] * value;
         }
 
+        if (_options.StandardizeNumericFeatures)
+        {
+            for (int id = 0; id < _featuresById.Length; id++)
+            {
+                string feature = _featuresById[id];
+                if (!IsStandardizedNumeric(id) || features.Contains(feature))
+                    continue;
+
+                double value = ValueOf(id, feature, features, FeatureKind.Numeric);
+                if (value == 0)
+                    continue;
+
+                int offset = id * trainedCount;
+                for (int c = 0; c < trainedCount; c++)
+                    logits[c] += _weights[offset + c] * value;
+            }
+        }
+
         if (_reinforcement.Count > 0)
             ApplyReinforcement(features, logits, effective.Index);
 
@@ -552,8 +675,28 @@ public sealed class LinearClassifier<TItem>
                 if (value != 0)
                     logits[c] += delta * value;
             }
+
+            if (_options.StandardizeNumericFeatures)
+            {
+                for (int id = 0; id < _featuresById.Length; id++)
+                {
+                    string feature = _featuresById[id];
+                    if (!IsStandardizedNumeric(id)
+                        || features.Contains(feature)
+                        || !deltas.TryGetValue(feature, out double delta))
+                        continue;
+
+                    double value = ValueOf(id, feature, features, FeatureKind.Numeric);
+                    if (value != 0)
+                        logits[c] += delta * value;
+                }
+            }
         }
     }
+
+    private bool IsStandardizedNumeric(int featureId) =>
+        _options.StandardizeNumericFeatures
+        && (_numericMeans[featureId] != 0 || _numericStandardDeviations[featureId] != 0);
 
     private EffectiveState EffectiveCategories()
     {
@@ -839,22 +982,33 @@ public sealed class LinearClassifier<TItem>
         return ranked;
     }
 
-    private double ValueOf(int featureId, string feature, IFeatureSet features)
+    private double ValueOf(int featureId, string feature, IFeatureSet features) =>
+        ValueOf(featureId, feature, features, features.Kind(feature));
+
+    private double ValueOf(int featureId, string feature, IFeatureSet features, FeatureKind kind)
     {
         double? numeric = features.NumericValue(feature);
-        FeatureKind kind = features.Kind(feature);
 
         if (kind == FeatureKind.Numeric)
         {
-            if (numeric is not { } value || double.IsNaN(value))
-                return 0;
+            // Missing and NaN numeric values are the implicit zero of the dense feature vector.
+            // Standardize that zero just like an explicitly supplied zero.
+            double value = numeric is { } numericValue && !double.IsNaN(numericValue) ? numericValue : 0;
 
             if (!_options.StandardizeNumericFeatures)
                 return value;
 
             double deviation = _numericStandardDeviations[featureId];
+            if (deviation <= 0)
+                return 0;
 
-            return deviation > 0 ? (value - _numericMeans[featureId]) / deviation : 0;
+            double centered = value - _numericMeans[featureId];
+            if (double.IsFinite(centered))
+                return centered / deviation;
+
+            // Opposite, near-maximum finite values can overflow the subtraction even though their
+            // z-score is small. Dividing first keeps that case finite.
+            return (value / deviation) - (_numericMeans[featureId] / deviation);
         }
 
         double idf = _options.IdfWeighting ? _idf[featureId] : 1.0;

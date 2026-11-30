@@ -1,4 +1,3 @@
-using System.Buffers;
 using System.Text;
 using LexiSharp.Core;
 using LexiSharp.Linguistics;
@@ -21,8 +20,9 @@ namespace LexiSharp.Expansion;
 /// <para>
 /// Two honest limits, inherited from the seam it reuses: expansion terms are <b>not weighted</b>
 /// (<see cref="ExpandedTerm.Weight"/> is ignored, the inner scorer sees plain terms), and queries
-/// carrying explicit syntax (<c>"</c>, <c>*</c>, <c>~</c>) are passed through untouched so
-/// phrases, prefixes and fuzzy operators keep their exact meaning.
+/// carrying explicit syntax (phrases, prefix/fuzzy atoms, required/prohibited qualifiers or
+/// field-scope-looking prefixes) are passed through untouched so the inner engine keeps the
+/// exact meaning of the operators it understands.
 /// </para>
 /// <para>
 /// Writes are forwarded to the inner engine unchanged. Combine a literal engine and an expanding
@@ -43,7 +43,6 @@ namespace LexiSharp.Expansion;
 /// </remarks>
 public sealed class ExpandingTextSearchEngine : IQueryCostProbe, IFacetedSearchEngine, IDetailedSearchEngine, IExplainableSearchEngine
 {
-    private static readonly SearchValues<char> SyntaxCharacters = SearchValues.Create("~*\"");
     private const char Separator = ' ';
 
     private readonly ITextSearchEngine _inner;
@@ -164,7 +163,10 @@ public sealed class ExpandingTextSearchEngine : IQueryCostProbe, IFacetedSearchE
     /// </summary>
     private string ExpandQuery(string query)
     {
-        if (query.AsSpan().ContainsAny(SyntaxCharacters))
+        // The decorator has no field vocabulary, so it cannot safely reconstruct any token with a
+        // colon: that token may be a scope for the inner engine. QueryParser.IsPlain recognizes
+        // quotes, prefix/fuzzy atoms and leading +/− qualifiers without tokenizing them away.
+        if (!QueryParser.IsPlain(query.AsSpan()) || query.AsSpan().IndexOf(':') >= 0)
             return query;
 
         var terms = _tokenizer.Tokenize(query);

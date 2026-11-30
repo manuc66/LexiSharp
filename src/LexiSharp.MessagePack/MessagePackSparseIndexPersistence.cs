@@ -104,6 +104,8 @@ public static class MessagePackSparseIndexPersistence
             throw new InvalidOperationException("The stream does not contain a valid LexiSharp sparse index.", exception);
         }
 
+        StoredIndexValidation.Validate(stored);
+
         if (stored.Version is not (FormatVersion or OldestReadableVersion))
             throw new NotSupportedException(
                 $"Unsupported sparse index format version {stored.Version} " +

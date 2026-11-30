@@ -25,18 +25,22 @@ namespace LexiSharp.Demo;
 /// </list>
 /// Every lane reuses an existing LexiSharp piece; the demo only wires them together.
 /// </summary>
-public sealed class DemoSearchService
+public sealed class DemoSearchService : IDisposable
 {
     private readonly ITokenizer _tokenizer;
+    private readonly IReadOnlyList<DemoCorpusQuery> _evaluationQueries;
     private readonly ISpanTokenizer? _spanTokenizer;
     private readonly LexiSharpIndex<SearchDocument> _lexical;
     private readonly LexiSharpIndex<SearchDocument> _semantic;
     private readonly InMemoryVectorSearchEngine _dense;
     private readonly HybridTextSearchEngine _hybrid;
     private readonly RerankedTextSearchEngine _rerank;
+    private readonly IReranker _rerankReranker;
     private readonly ReformulatingTextSearchEngine _reformulate;
     private readonly RerankedTextSearchEngine _mmr;
+    private readonly IReranker _mmrReranker;
     private readonly RerankedTextSearchEngine _cascade;
+    private readonly IReranker _cascadeReranker;
     private readonly ContextualExpansionSearchEngine _contextual;
     private readonly HybridTextSearchEngine _bayesian;
     private readonly QueryFeedbackHistory _globalFeedbackHistory;
@@ -54,6 +58,8 @@ public sealed class DemoSearchService
     /// </remarks>
     private readonly SegmentedTextIndex _segment;
     private readonly RankedTextSearchEngine _segmentEngine;
+    private readonly string _segmentDirectory;
+    private bool _disposed;
 
     /// <summary>What the segment lane cost to build, commit and reopen, in milliseconds.</summary>
     private readonly DemoSegmentCost _segmentCost;
@@ -89,6 +95,7 @@ public sealed class DemoSearchService
         _spanTokenizer = _tokenizer as ISpanTokenizer;
 
         IReadOnlyList<SearchDocument> documents = corpus.Documents;
+        _evaluationQueries = corpus.EvaluationQueries ?? [];
         var expander = PmiTermExpander.LearnFrom(documents, _tokenizer);
 
         _lexical = new LexiSharpIndex<SearchDocument>(options => options.Tokenizer = _tokenizer);
@@ -110,52 +117,52 @@ public sealed class DemoSearchService
             new ReciprocalRankFusionMerger(),
             sourceNames: new[] { "lexical", "semantic", "dense" });
 
-        // Bayesian fusion lane: calibrated fusion of the same three engines.
-        var labelledQueries = new (string Query, string[] Relevant)[]
+        // Bayesian fusion lane: calibrate only on the selected corpus's own qrels. A corpus with
+        // no judgements (or too few examples to fit both classes) is explicitly an RRF fallback.
+        var labelledQueries = _evaluationQueries
+            .Where(query => query.Relevance.Count > 0)
+            .Select(query => (query.Text, Relevant: query.Relevance.Keys.ToArray()))
+            .ToArray();
+
+        if (labelledQueries.Length == 0)
         {
-            ("refresh token", new[] { "auth-refresh", "auth-session" }),
-            ("short lived credential", new[] { "auth-jwt", "auth-login" }),
-            ("ranking quality", new[] { "ir-eval", "ir-bm25" }),
-            ("session expiry", new[] { "auth-session", "auth-refresh" }),
-            ("embeddings", new[] { "db-pgvector", "ir-splade" }),
-            ("inverted index", new[] { "ir-inverted", "db-postgres" }),
-        };
-
-        try
-        {
-            var calibrators = new List<CalibratedScoreConfidence>();
-
-            foreach (var engine in new ITextSearchEngine[] { _lexical.Engine, _semantic.Engine, _dense })
-            {
-                var examples = new List<(double Score, bool IsCorrect)>();
-
-                foreach (var (query, relevant) in labelledQueries)
-                {
-                    var relevantSet = new HashSet<string>(relevant, StringComparer.Ordinal);
-                    var hits = engine.Search(query, new SearchOptions(Limit: 5));
-
-                    foreach (var hit in hits)
-                        examples.Add((hit.Score, relevantSet.Contains(hit.DocumentId)));
-                }
-
-                calibrators.Add(CalibratedScoreConfidence.Fit(examples));
-            }
-
-            _bayesian = new HybridTextSearchEngine(
-                new ITextSearchEngine[] { _lexical.Engine, _semantic.Engine, _dense },
-                new BayesianFusionMerger(calibrators.ToArray()),
-                sourceNames: new[] { "lexical", "semantic", "dense" });
-        }
-        catch (ArgumentException)
-        {
-            // Synthetic corpora used by tests may not carry both relevance classes; fall back to
-            // the RRF hybrid rather than failing construction.
             _bayesian = _hybrid;
         }
+        else
+        {
+            try
+            {
+                var calibrators = new List<CalibratedScoreConfidence>();
 
-        _rerank = new RerankedTextSearchEngine(
-            _hybrid,
-            new CrossEncoderReranker(new OverlapCrossEncoder(_tokenizer)));
+                foreach (var engine in new ITextSearchEngine[] { _lexical.Engine, _semantic.Engine, _dense })
+                {
+                    var examples = new List<(double Score, bool IsCorrect)>();
+
+                    foreach (var (query, relevant) in labelledQueries)
+                    {
+                        var relevantSet = new HashSet<string>(relevant, StringComparer.Ordinal);
+                        var hits = engine.Search(query, new SearchOptions(Limit: 5));
+
+                        foreach (var hit in hits)
+                            examples.Add((hit.Score, relevantSet.Contains(hit.DocumentId)));
+                    }
+
+                    calibrators.Add(CalibratedScoreConfidence.Fit(examples));
+                }
+
+                _bayesian = new HybridTextSearchEngine(
+                    new ITextSearchEngine[] { _lexical.Engine, _semantic.Engine, _dense },
+                    new BayesianFusionMerger(calibrators.ToArray()),
+                    sourceNames: new[] { "lexical", "semantic", "dense" });
+            }
+            catch (ArgumentException)
+            {
+                _bayesian = _hybrid;
+            }
+        }
+
+        _rerankReranker = new CrossEncoderReranker(new OverlapCrossEncoder(_tokenizer));
+        _rerank = new RerankedTextSearchEngine(_hybrid, _rerankReranker);
 
         // Reformulation lane: try corrected variants of the query, fused by RRF.
         var vocabulary = documents.SelectMany(d => _tokenizer.Tokenize(d.Text)).Distinct(StringComparer.Ordinal).ToList();
@@ -168,17 +175,15 @@ public sealed class DemoSearchService
             d => d.Id,
             d => embeddingProvider.GetEmbedding(d.Text),
             StringComparer.Ordinal);
-        _mmr = new RerankedTextSearchEngine(
-            _hybrid,
-            new MaximalMarginalRelevanceReranker(vectors, lambda: 0.5, limit: 6));
+        _mmrReranker = new MaximalMarginalRelevanceReranker(vectors, lambda: 0.5, limit: 6);
+        _mmr = new RerankedTextSearchEngine(_hybrid, _mmrReranker);
 
-        _cascade = new RerankedTextSearchEngine(
-            _hybrid,
-            new CascadeRerankPipeline(new IReranker[]
-            {
-                new CrossEncoderReranker(new OverlapCrossEncoder(_tokenizer)),
-                new MaximalMarginalRelevanceReranker(vectors, lambda: 0.5, limit: 6),
-            }));
+        _cascadeReranker = new CascadeRerankPipeline(new IReranker[]
+        {
+            new CrossEncoderReranker(new OverlapCrossEncoder(_tokenizer)),
+            new MaximalMarginalRelevanceReranker(vectors, lambda: 0.5, limit: 6),
+        });
+        _cascade = new RerankedTextSearchEngine(_hybrid, _cascadeReranker);
 
         _contextual = new ContextualExpansionSearchEngine(
             _lexical.Engine,
@@ -194,11 +199,19 @@ public sealed class DemoSearchService
         // The segment lane: the same documents, the same tokenizer, written to a segment, committed,
         // and reopened from disk. A caller of the demo sees the page it serves beside the lexical
         // lane's, which is the parity claim made visible rather than asserted.
-        _segment = BuildSegmentStore(documents, _tokenizer, out DemoSegmentCost cost);
+        _segment = BuildSegmentStore(documents, _tokenizer, out DemoSegmentCost cost, out _segmentDirectory);
         _segmentCost = cost;
-        _segmentEngine = new RankedTextSearchEngine(_segment, new Bm25Scorer(), _tokenizer);
 
-        WarmUp(corpus);
+        try
+        {
+            _segmentEngine = new RankedTextSearchEngine(_segment, new Bm25Scorer(), _tokenizer);
+            WarmUp(corpus);
+        }
+        catch
+        {
+            Dispose();
+            throw;
+        }
     }
 
     /// <summary>
@@ -213,44 +226,59 @@ public sealed class DemoSearchService
     private static SegmentedTextIndex BuildSegmentStore(
         IReadOnlyList<SearchDocument> documents,
         ITokenizer tokenizer,
-        out DemoSegmentCost cost)
+        out DemoSegmentCost cost,
+        out string directory)
     {
-        // A fresh directory per process, so two runs never read each other's segment.
-        string directory = Path.Combine(
+        // A fresh directory per service, so two runs never read each other's segment. Ownership
+        // passes to DemoSearchService, which disposes the reopened store and deletes the directory.
+        directory = Path.Combine(
             Path.GetTempPath(),
             "lexisharp-demo-" + Guid.NewGuid().ToString("N"));
 
         Directory.CreateDirectory(directory);
+        SegmentedTextIndex? reopened = null;
 
-        var store = new SegmentedTextIndex(directory, tokenizer);
+        try
+        {
+            using var store = new SegmentedTextIndex(directory, tokenizer);
 
-        // The tokenizer has to be the one the segments are written with: the dictionary holds
-        // normalized terms, so a lookup is by the normalized form. Building the store with any other
-        // tokenizer would serve a page that differs from the lexical lane's in a way nothing here
-        // would notice.
-        var addStarted = Stopwatch.StartNew();
-        store.Index(documents);
-        addStarted.Stop();
+            // The tokenizer has to be the one the segments are written with: the dictionary holds
+            // normalized terms, so a lookup is by the normalized form. Building the store with any
+            // other tokenizer would serve a page that differs from the lexical lane's in a way nothing
+            // here would notice.
+            var addStarted = Stopwatch.StartNew();
+            store.Index(documents);
+            addStarted.Stop();
 
-        var commitStarted = Stopwatch.StartNew();
-        SegmentedTextIndex committed = store.Commit();
-        commitStarted.Stop();
+            var commitStarted = Stopwatch.StartNew();
+            using var committed = store.Commit();
+            commitStarted.Stop();
 
-        var openStarted = Stopwatch.StartNew();
+            var openStarted = Stopwatch.StartNew();
 
-        // Reopen from the directory alone, the way a restart would, so the timing below is what a
-        // process pays to have the corpus searchable again.
-        var reopened = new SegmentedTextIndex(directory, tokenizer);
-        openStarted.Stop();
+            // Reopen from the directory alone, the way a restart would, so the timing below is what a
+            // process pays to have the corpus searchable again.
+            reopened = new SegmentedTextIndex(directory, tokenizer);
+            openStarted.Stop();
 
-        cost = new DemoSegmentCost(
-            addStarted.Elapsed.TotalMilliseconds,
-            commitStarted.Elapsed.TotalMilliseconds,
-            openStarted.Elapsed.TotalMilliseconds,
-            committed.Count,
-            committed.SegmentCount);
+            cost = new DemoSegmentCost(
+                addStarted.Elapsed.TotalMilliseconds,
+                commitStarted.Elapsed.TotalMilliseconds,
+                openStarted.Elapsed.TotalMilliseconds,
+                committed.Count,
+                committed.SegmentCount);
 
-        return reopened;
+            return reopened;
+        }
+        catch
+        {
+            reopened?.Dispose();
+
+            if (Directory.Exists(directory))
+                Directory.Delete(directory, recursive: true);
+
+            throw;
+        }
     }
 
     /// <summary>What the segment lane cost, in milliseconds, and what it produced.</summary>
@@ -266,8 +294,25 @@ public sealed class DemoSearchService
         int Documents,
         int Segments);
 
+    /// <summary>The private directory owned by the segment lane; exposed to its lifetime tests.</summary>
+    internal string SegmentDirectory => _segmentDirectory;
+
     /// <summary>Number of indexed documents.</summary>
     public int DocumentCount => _lexical.Count;
+
+    /// <summary>Releases the segment mappings and removes the demo's temporary store.</summary>
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
+
+        _segment.Dispose();
+
+        if (Directory.Exists(_segmentDirectory))
+            Directory.Delete(_segmentDirectory, recursive: true);
+
+        _disposed = true;
+    }
 
     /// <summary>What the segment lane cost to build, commit and reopen, in milliseconds.</summary>
     public DemoSegmentCostDto SegmentCost => new(
@@ -304,7 +349,14 @@ public sealed class DemoSearchService
             Measure("mmr", "MMR · diversity", "maximal marginal relevance over hashed embeddings", Mode(true), () => MmrHits(query, limit)),
             Measure("contextual", "Contextual · expansion", "multi-hop expansion guided by term overlap", Mode(false), () => ContextualHits(query, limit)),
             Measure("cascade", "Cascade · rerank+MMR", "overlap rerank then diversity pass", Mode(true), () => CascadeHits(query, limit)),
-            Measure("bayesian", "Bayesian · fusion", "calibrated fusion of lexical, semantic and dense", Mode(true), () => BayesianHits(query, limit)),
+            Measure(
+                "bayesian",
+                ReferenceEquals(_bayesian, _hybrid) ? "Bayesian · RRF fallback" : "Bayesian · fusion",
+                ReferenceEquals(_bayesian, _hybrid)
+                    ? "calibration unavailable for this corpus; reciprocal-rank fusion fallback"
+                    : "calibrated fusion of lexical, semantic and dense",
+                Mode(true),
+                () => BayesianHits(query, limit)),
             Measure("segment", "Segment · BM25 from disk", "the same BM25, served from a committed segment", Mode(false), () => SegmentHits(query, limit)),
             Measure("feedback-global", "Feedback · global history", "corpus-level learned preferences, shared by everyone", Mode(true), () => FeedbackHits(query, limit, _globalFeedbackHistory)),
         };
@@ -343,28 +395,17 @@ public sealed class DemoSearchService
 
     public IReadOnlyList<SearchMetricDto> EvaluateSearch()
     {
-        var labelled = new (string Query, string[] Relevant)[]
-        {
-            ("refresh token", new[] { "auth-refresh", "auth-session" }),
-            ("short lived credential", new[] { "auth-jwt", "auth-login" }),
-            ("ranking quality", new[] { "ir-eval", "ir-bm25" }),
-            ("session expiry", new[] { "auth-session", "auth-refresh" }),
-            ("embeddings", new[] { "db-pgvector", "ir-splade" }),
-            ("inverted index", new[] { "ir-inverted", "db-postgres" }),
-        };
-
         var sums = new Dictionary<string, double>(StringComparer.Ordinal);
         var counts = new Dictionary<string, int>(StringComparer.Ordinal);
 
-        foreach (var (query, relevant) in labelled)
+        foreach (var evaluated in _evaluationQueries.Where(query => query.Relevance.Count > 0))
         {
-            var comparison = Compare(query, 5);
-            var relevantSet = new HashSet<string>(relevant, StringComparer.Ordinal);
+            var comparison = Compare(evaluated.Text, 5);
 
             foreach (var lane in comparison.Lanes)
             {
                 var ids = lane.Hits.Select(h => h.Id).ToList();
-                double ndcg = RetrievalMetrics.NdcgAtK(ids, relevantSet, 5);
+                double ndcg = RetrievalMetrics.NdcgAtK(ids, evaluated.Relevance, 5);
 
                 sums.TryGetValue(lane.Key, out double current);
                 sums[lane.Key] = current + ndcg;
@@ -411,70 +452,293 @@ public sealed record SearchMetricDto(string Lane, double NdcgAt5);
     /// at all. The per-term breakdown is still filled in for the lanes whose scorer implements
     /// <see cref="IScoreExplainer"/>.
     /// </summary>
-    public ExplanationDto? Explain(string query, string lane, string documentId)
+    public ExplanationDto? Explain(string query, string lane, string documentId, string? sessionId = null)
     {
-        var stages = TraceChain(query, lane, documentId);
-        var agreement = Agreement(query, documentId);
+        var stages = TraceChain(query, lane, documentId, sessionId);
+        string searchQuery = QueryForLane(query, lane);
+        var agreement = UsesHybrid(lane) ? Agreement(searchQuery, documentId) : null;
+        return ExplainSelectedLane(lane, documentId, searchQuery, sessionId, stages, agreement);
+    }
 
-        if (lane is "lexical" or "semantic")
+    private ExplanationDto? ExplainSelectedLane(
+        string lane,
+        string documentId,
+        string searchQuery,
+        string? sessionId,
+        IReadOnlyList<TraceStageDto> stages,
+        AgreementDto? agreement) =>
+        lane switch
         {
-            var explanation = lane == "lexical"
-                ? _lexical.Explain(documentId, query)
-                : _semantic.Explain(documentId, query);
+            "lexical" or "semantic" => ExplainTermLane(lane, documentId, searchQuery, stages, agreement),
+            "dense" => ExplainDenseLane(documentId, searchQuery, stages, agreement),
+            "hybrid" or "bayesian" => ExplainFusionLane(lane, documentId, searchQuery, stages, agreement),
+            "segment" => ExplainSegmentLane(documentId, searchQuery, stages, agreement),
+            _ => ExplainExtendedLane(lane, documentId, searchQuery, sessionId, stages, agreement),
+        };
 
-            if (explanation is null)
-                return stages.Count == 0 ? null : new ExplanationDto(
-                    documentId, "stages", null, FinalScore(stages), null, null,
-                    Array.Empty<TermContributionDto>(),
-                    new Dictionary<string, double>(StringComparer.Ordinal),
-                    new Dictionary<string, double>(StringComparer.Ordinal),
-                    stages, agreement);
-
-            return FromTerms(explanation, stages, agreement);
-        }
-
-        if (lane == "dense")
+    private ExplanationDto? ExplainExtendedLane(
+        string lane,
+        string documentId,
+        string searchQuery,
+        string? sessionId,
+        IReadOnlyList<TraceStageDto> stages,
+        AgreementDto? agreement) =>
+        lane switch
         {
-            var dense = _dense
-                .Search(query, new SearchOptions(Limit: 50))
-                .FirstOrDefault(result => string.Equals(result.DocumentId, documentId, StringComparison.Ordinal));
+            "rerank" or "mmr" or "cascade" => ExplainRerankedLane(lane, documentId, searchQuery, stages, agreement),
+            "feedback-global" or "feedback-session" => ExplainFeedbackLane(lane, documentId, searchQuery, sessionId, stages, agreement),
+            "reformulate" or "contextual" => ExplainExpansionLane(lane, documentId, searchQuery, stages, agreement),
+            _ => null,
+        };
 
-            // A result is a value type, so the absence of one is the value nobody produced: a null
-            // identifier. See SearchResult's remarks.
-            if (dense.DocumentId is null)
-                return null;
+    private ExplanationDto? ExplainTermLane(
+        string lane,
+        string documentId,
+        string searchQuery,
+        IReadOnlyList<TraceStageDto> stages,
+        AgreementDto? agreement)
+    {
+        var explanation = lane == "lexical"
+            ? _lexical.Explain(documentId, searchQuery)
+            : _semantic.Explain(documentId, searchQuery);
 
-            return new ExplanationDto(
-                dense.DocumentId,
-                "sources",
-                null,
-                dense.Score,
-                null,
-                null,
-                Array.Empty<TermContributionDto>(),
-                new Dictionary<string, double>(StringComparer.Ordinal) { ["dense"] = dense.Score },
-                new Dictionary<string, double>(StringComparer.Ordinal),
-                stages, agreement);
-        }
+        if (explanation is null)
+            return stages.Count == 0 ? null : FromEngine(lane, documentId, FinalScore(stages), stages, agreement);
 
-        var match = _hybrid
-            .SearchWithDetails(query, new SearchOptions(Limit: 50))
+        return FromTerms(explanation, stages, agreement);
+    }
+
+    private ExplanationDto? ExplainDenseLane(
+        string documentId,
+        string searchQuery,
+        IReadOnlyList<TraceStageDto> stages,
+        AgreementDto? agreement)
+    {
+        var dense = Find(_dense, searchQuery, documentId);
+
+        if (dense.DocumentId is null)
+            return null;
+
+        return new ExplanationDto(
+            dense.DocumentId,
+            "sources",
+            "Dense cosine",
+            dense.Score,
+            null,
+            null,
+            Array.Empty<TermContributionDto>(),
+            new Dictionary<string, double>(StringComparer.Ordinal) { ["dense"] = dense.Score },
+            new Dictionary<string, double>(StringComparer.Ordinal),
+            stages,
+            agreement);
+    }
+
+    private ExplanationDto? ExplainFusionLane(
+        string lane,
+        string documentId,
+        string searchQuery,
+        IReadOnlyList<TraceStageDto> stages,
+        AgreementDto? agreement)
+    {
+        HybridTextSearchEngine engine = lane == "hybrid" ? _hybrid : _bayesian;
+        var match = engine
+            .SearchWithDetails(searchQuery, new SearchOptions(Limit: 50))
             .FirstOrDefault(result => string.Equals(result.DocumentId, documentId, StringComparison.Ordinal));
 
         if (match is null)
             return null;
 
+        string algorithm = lane == "bayesian" && ReferenceEquals(_bayesian, _hybrid)
+            ? "RRF fallback"
+            : lane == "bayesian" ? "Bayesian fusion" : "RRF fusion";
+
         return new ExplanationDto(
             match.DocumentId,
             "sources",
-            null,
+            algorithm,
             match.Score,
             null,
             null,
             Array.Empty<TermContributionDto>(),
             match.Contributions,
             new Dictionary<string, double>(StringComparer.Ordinal),
-            stages, agreement);
+            stages,
+            agreement);
+    }
+
+    private ExplanationDto? ExplainSegmentLane(
+        string documentId,
+        string searchQuery,
+        IReadOnlyList<TraceStageDto> stages,
+        AgreementDto? agreement)
+    {
+        var hit = Find(_segmentEngine, searchQuery, documentId);
+
+        if (hit.DocumentId is null)
+            return null;
+
+        var explanation = _segmentEngine.Explain(documentId, searchQuery);
+        return explanation is null
+            ? FromEngine("segment", documentId, hit.Score, stages, agreement)
+            : FromTerms(explanation, stages, agreement);
+    }
+
+    private ExplanationDto? ExplainRerankedLane(
+        string lane,
+        string documentId,
+        string searchQuery,
+        IReadOnlyList<TraceStageDto> stages,
+        AgreementDto? agreement)
+    {
+        ITextSearchEngine engine = lane switch
+        {
+            "rerank" => _rerank,
+            "mmr" => _mmr,
+            _ => _cascade,
+        };
+        IReranker reranker = lane switch
+        {
+            "rerank" => _rerankReranker,
+            "mmr" => _mmrReranker,
+            _ => _cascadeReranker,
+        };
+        var hit = Find(engine, searchQuery, documentId);
+
+        if (hit.DocumentId is null)
+            return null;
+
+        // The reranker owns the final score. Re-run the same 50-document hybrid shortlist the
+        // decorator hands it, then ask the reranker's own explanation capability for its signals.
+        var candidates = _hybrid.Search(searchQuery, new SearchOptions(Limit: 50));
+        var explanation = reranker.ExplainRerank(searchQuery, candidates, documentId);
+
+        return explanation is null
+            ? FromEngine(lane, documentId, hit.Score, stages, agreement, reranker.Name)
+            : FromRerank(explanation, hit.Score, stages, agreement);
+    }
+
+    private ExplanationDto? ExplainFeedbackLane(
+        string lane,
+        string documentId,
+        string searchQuery,
+        string? sessionId,
+        IReadOnlyList<TraceStageDto> stages,
+        AgreementDto? agreement)
+    {
+        QueryFeedbackHistory? history = FeedbackHistoryFor(lane, sessionId);
+
+        if (history is null)
+            return null;
+
+        var hit = Find(FeedbackEngine(history), searchQuery, documentId);
+
+        if (hit.DocumentId is null)
+            return null;
+
+        var baseMatch = _hybrid
+            .SearchWithDetails(searchQuery, new SearchOptions(Limit: 50))
+            .FirstOrDefault(result => string.Equals(result.DocumentId, documentId, StringComparison.Ordinal));
+
+        return new ExplanationDto(
+            hit.DocumentId,
+            "boost",
+            "Feedback boost over RRF",
+            hit.Score,
+            null,
+            null,
+            Array.Empty<TermContributionDto>(),
+            baseMatch?.Contributions ?? new Dictionary<string, double>(StringComparer.Ordinal),
+            new Dictionary<string, double>(StringComparer.Ordinal) { ["maxBoost"] = 5.0 },
+            stages,
+            agreement);
+    }
+
+    private ExplanationDto? ExplainExpansionLane(
+        string lane,
+        string documentId,
+        string searchQuery,
+        IReadOnlyList<TraceStageDto> stages,
+        AgreementDto? agreement)
+    {
+        ITextSearchEngine engine = lane == "reformulate" ? _reformulate : _contextual;
+        var hit = Find(engine, searchQuery, documentId);
+        return hit.DocumentId is null ? null : FromEngine(lane, documentId, hit.Score, stages, agreement);
+    }
+
+    private static SearchResult Find(ITextSearchEngine engine, string query, string documentId) =>
+        engine.Search(query, new SearchOptions(Limit: 50))
+            .FirstOrDefault(result => string.Equals(result.DocumentId, documentId, StringComparison.Ordinal));
+
+    private static string QueryForLane(string query, string lane) =>
+        lane is "dense" or "hybrid" or "rerank" or "mmr" or "cascade" or "bayesian"
+            or "feedback-global" or "feedback-session"
+            ? WithoutPhraseSyntax(query)
+            : query;
+
+    private static bool UsesHybrid(string lane) =>
+        lane is "hybrid" or "rerank" or "mmr" or "cascade" or "bayesian"
+            or "feedback-global" or "feedback-session";
+
+    private QueryFeedbackHistory? FeedbackHistoryFor(string lane, string? sessionId) => lane switch
+    {
+        "feedback-global" => _globalFeedbackHistory,
+        "feedback-session" when !string.IsNullOrWhiteSpace(sessionId) => GetSessionHistory(sessionId!),
+        _ => null,
+    };
+
+    private FeedbackAwareTextSearchEngine FeedbackEngine(QueryFeedbackHistory history) =>
+        ReferenceEquals(history, _globalFeedbackHistory)
+            ? _feedbackGlobal
+            : new FeedbackAwareTextSearchEngine(_hybrid, history, maxBoost: 5.0);
+
+    private static ExplanationDto FromEngine(
+        string lane,
+        string documentId,
+        double total,
+        IReadOnlyList<TraceStageDto> stages,
+        AgreementDto? agreement,
+        string? algorithm = null) =>
+        new(
+            documentId,
+            "stages",
+            algorithm ?? lane,
+            total,
+            null,
+            null,
+            Array.Empty<TermContributionDto>(),
+            new Dictionary<string, double>(StringComparer.Ordinal),
+            new Dictionary<string, double>(StringComparer.Ordinal),
+            stages,
+            agreement);
+
+    private static ExplanationDto FromRerank(
+        RerankExplanation explanation,
+        double finalScore,
+        IReadOnlyList<TraceStageDto> stages,
+        AgreementDto? agreement)
+    {
+        var signals = new Dictionary<string, double>(StringComparer.Ordinal);
+        var parameters = new Dictionary<string, double>(StringComparer.Ordinal);
+
+        foreach (var signal in explanation.Signals)
+        {
+            signals[signal.Name] = signal.Contribution;
+            parameters[signal.Name + ".weight"] = signal.Weight;
+            parameters[signal.Name + ".value"] = signal.Value;
+        }
+
+        return new ExplanationDto(
+            explanation.DocumentId,
+            "rerank",
+            explanation.Summary,
+            finalScore,
+            null,
+            null,
+            Array.Empty<TermContributionDto>(),
+            signals,
+            parameters,
+            stages,
+            agreement);
     }
 
     /// <summary>
@@ -484,7 +748,7 @@ public sealed record SearchMetricDto(string Lane, double NdcgAt5);
     /// </summary>
     private AgreementDto? Agreement(string query, string documentId)
     {
-        var page = _hybrid.SearchWithDetails(query, new SearchOptions(Limit: 20));
+        var page = _hybrid.SearchWithDetails(WithoutPhraseSyntax(query), new SearchOptions(Limit: 20));
         var reports = RetrievalAgreementAnalyzer.Analyze(page, sourceNames: ["lexical", "semantic", "dense"]);
 
         var report = reports.FirstOrDefault(entry =>
@@ -513,28 +777,78 @@ public sealed record SearchMetricDto(string Lane, double NdcgAt5);
     /// document, in pipeline order. The search is deterministic, so replaying it yields the same
     /// ranking the user just clicked on.
     /// </summary>
-    private IReadOnlyList<TraceStageDto> TraceChain(string query, string lane, string documentId)
+    private IReadOnlyList<TraceStageDto> TraceChain(string query, string lane, string documentId, string? sessionId)
     {
         // A page deep enough to contain the document the user clicked, so a document ranked below
         // the visible page is still explainable.
-        var trace = new SearchTrace(capacity: 128);
+        // Three 50-result source pages, their merge and the final rerank/boost all have to fit. A
+        // 128-step collector used to drop the very stage this panel was opened to explain.
+        var trace = new SearchTrace(capacity: 1_024);
+        string searchQuery = QueryForLane(query, lane);
 
         switch (lane)
         {
             case "lexical":
-                _lexical.Search(query, new LexiSharpQueryOptions(Limit: 50, Trace: trace));
+                _lexical.Search(searchQuery, new LexiSharpQueryOptions(Limit: 50, Trace: trace));
                 break;
             case "semantic":
-                _semantic.Search(query, new LexiSharpQueryOptions(Limit: 50, Trace: trace));
+                _semantic.Search(searchQuery, new LexiSharpQueryOptions(Limit: 50, Trace: trace));
                 break;
             case "dense":
-                _dense.Search(query, new SearchOptions(Limit: 50, Trace: trace));
+                _dense.Search(searchQuery, new SearchOptions(Limit: 50, Trace: trace));
                 break;
             case "hybrid":
-                _hybrid.SearchWithDetails(query, new SearchOptions(Limit: 50, Trace: trace));
+                _hybrid.SearchWithDetails(searchQuery, new SearchOptions(Limit: 50, Trace: trace));
                 break;
             case "rerank":
-                _rerank.Search(query, new SearchOptions(Limit: 50, Trace: trace));
+                _rerank.Search(searchQuery, new SearchOptions(Limit: 50, Trace: trace));
+                break;
+            case "reformulate":
+                _reformulate.Search(searchQuery, new SearchOptions(Limit: 50, Trace: trace));
+                break;
+            case "mmr":
+                _mmr.Search(searchQuery, new SearchOptions(Limit: 50, Trace: trace));
+                break;
+            case "contextual":
+                _contextual.Search(searchQuery, new SearchOptions(Limit: 50, Trace: trace));
+                break;
+            case "cascade":
+                _cascade.Search(searchQuery, new SearchOptions(Limit: 50, Trace: trace));
+                break;
+            case "bayesian":
+                _bayesian.Search(searchQuery, new SearchOptions(Limit: 50, Trace: trace));
+                break;
+            case "segment":
+                _segmentEngine.Search(searchQuery, new SearchOptions(Limit: 50, Trace: trace));
+                break;
+            case "feedback-global":
+            case "feedback-session":
+                QueryFeedbackHistory? history = FeedbackHistoryFor(lane, sessionId);
+
+                if (history is null)
+                    return Array.Empty<TraceStageDto>();
+
+                IReadOnlyList<SearchResult> feedbackHits = FeedbackEngine(history)
+                    .Search(searchQuery, new SearchOptions(Limit: 50, Trace: trace));
+                SearchResult baseHit = _hybrid
+                    .Search(searchQuery, new SearchOptions(Limit: 50))
+                    .FirstOrDefault(result => string.Equals(result.DocumentId, documentId, StringComparison.Ordinal));
+                SearchResult boostedHit = feedbackHits
+                    .FirstOrDefault(result => string.Equals(result.DocumentId, documentId, StringComparison.Ordinal));
+
+                // The generic feedback decorator forwards the inner trace but does not record its
+                // boost. Add that final arithmetic here, where both scores are available, rather than
+                // leaving the panel with an RRF chain that ends before the feedback stage.
+                if (baseHit.DocumentId is not null && boostedHit.DocumentId is not null)
+                {
+                    trace.Record(new TraceStep(
+                        TraceStage.Boost,
+                        documentId,
+                        baseHit.Score,
+                        boostedHit.Score,
+                        "query feedback"));
+                }
+
                 break;
             default:
                 return Array.Empty<TraceStageDto>();

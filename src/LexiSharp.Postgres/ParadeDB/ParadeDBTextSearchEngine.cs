@@ -1,7 +1,6 @@
 using LexiSharp.Core;
 using LexiSharp.Postgres;
 using Npgsql;
-using NpgsqlTypes;
 
 namespace LexiSharp.ParadeDB;
 
@@ -86,6 +85,7 @@ public sealed class ParadeDBTextSearchEngine : ITextSearchEngine, IDisposable, I
 
         var baseOptions = new PostgresIndexOptions { Schema = _options.Schema, Table = _options.Table };
         PostgresSchema.CreateDocumentTable(connection, baseOptions);
+        PostgresSchema.EnsureContentColumn(connection, _options.QualifiedTableName, _options.ContentField);
 
         using (var command = connection.CreateCommand())
         {
@@ -110,6 +110,7 @@ public sealed class ParadeDBTextSearchEngine : ITextSearchEngine, IDisposable, I
 
         var baseOptions = new PostgresIndexOptions { Schema = _options.Schema, Table = _options.Table };
         await PostgresSchema.CreateDocumentTableAsync(connection, baseOptions, cancellationToken).ConfigureAwait(false);
+        await PostgresSchema.EnsureContentColumnAsync(connection, _options.QualifiedTableName, _options.ContentField, cancellationToken).ConfigureAwait(false);
 
         await using (var command = connection.CreateCommand())
         {
@@ -216,20 +217,19 @@ public sealed class ParadeDBTextSearchEngine : ITextSearchEngine, IDisposable, I
 
         using var command = connection.CreateCommand();
 
-        // ParadeDB's custom planner rejects any predicate shape beyond a simple comparison next
-        // to the `|||` BM25 operator ("Unsupported query shape"): IS DISTINCT FROM, CASE, OR and
-        // strpos all fail. Metadata filters are therefore applied in C# over the whole match set,
-        // which preserves MetadataFilter.Matches exactly; the SQL LIMIT is dropped so pagination
-        // still sees every surviving document.
+        // ParadeDB's custom planner rejects predicate shapes beyond a simple comparison next to
+        // the BM25 operator. Metadata filters therefore stay in C#, but the ordered scan remains
+        // bounded: a filtered query may inspect at most MaxRowsPerQuery rows, and stops as soon as
+        // the requested page is full.
         bool filterInMemory = options.Filters is { Count: > 0 };
-        string limitClause = filterInMemory ? string.Empty : "LIMIT @limit;";
+        const string limitClause = "LIMIT @limit;";
 
         var segments = QueryParser.SplitRaw(query);
 
         if (segments.Phrases.Count == 0)
         {
             string matchSql = $"""
-                SELECT id, content, category, fields, text_fields, pdb.score(id) AS score
+                SELECT id, {_options.ContentField}, category, fields, text_fields, pdb.score(id) AS score
                 FROM {_options.QualifiedTableName}
                 WHERE {_options.ContentField} ||| @query
                 ORDER BY pdb.score(id) DESC, {PostgresSchema.OrdinalIdTieBreak}
@@ -254,7 +254,7 @@ public sealed class ParadeDBTextSearchEngine : ITextSearchEngine, IDisposable, I
             }
 
             string phraseSql = $"""
-                SELECT id, content, category, fields, text_fields, pdb.score(id) AS score
+                SELECT id, {_options.ContentField}, category, fields, text_fields, pdb.score(id) AS score
                 FROM {_options.QualifiedTableName}
                 WHERE {string.Join(" AND ", phraseConditions)}
                 ORDER BY pdb.score(id) DESC, {PostgresSchema.OrdinalIdTieBreak}
@@ -265,16 +265,10 @@ public sealed class ParadeDBTextSearchEngine : ITextSearchEngine, IDisposable, I
             command.CommandText = phraseSql; // NOSONAR:S2077
         }
 
-        // Without filters, fetch the whole window (Offset + Limit): score-based drops below happen
-        // in C# after the ordered prefix is read, then Skip/Take cuts the requested page. With
-        // filters, the LIMIT is dropped (see filterInMemory) so every match is filtered first.
-        //
-        // The window is over-fetched by one row per excluded id, because the exclusion below drops
-        // rows *after* this prefix is read: a prefix of exactly Window would come back one short for
-        // every excluded document it contained. This engine applied the exclusion but got the page
-        // wrong, which is a quieter failure than the four that ignored it.
-        if (!filterInMemory)
-            command.Parameters.AddWithValue("limit", PostgresDocumentExclusion.FetchLimit(options));
+        // Without filters the SQL window is Offset + Limit, widened for excluded ids. Filters need
+        // a wider scan because non-matching rows do not count toward the page; the shared 100k row
+        // ceiling is the hard bound for that fallback. Past it the page may be short, never unbounded.
+        command.Parameters.AddWithValue("limit", QueryLimit(options));
 
         var results = new List<SearchResult>();
 
@@ -293,7 +287,7 @@ public sealed class ParadeDBTextSearchEngine : ITextSearchEngine, IDisposable, I
             if (score < options.MinimumScore)
                 continue;
 
-            var document = ReadDocument(reader);
+            var document = PostgresDocumentReader.Read(reader);
 
             if (!PassesFilters(options, document))
                 continue;
@@ -302,6 +296,9 @@ public sealed class ParadeDBTextSearchEngine : ITextSearchEngine, IDisposable, I
                 continue;
 
             results.Add(new SearchResult(document.Id, score, document));
+
+            if (results.Count >= options.Window)
+                break;
         }
 
         var page = results.Skip(options.Offset).Take(options.Limit).ToList();
@@ -335,68 +332,20 @@ public sealed class ParadeDBTextSearchEngine : ITextSearchEngine, IDisposable, I
 
     internal string TestTableName => _options.Table;
 
-    private void Insert(NpgsqlConnection connection, NpgsqlTransaction? transaction, SearchDocument document)
+    internal static int QueryLimit(SearchOptions options)
     {
-        using var command = connection.CreateCommand();
+        ArgumentNullException.ThrowIfNull(options);
 
-        string upsertSql = $"""
-            INSERT INTO {_options.QualifiedTableName} (id, content, category, fields, text_fields)
-            VALUES (@id, @content, @category, @fields, @text_fields)
-            ON CONFLICT (id) DO UPDATE
-                SET content = EXCLUDED.content,
-                    category = EXCLUDED.category,
-                    fields = EXCLUDED.fields,
-                    text_fields = EXCLUDED.text_fields;
-            """;
-
-        // Identifiers only are interpolated (validated [A-Za-z0-9_]+ and quoted); values are parameters.
-        command.CommandText = upsertSql; // NOSONAR:S2077
-
-        if (transaction is not null)
-            command.Transaction = transaction;
-
-        command.Parameters.AddWithValue("id", document.Id);
-        command.Parameters.AddWithValue("content", document.Text);
-        command.Parameters.AddWithValue("category", (object?)document.Category ?? DBNull.Value);
-
-        var fieldsParameter = command.Parameters.AddWithValue(
-            "fields",
-            document.Fields is null ? DBNull.Value : System.Text.Json.JsonSerializer.Serialize(document.Fields, PostgresJsonContext.Default.IReadOnlyDictionaryStringString));
-        fieldsParameter.NpgsqlDbType = NpgsqlDbType.Jsonb;
-
-        NpgsqlParameter textFieldsParameter;
-        if (document.TextFields is not null)
-        {
-            textFieldsParameter = command.Parameters.AddWithValue(
-                "text_fields",
-                System.Text.Json.JsonSerializer.Serialize(document.TextFields, PostgresJsonContext.Default.IReadOnlyDictionaryStringString));
-            textFieldsParameter.NpgsqlDbType = NpgsqlDbType.Jsonb;
-        }
-        else
-        {
-            textFieldsParameter = command.Parameters.AddWithValue("text_fields", DBNull.Value);
-            textFieldsParameter.NpgsqlDbType = NpgsqlDbType.Jsonb;
-        }
-
-        command.ExecuteNonQuery();
+        return options.Filters is { Count: > 0 }
+            ? PostgresDocumentExclusion.MaxRowsPerQuery
+            : PostgresDocumentExclusion.FetchLimit(options);
     }
 
-    private static SearchDocument ReadDocument(NpgsqlDataReader reader)
-    {
-        string id = reader.GetString(0);
-        string content = reader.GetString(1);
-        string? category = reader.IsDBNull(2) ? null : reader.GetString(2);
-        var fields = reader.IsDBNull(3) ? null : DeserializeFields(reader.GetString(3));
-        var textFields = reader.IsDBNull(4) ? null : DeserializeFields(reader.GetString(4));
-
-        return new SearchDocument(id, content, fields, category, textFields);
-    }
-
-    private static IReadOnlyDictionary<string, string>? DeserializeFields(string? json)
-    {
-        if (string.IsNullOrEmpty(json))
-            return null;
-
-        return System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(json, PostgresJsonContext.Default.DictionaryStringString);
-    }
+    private void Insert(NpgsqlConnection connection, NpgsqlTransaction? transaction, SearchDocument document) =>
+        PostgresDocumentWriter.Insert(
+            connection,
+            transaction,
+            new PostgresIndexOptions { Schema = _options.Schema, Table = _options.Table },
+            document,
+            _options.ContentField);
 }

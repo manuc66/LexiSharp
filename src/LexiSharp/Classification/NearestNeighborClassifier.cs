@@ -785,6 +785,7 @@ public sealed class NearestNeighborClassifier
             double fixedPart = k1 * (1 - b);
             double lengthPart = k1 * b / averageLength;
             int documentCount = _indexById.Count;
+            int ordinalCount = _documents.Count;
 
             // A term that sits in most of the corpus makes the posting walk longer than one scan:
             // every posting entry is a document lookup and an accumulator write, while the scan
@@ -840,13 +841,15 @@ public sealed class NearestNeighborClassifier
             // for a selective query and ruinous when a head term puts most of the corpus in the
             // posting lists. The rented arrays make the broad-query path an array write instead:
             // the stamp marks the first visit, the touched list visits only docs that scored.
-            double[] scores = ArrayPool<double>.Shared.Rent(documentCount);
-            int[] visited = ArrayPool<int>.Shared.Rent(documentCount);
-            int[] touched = ArrayPool<int>.Shared.Rent(documentCount);
+            // Postings retain their original ordinals after Unlearn, so the arrays must cover the
+            // ordinal space rather than only the currently active document count.
+            double[] scores = ArrayPool<double>.Shared.Rent(ordinalCount);
+            int[] visited = ArrayPool<int>.Shared.Rent(ordinalCount);
+            int[] touched = ArrayPool<int>.Shared.Rent(ordinalCount);
 
             // Clear the flag array: it is rented from a process-wide pool, so a stale value left
             // by another caller would otherwise mark a document as already scored.
-            Array.Clear(visited, 0, documentCount);
+            Array.Clear(visited, 0, ordinalCount);
 
             try
             {

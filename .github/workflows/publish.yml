@@ -26,13 +26,40 @@ jobs:
           # their older failed/skipped runs, which must not block the release.
           checks=$(gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/check-runs?per_page=100" --jq '.check_runs')
           echo "$checks" | jq -e 'length > 0' > /dev/null || { echo "No CI check runs found for ${{ github.sha }}"; exit 1; }
-          # "skipped" is accepted: optional jobs (Sonar, Codecov) are skipped
-          # while their secrets are not configured and must not block releases.
-          # The publish job itself is excluded: its own in-progress check run
-          # is registered on the tagged commit before this gate executes.
-          echo "$checks" | jq -e 'group_by(.name) | map(max_by(.id)) | map(select(.name != "publish")) | all(.[]; .status == "completed" and (.conclusion == "success" or .conclusion == "skipped"))' > /dev/null \
-            || { echo "CI checks not all green for ${{ github.sha }}:"; echo "$checks" | jq -r '.[] | "\(.name): \(.status)/\(.conclusion)"'; exit 1; }
-          echo "All CI checks passed for ${{ github.sha }}"
+          latest=$(echo "$checks" | jq 'group_by(.name) | map(max_by(.id))')
+
+          # These jobs must exist and must have succeeded on the tagged commit. Keep this list in
+          # sync with ci.yml and codeql.yml, including CodeQL's matrix suffix in its check name:
+          # an absent check is not evidence that its job ran.
+          required_checks='[
+            "Build + unit tests + coverage (no backend)",
+            "Integration tests (pgvector/pgvector:pg16)",
+            "Integration tests (paradedb/paradedb:pg16)",
+            "Native AOT smoke (publish + run)",
+            "Secret scan (gitleaks)",
+            "License check",
+            "SBOM (SPDX)",
+            "Classification pin (20 Newsgroups must not drift)",
+            "Benchmarks smoke test",
+            "Analyze (csharp) (csharp)"
+          ]'
+          missing=$(echo "$latest" | jq -r --argjson latest "$latest" --argjson required "$required_checks" \
+            '[$required[] as $name | select([$latest[].name] | index($name) | not) | $name] | .[]')
+          if [[ -n "$missing" ]]; then
+            echo "Required CI checks missing for ${{ github.sha }}:"
+            echo "$missing"
+            exit 1
+          fi
+
+          # Only explicitly optional checks may be skipped. Every other completed check must be a
+          # success, so a newly conditional build/test job cannot silently stop gating a release.
+          # The publish job itself is excluded: its own in-progress check run is registered on the
+          # tagged commit before this gate executes.
+          optional_checks='["SonarCloud analysis", "Codecov"]'
+          echo "$latest" | jq -e --argjson optional "$optional_checks" \
+            'map(select(.name != "publish")) | all(.[]; .status == "completed" and (.conclusion == "success" or (.conclusion == "skipped" and (.name as $name | $optional | index($name) != null))))' > /dev/null \
+            || { echo "CI checks not all green for ${{ github.sha }}:"; echo "$latest" | jq -r '.[] | "\(.name): \(.status)/\(.conclusion)"'; exit 1; }
+          echo "All required CI checks passed for ${{ github.sha }}"
 
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
       # No dotnet-version here on purpose: setup-dotnet installs the version it is

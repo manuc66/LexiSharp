@@ -14,6 +14,7 @@ import math
 import random
 from pathlib import Path
 
+import scipy
 from scipy.optimize import minimize_scalar
 from scipy.stats import chi2
 
@@ -58,7 +59,7 @@ def mcnemar_fixture() -> dict:
 
     return {
         "source": "scipy.stats.chi2",
-        "version": "1.18.1",
+        "version": scipy.__version__,
         "note": "Asymptotic McNemar with Edwards' continuity correction, one degree of freedom.",
         "cases": cases,
     }
@@ -136,7 +137,7 @@ def temperature_fixture() -> dict:
 
     return {
         "source": "scipy.optimize.minimize_scalar",
-        "version": "1.18.1",
+        "version": scipy.__version__,
         "note": "Objective: mean negative log-likelihood after softmax(log(p) / T).",
         "cases": cases,
     }

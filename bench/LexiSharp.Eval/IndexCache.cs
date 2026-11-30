@@ -1,4 +1,8 @@
+using System.Buffers;
+using System.Buffers.Binary;
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using LexiSharp.Indexing;
 using LexiSharp.Linguistics;
 using LexiSharp.MessagePack;
@@ -22,19 +26,20 @@ namespace LexiSharp.Eval;
 /// analysis is the one that matters: every analyzer here is the same <see cref="Tokenizer"/> type, so
 /// <see cref="MessagePackTextIndexPersistence"/> would happily load an <c>--analyzer english</c> file
 /// under <c>--analyzer porter</c> and say nothing. A mismatch is refused, not repaired.</description></item>
-/// <item><description>The sidecar also records the corpus file's length and last write time. If the
+/// <item><description>The sidecar records a content fingerprint of the loaded documents. If the
 /// corpus changed, the index is rebuilt and the cache overwritten — a rebuild cannot answer a
-/// question about a corpus it did not come from, so it is the safe response rather than a failure.</description></item>
+/// question about a corpus it did not come from, so it is the safe response rather than a failure.
+/// The corpus is already in memory when the cache is consulted; hashing it is much cheaper than
+/// tokenizing and indexing it again, and unlike a path/timestamp check it also covers a custom
+/// <c>--data</c> directory.</description></item>
 /// </list>
-/// A cache file with no readable sidecar is rebuilt and its sidecar rewritten. What none of this
-/// catches is a corpus edited in place without its length or timestamp changing; that would need a
-/// content hash, which is the corpus's whole cost to read and defeats the point.
+/// A cache file with no readable sidecar is rebuilt and its sidecar rewritten.
 /// </para>
 /// </remarks>
 internal static class IndexCache
 {
     /// <summary>Bumped when the sidecar's meaning changes; a mismatch rebuilds rather than misreads.</summary>
-    private const int StampVersion = 2;
+    private const int StampVersion = 3;
 
     /// <summary>
     /// The index for <paramref name="corpus"/>, loaded from <paramref name="path"/> when a usable
@@ -59,8 +64,20 @@ internal static class IndexCache
 
         if (File.Exists(full) && File.Exists(stampPath))
         {
+            string? recordedVersion = ReadField(stampPath, "version");
+            string? recordedDataset = ReadField(stampPath, "dataset");
             string? recordedAnalysis = ReadField(stampPath, "analysis");
             string? recordedCorpus = ReadField(stampPath, "corpus");
+
+            if (recordedVersion != StampVersion.ToString(CultureInfo.InvariantCulture)
+                || recordedDataset != dataset.Name)
+            {
+                Console.WriteLine(
+                    $"Index cache '{full}' was written by another cache format or dataset; rebuilding it.");
+                InMemoryTextIndex rebuilt = Build(corpus, tokenizer, indexOptions);
+                Save(full, stampPath, rebuilt, dataset, corpus, analysis, indexOptions);
+                return rebuilt;
+            }
 
             if (recordedAnalysis is not null
                 && !string.Equals(recordedAnalysis, analysis, StringComparison.Ordinal))
@@ -186,28 +203,43 @@ internal static class IndexCache
     }
 
     /// <summary>
-    /// Identifies the corpus file a cache was built from: its length and last write time, in a form
-    /// that does not depend on the machine's time zone.
+    /// Identifies the documents a cache was built from. Length-prefixed UTF-8 fields keep the hash
+    /// unambiguous, and hashing the loaded corpus covers both downloaded BEIR data and a custom
+    /// <c>--data</c> directory without trusting a path relative to the executable.
     /// </summary>
     private static string CorpusStamp(BeirCorpus corpus)
     {
-        var file = new FileInfo(CorpusPath(corpus));
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        Span<byte> length = stackalloc byte[4];
+        BinaryPrimitives.WriteInt32LittleEndian(length, corpus.Documents.Count);
+        hash.AppendData(length);
 
-        return file.Exists
-            ? $"{corpus.Documents.Count.ToString(CultureInfo.InvariantCulture)}@{file.Length}@{file.LastWriteTimeUtc.Ticks}"
-            : corpus.Documents.Count.ToString(CultureInfo.InvariantCulture);
+        foreach (BeirDocument document in corpus.Documents)
+        {
+            Append(hash, document.Id, length);
+            Append(hash, document.Title, length);
+            Append(hash, document.Text, length);
+        }
+
+        return Convert.ToHexString(hash.GetHashAndReset());
     }
 
-    /// <summary>
-    /// The corpus file the loader read. <see cref="BeirCorpus"/> does not carry its own path, so this
-    /// is recovered from the loader's own layout; a corpus with no file behind it falls back to the
-    /// document count alone, which is weaker and says so by being all there is.
-    /// </summary>
-    private static string CorpusPath(BeirCorpus corpus)
+    private static void Append(IncrementalHash hash, string value, Span<byte> length)
     {
-        string baseDirectory = AppContext.BaseDirectory;
+        int count = Encoding.UTF8.GetByteCount(value);
+        BinaryPrimitives.WriteInt32LittleEndian(length, count);
+        hash.AppendData(length);
 
-        return Path.Combine(baseDirectory, "..", "..", "..", "data", corpus.Name, "corpus.jsonl");
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(count);
+        try
+        {
+            Encoding.UTF8.GetBytes(value.AsSpan(), buffer);
+            hash.AppendData(buffer, 0, count);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 
     private static string StampPathFor(string indexPath) => indexPath + ".stamp";

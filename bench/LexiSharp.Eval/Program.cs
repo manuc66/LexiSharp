@@ -13,765 +13,175 @@ public static class Program
 {
     public static async Task<int> Main(string[] args)
     {
-        if (args.Length > 0 && string.Equals(args[0], "classification-centroid", StringComparison.Ordinal))
-            return await CentroidClassificationCommand.RunAsync(args[1..]);
-
-        if (args.Length > 0 && string.Equals(args[0], "classification-online", StringComparison.Ordinal))
-            return await OnlineClassificationCommand.RunAsync(args[1..]);
-
-        if (args.Length > 0 && string.Equals(args[0], "classification-knn", StringComparison.Ordinal))
-            return await NearestNeighborClassificationCommand.RunAsync(args[1..]);
-
-        if (args.Length > 0 && string.Equals(args[0], "classification-new-class", StringComparison.Ordinal))
-            return await NewClassClassificationCommand.RunAsync(args[1..]);
-
-        // The classification lane is a separate verb rather than a flag on the retrieval run: it
-        // reads a different corpus format, reports different metrics, and has no query set.
-        if (args.Length > 0 && args[0] == "classification")
-            return await ClassificationCommand.RunAsync(args[1..]);
-
-        if (args.Length > 0 && string.Equals(args[0], "adaptive-cost", StringComparison.Ordinal))
-            return AdaptiveCostCommand.Run(args[1..]);
-
-        if (args.Length > 0 && string.Equals(args[0], "routing-probe", StringComparison.Ordinal))
-            return await RoutingProbeCommand.RunAsync(args[1..]);
-
-        string dataBaseDir = Path.Combine(AppContext.BaseDirectory, "../../../data");
-        string datasetArg = "nfcorpus";
-        int topK = 10;
-        int? limit = null;
-        int denseSeq = 256;
-        bool dense = false;
-        bool densePackage = false;
-        bool rerankPackage = false;
-        bool tuned = true;
-        bool rerank = false;
-        int rerankCandidates = 100;
-        bool stem = false;
-        string analyzer = "default";
-        bool excludeQueryDocument = false;
-        string ndcgGain = "exponential";
-        bool fingerprintOnly = false;
-        Bm25Parameters? referenceBm25 = null;
-        string? verifyAgainst = null;
-        bool writePins = false;
-        bool queryFrequency = false;
-        bool scoreRounding = false;
-        bool saturationConstant = true;
-        bool singlePrecision = false;
-        string? runPath = null;
-        int jobs = DefaultJobs();
-        string? indexCache = null;
-
-        // Per-query analysis is opt-in and writes a file rather than printing a table: it is one row
-        // per query per configuration, which is tens of thousands of lines on ArguAna and has no
-        // readable form on a terminal. The baseline defaults to the plain BM25 row because that is
-        // the row every other row in this harness is read against.
-        string? analyzePath = null;
-        string analyzeBaseline = "BM25 (k1=1.5, b=0.75)";
-        string? analyzeCandidate = null;
-
-        // Paired bootstrap over queries: opt-in because it captures every ranking and resamples it,
-        // which a default table does not need.
-        bool bootstrap = false;
-        int bootstrapResamples = 10_000;
-        string bootstrapBaseline = "BM25 (k1=1.5, b=0.75)";
-        BootstrapCorrection bootstrapCorrection = BootstrapCorrection.Holm;
-
-        // The pair the disagreement columns are measured between — normally the lexical row and a
-        // dense row, because the signal exists to explain what a third stage adds on top of two
-        // retrievers that answer differently. Two flags and not one comma-separated value: the
-        // default baseline is literally "BM25 (k1=1.5, b=0.75)", and a separator that a configuration
-        // name can contain is a flag that cannot name that configuration.
-        string? disagreementLeft = null;
-        string? disagreementRight = null;
-
-        // Query-side expansion sweep. Empty means off, so a default run learns nothing and pays
-        // nothing: the expander's learning pass is the one genuinely expensive step in a run, at
-        // seconds and hundreds of megabytes per learned model on SciFact.
-        var expandDensities = new List<double>();
-        var expandRankings = new List<ExpansionRanking>();
-
-        // Query-term reweighting. Empty means off: the learning pass is the same one expansion
-        // pays for, and a default run learns nothing.
-        var reweightStrengths = new List<double>();
-        var reweightMode = QueryTermWeightingMode.Redundancy;
-        int reweightMinTerms = 0;
-
-        // Query-side saturation (k3). Empty means off, and it costs nothing to leave off: the
-        // weighter is one object per row and the rows only exist when asked for.
-        var querySaturations = new List<double>();
-
-        // Hybrid score normalizers. Empty means off: the default hybrid rows keep the max
-        // normalizer they always had, and one row per requested normalizer is added beside them.
-        var hybridNormalizers = new List<IScoreNormalizer>();
-
-        // Spread-tf sweep. Empty means off: the scorer declines the fast paths, so a default run
-        // pays neither the positions reads nor the slower per-document loop.
-        var spreadAlphas = new List<double>();
-        int spreadWindow = 8;
-
-        // The ANN curve is a separate lane from the metrics table: it reports a recall/latency curve
-        // over the pgvector index, and it needs a live server, so it is opt-in on both counts.
-        var annEfValues = new List<int>();
-        string? annConnection = null;
-
-        // The backend row is the same kind of lane for the same reasons: a live server, and a ranking
-        // function the in-memory table's scorer seam cannot express. Named separately from
-        // --ann-connection because the two lanes connect to different places in general, and one
-        // connection string standing for both would be a default nobody chose.
-        string? backendKind = null;
-        string? backendConnection = null;
-        string backendConfig = "simple";
-        Bm25Parameters? backendBm25 = null;
-        var backendEfValues = new List<int>();
-        var backendThresholds = new List<double>();
-
-        // The sparse row consumes vectors that were produced outside this harness — the library never
-        // runs a model — so the lane takes a directory and nothing else: the model, the truncation
-        // and the top-k are read from the producer's manifest, because a flag here could disagree
-        // with the file the run actually read.
-        string? sparseVectorsDir = null;
-
-        // The lexical and BM25 rows' tsquery rule: "all" (the historical AND) or "any" (a
-        // disjunction of the query's lexemes). Parsed with the lane below, so a typo fails on a
-        // message rather than an unhandled exception.
-        string? backendMatch = null;
-
-        // The BM25 row's re-rank pool. A flag because it is the one knob that trades recall for
-        // cost, and a measurement of what the pool costs is what a reader needs to set it.
-        string? backendPool = null;
-
-        // The BM25 row's candidate gate: rare terms or the whole query, and the document-frequency
-        // ceiling a term must stay under. Two flags because the second only means anything with
-        // the first.
-        string? backendGate = null;
-        string? backendGateBudget = null;
-
-        // The lexical row's tsv weighting, as "title=A[,summary=B]" — parsed after the pair check
-        // below, so a malformed spec fails on a message rather than an unhandled exception.
-        string? backendFieldWeights = null;
-
-        // Where the rerank cache lives. Defaulted inside the dataset loop (one file per corpus), and a
-        // directory rather than a file because --dataset all would otherwise share one file between
-        // corpora whose document ids collide.
-        string? rerankCacheDir = null;
-
-        // Document diagnosis: a different question from the table's — not « how does this corpus
-        // score » but « why does no technique surface this document ». Off by default because it
-        // replaces the metrics table rather than adding to it, and because it builds a second,
-        // analysis-free control index to decide between the two no-overlap causes.
-        string? diagnoseDocument = null;
-        string? diagnoseQuery = null;
-        int? diagnoseDepth = null;
-
-        // The retrieval-level counterpart of the fingerprint: that one counts terms, this one says
-        // which judged (query, document) pairs a second analysis would reach differently.
-        string? analysisDiff = null;
-
-        // Off by default, because every query in a BEIR corpus is natural language and the published
-        // figures apply no query language to it: the query string goes to the analyzer whole. Left on,
-        // a straight double quote in an argument — 138 of ArguAna's 1,406 test queries, measured —
-        // becomes a phrase delimiter and the query collapses. Stated in the output either way, since
-        // which of the two ran is part of what a number means.
-        bool parseQuerySyntax = false;
-        bool querySyntaxReference = false;
-        // BM25F's own tuner is 29 evaluations where BM25's is 25 and the deltas' are 125; opt-in so a
-        // default run and the pinned replay do not pay for a row that answers a narrower question.
-        bool tuneBm25F = false;
-        // BM25VA's rows are opt-in for the same reason as the BM25F tuner's: they answer a narrower
-        // question (does verboseness beat length as the normalization statistic?) and a default run
-        // should keep the rows and the run time it had.
-        bool bm25Va = false;
-        // Fitting (k1, b) for BM25VA is 25 full search passes over the validation set; on ArguAna a
-        // single pass is already the slowest row in the table, so the tuned row is opt-in on top of
-        // the fixed points rather than implied by them.
-        bool tuneBm25Va = false;
-        // Opt-in for the same reason: fitting the tuned rows under this run's query-reading convention
-        // changes their parameters on a corpus whose queries carry syntax, and the tuned rows already
-        // published were fitted through the tuners' defaults. A default run keeps that convention.
-        bool tuneSearchOptions = false;
-        bool segment = false;
-
-        // The held-out share: opt-in, because the published tuned rows are in-sample figures produced
-        // on the whole query set and a fraction would re-fit them. Null is "no split".
-        double? heldOutFraction = null;
-
-        for (int i = 0; i < args.Length; i++)
+        try
         {
-            switch (args[i])
-            {
-                case "--data" when i + 1 < args.Length:
-                    dataBaseDir = args[++i];
-                    break;
-                case "--dataset" when i + 1 < args.Length:
-                    datasetArg = args[++i];
-                    break;
-                case "--top-k" when i + 1 < args.Length:
-                    topK = ParsePositive(args[++i], "--top-k");
-                    break;
-                case "--limit" when i + 1 < args.Length:
-                    limit = ParsePositive(args[++i], "--limit");
-                    break;
-                case "--dense-seq" when i + 1 < args.Length:
-                    denseSeq = ParsePositive(args[++i], "--dense-seq");
-                    break;
-                case "--dense":
-                    dense = true;
-                    break;
-                case "--dense-package":
-                    densePackage = true;
-                    break;
-                case "--rerank-package":
-                    rerankPackage = true;
-                    break;
-                case "--no-tuned":
-                    tuned = false;
-                    break;
-                case "--rerank":
-                    rerank = true;
-                    break;
-                case "--rerank-top" when i + 1 < args.Length:
-                    rerankCandidates = ParsePositive(args[++i], "--rerank-top");
-                    break;
-                case "--stem" when i + 1 < args.Length:
-                    stem = ParseStem(args[++i]);
-                    break;
-                case "--analyzer" when i + 1 < args.Length:
-                    analyzer = args[++i];
-                    break;
-                case "--exclude-query-doc":
-                    excludeQueryDocument = true;
-                    break;
-                case "--ndcg-gain" when i + 1 < args.Length:
-                    ndcgGain = args[++i];
-                    break;
-                case "--fingerprint":
-                    fingerprintOnly = true;
-                    break;
-                case "--query-term-frequency":
-                    queryFrequency = true;
-                    break;
-                case "--reference-score-rounding":
-                    scoreRounding = true;
-                    break;
-                case "--omit-saturation-constant":
-                    saturationConstant = false;
-                    break;
-                case "--single-precision-bm25":
-                    singlePrecision = true;
-                    break;
-                case "--reference-bm25" when i + 1 < args.Length:
-                    referenceBm25 = ParseBm25Parameters(args[++i]);
-                    break;
-                // The two-argument form has to be tested first: a bare --verify-reference would
-                // otherwise consume the next flag as its path.
-                case "--verify-reference" when i + 1 < args.Length && !args[i + 1].StartsWith("--"):
-                    verifyAgainst = args[++i];
-                    break;
-                case "--verify-reference":
-                    verifyAgainst = string.Empty;
-                    break;
-                case "--write":
-                    writePins = true;
-                    break;
-                case "--run" when i + 1 < args.Length:
-                    runPath = args[++i];
-                    break;
-                case "--jobs" when i + 1 < args.Length:
-                    jobs = ParsePositive(args[++i], "--jobs");
-                    break;
-                case "--query-syntax":
-                    parseQuerySyntax = true;
-                    break;
-                case "--reference-index-statistics":
-                    querySyntaxReference = true;
-                    break;
-                case "--segment":
-                    segment = true;
-                    break;
-                case "--tune-bm25f":
-                    tuneBm25F = true;
-                    break;
-                case "--bm25va":
-                    bm25Va = true;
-                    break;
-                case "--tune-bm25va":
-                    tuneBm25Va = true;
-                    bm25Va = true;
-                    break;
-                case "--tune-search-options":
-                    tuneSearchOptions = true;
-                    break;
-                case "--heldout" when i + 1 < args.Length:
-                    heldOutFraction = ParseUnitFraction(args[++i], "--heldout");
-                    break;
-                case "--index-cache" when i + 1 < args.Length:
-                    indexCache = args[++i];
-                    break;
-                case "--analyze" when i + 1 < args.Length:
-                    analyzePath = args[++i];
-                    break;
-                case "--analyze-baseline" when i + 1 < args.Length:
-                    analyzeBaseline = args[++i];
-                    break;
-                case "--analyze-candidate" when i + 1 < args.Length:
-                    analyzeCandidate = args[++i];
-                    break;
-                case "--analyze-disagreement-left" when i + 1 < args.Length:
-                    disagreementLeft = args[++i];
-                    break;
-                case "--analyze-disagreement-right" when i + 1 < args.Length:
-                    disagreementRight = args[++i];
-                    break;
-                case "--bootstrap":
-                    bootstrap = true;
-                    break;
-                case "--bootstrap-resamples" when i + 1 < args.Length:
-                    bootstrapResamples = ParsePositive(args[++i], "--bootstrap-resamples");
-                    break;
-                case "--bootstrap-baseline" when i + 1 < args.Length:
-                    bootstrapBaseline = args[++i];
-                    break;
-                case "--bootstrap-correction" when i + 1 < args.Length:
-                    switch (args[++i].ToLowerInvariant())
-                    {
-                        case "none":
-                            bootstrapCorrection = BootstrapCorrection.None;
-                            break;
-                        case "holm":
-                            bootstrapCorrection = BootstrapCorrection.Holm;
-                            break;
-                        case "bh":
-                        case "benjamini-hochberg":
-                            bootstrapCorrection = BootstrapCorrection.BenjaminiHochberg;
-                            break;
-                        default:
-                            Console.Error.WriteLine(
-                                "--bootstrap-correction expects none, holm or bh.");
-                            return 2;
-                    }
-
-                    break;
-                case "--ann-ef" when i + 1 < args.Length:
-                    annEfValues.AddRange(ParsePositiveInts(args[++i], "--ann-ef"));
-                    break;
-                case "--ann-connection" when i + 1 < args.Length:
-                    annConnection = args[++i];
-                    break;
-                case "--backend" when i + 1 < args.Length:
-                    backendKind = args[++i];
-                    break;
-                case "--backend-connection" when i + 1 < args.Length:
-                    backendConnection = args[++i];
-                    break;
-                case "--backend-config" when i + 1 < args.Length:
-                    backendConfig = args[++i];
-                    break;
-                case "--backend-bm25" when i + 1 < args.Length:
-                    backendBm25 = ParseBm25Parameters(args[++i]);
-                    break;
-                case "--backend-match" when i + 1 < args.Length:
-                    backendMatch = args[++i];
-                    break;
-                case "--backend-pool" when i + 1 < args.Length:
-                    backendPool = args[++i];
-                    break;
-                case "--backend-gate" when i + 1 < args.Length:
-                    backendGate = args[++i];
-                    break;
-                case "--backend-gate-budget" when i + 1 < args.Length:
-                    backendGateBudget = args[++i];
-                    break;
-                case "--backend-ef" when i + 1 < args.Length:
-                    backendEfValues.AddRange(ParsePositiveInts(args[++i], "--backend-ef"));
-                    break;
-                case "--backend-threshold" when i + 1 < args.Length:
-                    backendThresholds.AddRange(ParseThresholds(args[++i]));
-                    break;
-                case "--backend-field-weights" when i + 1 < args.Length:
-                    backendFieldWeights = args[++i];
-                    break;
-                case "--sparse" when i + 1 < args.Length:
-                    sparseVectorsDir = args[++i];
-                    break;
-                case "--rerank-cache" when i + 1 < args.Length:
-                    rerankCacheDir = args[++i];
-                    break;
-                case "--diagnose-doc" when i + 1 < args.Length:
-                    diagnoseDocument = args[++i];
-                    break;
-                case "--diagnose-query" when i + 1 < args.Length:
-                    diagnoseQuery = args[++i];
-                    break;
-                case "--diagnose-depth" when i + 1 < args.Length:
-                    diagnoseDepth = ParsePositive(args[++i], "--diagnose-depth");
-                    break;
-                case "--analysis-diff" when i + 1 < args.Length:
-                    analysisDiff = args[++i];
-                    break;
-                case "--expand-density" when i + 1 < args.Length:
-                    expandDensities.AddRange(ParseDensities(args[++i]));
-                    break;
-                case "--expand-ranking" when i + 1 < args.Length:
-                    expandRankings.AddRange(ParseRanking(args[++i]));
-                    break;
-                case "--reweight" when i + 1 < args.Length:
-                    reweightStrengths.AddRange(ParseStrengths(args[++i]));
-                    break;
-                case "--reweight-mode" when i + 1 < args.Length:
-                    reweightMode = ParseReweightMode(args[++i]);
-                    break;
-                case "--reweight-min-terms" when i + 1 < args.Length:
-                    reweightMinTerms = ParseNonNegative(args[++i], "--reweight-min-terms");
-                    break;
-                case "--query-saturation" when i + 1 < args.Length:
-                    querySaturations.AddRange(ParseStrengths(args[++i]));
-                    break;
-                case "--hybrid-normalizer" when i + 1 < args.Length:
-                    hybridNormalizers.AddRange(ParseNormalizers(args[++i]));
-                    break;
-                case "--spread" when i + 1 < args.Length:
-                    spreadAlphas.AddRange(ParseAlphas(args[++i]));
-                    break;
-                case "--spread-window" when i + 1 < args.Length:
-                    spreadWindow = ParsePositive(args[++i], "--spread-window");
-                    break;
-                case "--help":
-                case "-h":
-                    PrintHelp();
-                    return 0;
-                default:
-                    Console.Error.WriteLine($"Unknown argument: {args[i]}");
-                    PrintHelp();
-                    return 2;
-            }
+            return await MainCore(args);
         }
-
-        // A flag combination a store cannot honour, refused where a return code exists rather than
-        // reported as a number under a configuration the run did not use.
-        if (segment && querySyntaxReference)
+        catch (OperationCanceledException)
         {
-            Console.Error.WriteLine(
-                "--segment cannot run with --reference-index-statistics: a segment stores exact document " +
-                "lengths and has no quantized form, so the index conventions that reproduction needs are not " +
-                "ones a store can hold.");
+            Console.Error.WriteLine("Cancelled.");
+            return 130;
+        }
+        catch (Exception exception) when (
+            exception is ArgumentException or FormatException or OverflowException)
+        {
+            Console.Error.WriteLine($"Error: {exception.Message}");
             return 2;
         }
-
-        // Checked before the retrieval runs, not at write time: a mistyped pair would otherwise be
-        // discovered after the whole table was scored, and the flag that half a pair names is the one
-        // a caller is most likely to have forgotten.
-        if ((disagreementLeft is null) != (disagreementRight is null))
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
         {
-            Console.Error.WriteLine(
-                "--analyze-disagreement-left and --analyze-disagreement-right name a pair and must be given " +
-                "together: the columns measure how far apart two configurations' rankings are, and one name " +
-                "does not say what it is measured against.");
-            return 2;
+            Console.Error.WriteLine($"Error: {exception.Message}");
+            return 1;
+        }
+    }
+
+    private static async Task<int> MainCore(string[] args)
+    {
+        var (exitCode, options, backendLane, sparseLane) = await PrepareRunAsync(args);
+        if (exitCode != 0 || options is null)
+            return exitCode;
+
+        return await RunEvaluationAsync(options, backendLane, sparseLane);
+    }
+
+    private static async Task<(
+        int ExitCode, EvalOptions? Options, BackendLane? BackendLane, SparseLane? SparseLane)> PrepareRunAsync(string[] args)
+    {
+        if (args.Length > 0)
+        {
+            int? commandExitCode = await RunStandaloneCommandAsync(args);
+            if (commandExitCode is not null)
+                return (commandExitCode.Value, null, null, null);
         }
 
-        if (disagreementLeft is not null && analyzePath is null)
-        {
-            Console.Error.WriteLine(
-                "--analyze-disagreement-left/right require --analyze: the distance is computed from the " +
-                "per-query rankings that --analyze is what captures.");
-            return 2;
-        }
+        var (options, parseExitCode) = EvalOptions.Parse(args);
+        if (options is null)
+            return (parseExitCode, null, null, null);
 
-        // The analysis file is one row per query per configuration, and a held-out run scores its tuned
-        // rows on the fit set only. Writing the file would either skip those rows for some queries or
-        // report a delta against a baseline covering a different set; both read as a complete table and
-        // are not one.
-        if (heldOutFraction is not null && analyzePath is not null)
-        {
-            Console.Error.WriteLine(
-                "--heldout cannot run with --analyze: the analysis file expects every configuration to " +
-                "score every query, and a held-out run scores its tuned rows on the fit set only.");
-            return 2;
-        }
+        int? validationExitCode = options.Validate();
+        if (validationExitCode is not null)
+            return (validationExitCode.Value, null, null, null);
 
-        // The bootstrap compares configurations on the same query set; a held-out run scores its
-        // tuned rows on the fit set only, so there is no single paired set to resample.
-        if (heldOutFraction is not null && bootstrap)
-        {
-            Console.Error.WriteLine(
-                "--heldout cannot run with --bootstrap: the bootstrap compares configurations on one " +
-                "query set, and a held-out run scores its tuned rows on the fit set only.");
-            return 2;
-        }
-
-        // The pinned replay fits and scores the default table; a split would silently be ignored by it.
-        if (heldOutFraction is not null && verifyAgainst is not null)
-        {
-            Console.Error.WriteLine(
-                "--heldout cannot run with --verify-reference: the replay compares the default in-sample " +
-                "table, so the split would not be measured.");
-            return 2;
-        }
-
-        if (heldOutFraction is not null && fingerprintOnly)
-        {
-            Console.Error.WriteLine(
-                "--heldout cannot run with --fingerprint: a fingerprint run stops before any query is " +
-                "scored, so there is nothing to split.");
-            return 2;
-        }
-
-        // Two modes replace the metrics table: the per-document diagnosis and the per-corpus
-        // analysis diff. Both read the index and print, so a flag whose output lives only in the
-        // table would vanish silently — the same rule --heldout and --sparse are already refused
-        // under above.
-        if (diagnoseDocument is not null && analysisDiff is not null)
-        {
-            Console.Error.WriteLine(
-                "--diagnose-doc diagnoses one document and --analysis-diff compares two analyses over " +
-                "the corpus, and both replace the metrics table. Give one or the other.");
-            return 2;
-        }
-
-        if (diagnoseDocument is not null || analysisDiff is not null)
-        {
-            string mode = diagnoseDocument is not null ? "--diagnose-doc" : "--analysis-diff";
-            var inert = new List<string>();
-
-            if (analyzePath is not null) inert.Add("--analyze");
-            if (bootstrap) inert.Add("--bootstrap");
-            if (heldOutFraction is not null) inert.Add("--heldout");
-            if (runPath is not null) inert.Add("--run");
-            if (fingerprintOnly) inert.Add("--fingerprint");
-            if (verifyAgainst is not null) inert.Add("--verify-reference");
-            if (backendKind is not null || backendConnection is not null) inert.Add("--backend");
-            if (sparseVectorsDir is not null) inert.Add("--sparse");
-            if (tuneBm25F) inert.Add("--tune-bm25f");
-            if (tuneBm25Va) inert.Add("--tune-bm25va");
-            if (tuneSearchOptions) inert.Add("--tune-search-options");
-
-            // The diff ranks nothing: it compares two tokenizations and prints verdicts, so the lanes
-            // a table would carry are not merely unused but fetched and encoded for a report that
-            // never reads them.
-            if (analysisDiff is not null)
-            {
-                if (dense) inert.Add("--dense");
-                if (rerank) inert.Add("--rerank");
-            }
-
-            if (inert.Count > 0)
-            {
-                Console.Error.WriteLine(
-                    mode + " replaces the metrics table, so " + string.Join(", ", inert) +
-                    " would produce nothing here. Drop " +
-                    (inert.Count == 1 ? "it" : "them") + ", or drop " + mode + ".");
-                return 2;
-            }
-        }
-        else if (diagnoseQuery is not null || diagnoseDepth is not null)
-        {
-            Console.Error.WriteLine(
-                "--diagnose-query and --diagnose-depth are options of --diagnose-doc, which was not given.");
-            return 2;
-        }
-
-        // One lane, two flags, and a half-pair is refused here rather than discovered as a table with
-        // one fewer row than the caller asked for.
-        if ((backendKind is null) != (backendConnection is null))
-        {
-            Console.Error.WriteLine(
-                "--backend and --backend-connection must be given together: the first names the engine, " +
-                "the second is the only thing that says which server it runs on.");
-            return 2;
-        }
-
-        if (backendFieldWeights is not null && backendKind is null)
-        {
-            Console.Error.WriteLine(
-                "--backend-field-weights configures the lexical backend's tsv, so it needs " +
-                "--backend lexical with --backend-connection.");
-            return 2;
-        }
-
-        if (backendThresholds.Count > 0 && backendKind is null)
-        {
-            Console.Error.WriteLine(
-                "--backend-threshold sets pg_trgm's similarity threshold, so it needs --backend fuzzy " +
-                "with --backend-connection.");
-            return 2;
-        }
-
-        if (backendMatch is not null && backendKind is null)
-        {
-            Console.Error.WriteLine(
-                "--backend-match selects the tsquery rule the lexical and BM25 engines match with, so it " +
-                "needs --backend lexical or --backend bm25 with --backend-connection.");
-            return 2;
-        }
-
-        BackendLane? backendLane = null;
-
-        if (backendKind is not null && backendConnection is not null)
-        {
-            try
-            {
-                backendLane = BackendLane.Parse(
-                    backendKind,
-                    backendConnection,
-                    backendConfig,
-                    backendBm25,
-                    backendEfValues,
-                    backendFieldWeights is null ? null : ParseFieldWeights(backendFieldWeights),
-                    backendThresholds,
-                    sparseVectorsDir,
-                    backendMatch is null ? null : ParseMatchMode(backendMatch),
-                    backendPool is null ? null : ParseNonNegative(backendPool, "--backend-pool"),
-                    backendGate is null ? null : ParseGate(backendGate),
-                    backendGateBudget is null ? null : ParsePositive(backendGateBudget, "--backend-gate-budget"));
-            }
-            catch (ArgumentException error)
-            {
-                Console.Error.WriteLine(error.Message);
-                return 2;
-            }
-
-            // A vector row is measured over the harness's cached embeddings, not over an embedding
-            // call of its own: without --dense there is nothing to index, and encoding a corpus
-            // silently inside a metrics lane would be a cost nobody asked for.
-            if (backendLane.Kind == BackendKind.Vector && !dense)
-            {
-                Console.Error.WriteLine(
-                    "--backend vector needs --dense: the row is measured over the cached "
-                    + "multilingual-e5-small embeddings the dense lane builds, and it does not embed a "
-                    + "corpus of its own.");
-                return 2;
-            }
-        }
-
-        dataBaseDir = Path.GetFullPath(dataBaseDir);
-
-        // The sparse lane is a directory of precomputed vectors, and a path that is not there is a
-        // misspelled argument rather than a corpus that cannot be measured: refused before the
-        // corpora are read, so a run does not spend minutes to then produce no row.
-        SparseLane? sparseLane = null;
-
-        if (sparseVectorsDir is not null)
-        {
-            sparseLane = SparseLane.Parse(sparseVectorsDir);
-
-            if (!Directory.Exists(sparseLane.VectorsDirectory))
-            {
-                Console.Error.WriteLine(
-                    $"--sparse '{sparseLane.VectorsDirectory}' does not exist. The lane reads vectors "
-                    + "produced outside this harness (the library never runs a model); generate them "
-                    + "with bench/LexiSharp.Eval/sparse/encode_splade.py — see its README for the "
-                    + "command — or drop --sparse.");
-                return 2;
-            }
-
-            if (verifyAgainst is not null)
-            {
-                Console.Error.WriteLine(
-                    "--sparse cannot run with --verify-reference: pinned.json keys on the analyzer and "
-                    + "the BM25 parameters and holds no sparse row, and the pinned job has no vectors, "
-                    + "so a pin there could only ever skip. Measure the row with --sparse on its own "
-                    + "and record what it read in prose.");
-                return 2;
-            }
-
-            if (fingerprintOnly)
-            {
-                Console.Error.WriteLine(
-                    "--sparse cannot run with --fingerprint: a fingerprint run stops before any query "
-                    + "is scored, so there would be no sparse row and the flag would be silently "
-                    + "ignored.");
-                return 2;
-            }
-        }
-
-        if (verifyAgainst is not null && backendLane is not null)
-        {
-            Console.Error.WriteLine(
-                "--backend cannot run with --verify-reference: pinned.json has no shape for a backend " +
-                "row (its pins are keyed on the analyzer and the BM25 parameters), and the pinned job has " +
-                "no PostgreSQL service, so a pin there could only ever skip. Measure the row with " +
-                "--backend on its own and record what it read in prose.");
-            return 2;
-        }
+        var (laneExitCode, backendLane, sparseLane) = options.PrepareLanes();
+        if (laneExitCode is not null)
+            return (laneExitCode.Value, null, null, null);
 
         // The regression net runs before anything else: a caller who asked to verify wants an answer,
         // not a table plus an answer.
-        if (verifyAgainst is not null)
-        {
-            string pinnedPath = verifyAgainst.Length == 0
-                ? LocatePinnedFile(dataBaseDir)
-                : Path.GetFullPath(verifyAgainst);
+        if (options.VerifyAgainst is not null)
+            return (await VerifyReferenceAsync(options), null, null, null);
 
-            try
-            {
-                return await ReferenceVerifier.RunAsync(
-                    PinnedReference.Load(pinnedPath), dataBaseDir, writePins, CancellationToken.None);
-            }
-            catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException)
-            {
-                // The corpora are downloaded at run time. A dead mirror is not a drift, and the
-                // unhandled exception it used to produce aborted the process with no explanation a
-                // reader could act on.
-                Console.Error.WriteLine(
-                    "--verify-reference could not download the corpora: " + exception.Message);
-                Console.Error.WriteLine(
-                    "The pinned numbers were not re-checked. This is a network failure, not a drift.");
-                return 1;
-            }
-        }
+        return (0, options, backendLane, sparseLane);
+    }
 
+    private static async Task<int> RunEvaluationAsync(
+        EvalOptions options, BackendLane? backendLane, SparseLane? sparseLane)
+    {
         // The one tokenizer every config shares, so the table is comparable within a run.
-        (ITokenizer tokenizer, string analysisDescription, TokenizerOptions tokenizerOptions) = BuildAnalysis(analyzer, stem);
+        (ITokenizer tokenizer, string analysisDescription, TokenizerOptions tokenizerOptions) =
+            BuildAnalysis(options.Analyzer, options.Stem);
 
-        IReadOnlyList<BeirDataset> datasets = datasetArg == "all"
+        IReadOnlyList<BeirDataset> datasets = options.DatasetArg == "all"
             ? BeirDataset.All.Where(dataset => dataset.InAll).ToList()
-            : [BeirDataset.Resolve(datasetArg)];
+            : [BeirDataset.Resolve(options.DatasetArg)];
 
-        IReranker? reranker = null;
-
-        if (rerank)
-        {
-            string rerankCache = Path.Combine(dataBaseDir, "models", "cross-encoder");
-            await CrossEncoderModels.EnsureFilesAsync(rerankCache, CancellationToken.None);
-
-            if (rerankPackage || Environment.GetEnvironmentVariable("LEXISHARP_EVAL_RERANK_PACKAGE") == "1")
-            {
-                reranker = new PackageCrossEncoderReranker(
-                    Path.Combine(rerankCache, "onnx", "model.onnx"),
-                    Path.Combine(rerankCache, "vocab.txt"));
-
-                Console.WriteLine(
-                    $"Cross-encoder reranker enabled through LexiSharp.Onnx ({CrossEncoderModels.ModelId}, {rerankCandidates} candidates/query).");
-            }
-            else
-            {
-                var options = new Microsoft.ML.OnnxRuntime.SessionOptions();
-                options.AppendExecutionProvider_CPU();
-                options.IntraOpNumThreads = 4;
-                options.InterOpNumThreads = 1;
-
-                var session = new Microsoft.ML.OnnxRuntime.InferenceSession(
-                    Path.Combine(rerankCache, "onnx", "model.onnx"), options);
-
-                reranker = new CrossEncoderReranker(new BertTokenizer(Path.Combine(rerankCache, "vocab.txt")), session);
-
-                Console.WriteLine(
-                    $"Cross-encoder reranker enabled ({CrossEncoderModels.ModelId}, {rerankCandidates} candidates/query).");
-            }
-            Console.WriteLine();
-        }
+        IReranker? reranker = await CreateRerankerAsync(options);
 
         Console.WriteLine("LexiSharp evaluation harness — BEIR corpora");
-        Console.WriteLine($"Data directory: {dataBaseDir}");
+        Console.WriteLine($"Data directory: {options.DataBaseDir}");
         Console.WriteLine($"Tokenization: {analysisDescription}");
 
-        NdcgGain gain = ParseNdcgGain(ndcgGain);
+        NdcgGain gain = ParseNdcgGain(options.NdcgGain);
+        PrintRunDetails(options, gain);
+
+        await RunDatasetsAsync(
+            options, datasets, tokenizer, tokenizerOptions, analysisDescription, gain,
+            reranker, backendLane, sparseLane);
+
+        return 0;
+    }
+
+    private static async Task<int?> RunStandaloneCommandAsync(string[] args) => args[0] switch
+    {
+        "classification-centroid" => await CentroidClassificationCommand.RunAsync(args[1..]),
+        "classification-online" => await OnlineClassificationCommand.RunAsync(args[1..]),
+        "classification-knn" => await NearestNeighborClassificationCommand.RunAsync(args[1..]),
+        "classification-new-class" => await NewClassClassificationCommand.RunAsync(args[1..]),
+        // The classification lane is a separate verb rather than a flag on the retrieval run: it
+        // reads a different corpus format, reports different metrics, and has no query set.
+        "classification" => await ClassificationCommand.RunAsync(args[1..]),
+        "adaptive-cost" => AdaptiveCostCommand.Run(args[1..]),
+        "routing-probe" => await RoutingProbeCommand.RunAsync(args[1..]),
+        _ => null,
+    };
+
+    private static async Task<int> VerifyReferenceAsync(EvalOptions options)
+    {
+        string pinnedPath = options.VerifyAgainst!.Length == 0
+            ? LocatePinnedFile(options.DataBaseDir)
+            : Path.GetFullPath(options.VerifyAgainst);
+
+        try
+        {
+            return await ReferenceVerifier.RunAsync(
+                PinnedReference.Load(pinnedPath), options.DataBaseDir, options.WritePins, CancellationToken.None);
+        }
+        catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException)
+        {
+            // The corpora are downloaded at run time. A dead mirror is not a drift, and the
+            // unhandled exception it used to produce aborted the process with no explanation a
+            // reader could act on.
+            Console.Error.WriteLine(
+                "--verify-reference could not download the corpora: " + exception.Message);
+            Console.Error.WriteLine(
+                "The pinned numbers were not re-checked. This is a network failure, not a drift.");
+            return 1;
+        }
+    }
+
+    private static async Task<IReranker?> CreateRerankerAsync(EvalOptions options)
+    {
+        if (!options.Rerank)
+            return null;
+
+        string rerankCache = Path.Combine(options.DataBaseDir, "models", "cross-encoder");
+        await CrossEncoderModels.EnsureFilesAsync(rerankCache, CancellationToken.None);
+
+        if (options.RerankPackage || Environment.GetEnvironmentVariable("LEXISHARP_EVAL_RERANK_PACKAGE") == "1")
+        {
+            var reranker = new PackageCrossEncoderReranker(
+                Path.Combine(rerankCache, "onnx", "model.onnx"),
+                Path.Combine(rerankCache, "vocab.txt"));
+
+            Console.WriteLine(
+                $"Cross-encoder reranker enabled through LexiSharp.Onnx ({CrossEncoderModels.ModelId}, {options.RerankCandidates} candidates/query).");
+            return reranker;
+        }
+
+        var sessionOptions = new Microsoft.ML.OnnxRuntime.SessionOptions();
+        sessionOptions.AppendExecutionProvider_CPU();
+        sessionOptions.IntraOpNumThreads = 4;
+        sessionOptions.InterOpNumThreads = 1;
+
+        var session = new Microsoft.ML.OnnxRuntime.InferenceSession(
+            Path.Combine(rerankCache, "onnx", "model.onnx"), sessionOptions);
+
+        var directReranker = new CrossEncoderReranker(
+            new BertTokenizer(Path.Combine(rerankCache, "vocab.txt")), session);
+
+        Console.WriteLine(
+            $"Cross-encoder reranker enabled ({CrossEncoderModels.ModelId}, {options.RerankCandidates} candidates/query).");
+        Console.WriteLine();
+        return directReranker;
+    }
+
+    private static void PrintRunDetails(EvalOptions options, NdcgGain gain)
+    {
         Console.WriteLine(
             $"nDCG gains: {(gain == NdcgGain.Linear ? "linear (gain = rel, the convention the published figures use)" : "exponential (2^rel - 1, the library default)")}.");
 
-        if (excludeQueryDocument)
+        if (options.ExcludeQueryDocument)
         {
             Console.WriteLine(
                 "Excluded: the document whose id equals the query id, which is the convention the " +
@@ -779,7 +189,7 @@ public static class Program
                 "their queries as documents (ArguAna: 1298 of 1406 test queries); a no-op elsewhere.");
         }
 
-        if (parseQuerySyntax)
+        if (options.ParseQuerySyntax)
         {
             Console.WriteLine(
                 "Query syntax ON: \"a phrase\" requires adjacency, term* is a prefix, term~ is fuzzy. " +
@@ -794,15 +204,15 @@ public static class Program
                 "difference between 9.8% of queries collapsing and none of them doing so.");
         }
 
-        if (tuneSearchOptions)
+        if (options.TuneSearchOptions)
         {
             Console.WriteLine(
                 "Tuning convention: candidate searches use this run's SearchOptions " +
-                $"(query syntax {(parseQuerySyntax ? "on" : "off")}), so the tuned rows are fitted " +
+                $"(query syntax {(options.ParseQuerySyntax ? "on" : "off")}), so the tuned rows are fitted " +
                 "under the convention they are reported with.");
         }
 
-        if (heldOutFraction is { } heldOutShare)
+        if (options.HeldOutFraction is { } heldOutShare)
         {
             Console.WriteLine(
                 $"Held-out split: {heldOutShare.ToString("0.###", CultureInfo.InvariantCulture)} of the " +
@@ -813,25 +223,1027 @@ public static class Program
         }
 
         Console.WriteLine();
+    }
 
+    private static async Task RunDatasetsAsync(
+        EvalOptions options,
+        IReadOnlyList<BeirDataset> datasets,
+        ITokenizer tokenizer,
+        TokenizerOptions tokenizerOptions,
+        string analysisDescription,
+        NdcgGain gain,
+        IReranker? reranker,
+        BackendLane? backendLane,
+        SparseLane? sparseLane)
+    {
         foreach (BeirDataset dataset in datasets)
         {
             await RunDatasetAsync(
-                dataset, dataBaseDir, topK, limit, tokenizer, tokenizerOptions, analysisDescription, gain,
-                excludeQueryDocument, fingerprintOnly, referenceBm25, queryFrequency, scoreRounding,
-                saturationConstant, singlePrecision, dense, densePackage, denseSeq,
-                tuned, reranker, rerankCandidates, runPath, jobs, indexCache, parseQuerySyntax,
-                querySyntaxReference, segment, tuneBm25F, tuneSearchOptions, bm25Va, tuneBm25Va,
-                analyzePath, analyzeBaseline, analyzeCandidate,
-                disagreementLeft, disagreementRight,
-                expandDensities, expandRankings, reweightStrengths, reweightMode, reweightMinTerms, querySaturations, hybridNormalizers, spreadAlphas, spreadWindow, annEfValues, annConnection, backendLane, rerankCacheDir,
-                heldOutFraction, sparseLane, bootstrap, bootstrapResamples, bootstrapBaseline,
-                bootstrapCorrection, diagnoseDocument, diagnoseQuery, diagnoseDepth,
-                analysisDiff, stem);
+                dataset, options.DataBaseDir, options.TopK, options.Limit, tokenizer, tokenizerOptions,
+                analysisDescription, gain, options.ExcludeQueryDocument, options.FingerprintOnly,
+                options.ReferenceBm25, options.QueryFrequency, options.ScoreRounding,
+                options.SaturationConstant, options.SinglePrecision, options.Dense, options.DensePackage,
+                options.DenseSeq, options.Tuned, reranker, options.RerankCandidates, options.RunPath,
+                options.Jobs, options.IndexCache, options.ParseQuerySyntax, options.QuerySyntaxReference,
+                options.Segment, options.TuneBm25F, options.TuneSearchOptions, options.Bm25Va,
+                options.TuneBm25Va, options.AnalyzePath, options.AnalyzeBaseline, options.AnalyzeCandidate,
+                options.DisagreementLeft, options.DisagreementRight, options.ExpandDensities,
+                options.ExpandRankings, options.ReweightStrengths, options.ReweightMode,
+                options.ReweightMinTerms, options.QuerySaturations, options.HybridNormalizers,
+                options.SpreadAlphas, options.SpreadWindow, options.AnnEfValues, options.AnnConnection,
+                backendLane, options.RerankCacheDir, options.HeldOutFraction, sparseLane, options.Bootstrap,
+                options.BootstrapResamples, options.BootstrapBaseline, options.BootstrapCorrection,
+                options.DiagnoseDocument, options.DiagnoseQuery, options.DiagnoseDepth,
+                options.AnalysisDiff, options.Stem);
             Console.WriteLine();
         }
+    }
 
-        return 0;
+    private sealed class EvalOptions
+    {
+        public string DataBaseDir = Path.Combine(AppContext.BaseDirectory, "../../../data");
+        public string DatasetArg = "nfcorpus";
+        public int TopK = 10;
+        public int? Limit;
+        public int DenseSeq = 256;
+        public bool Dense;
+        public bool DensePackage;
+        public bool RerankPackage;
+        public bool Tuned = true;
+        public bool Rerank;
+        public int RerankCandidates = 100;
+        public bool Stem;
+        public string Analyzer = "default";
+        public bool ExcludeQueryDocument;
+        public string NdcgGain = "exponential";
+        public bool FingerprintOnly;
+        public Bm25Parameters? ReferenceBm25;
+        public string? VerifyAgainst;
+        public bool WritePins;
+        public bool QueryFrequency;
+        public bool ScoreRounding;
+        public bool SaturationConstant = true;
+        public bool SinglePrecision;
+        public string? RunPath;
+        public int Jobs = DefaultJobs();
+        public string? IndexCache;
+
+        // Per-query analysis is opt-in and writes a file rather than printing a table: it is one row
+        // per query per configuration, which is tens of thousands of lines on ArguAna and has no
+        // readable form on a terminal. The baseline defaults to the plain BM25 row because that is
+        // the row every other row in this harness is read against.
+        public string? AnalyzePath;
+        public string AnalyzeBaseline = "BM25 (k1=1.5, b=0.75)";
+        public string? AnalyzeCandidate;
+
+        // Paired bootstrap over queries: opt-in because it captures every ranking and resamples it,
+        // which a default table does not need.
+        public bool Bootstrap;
+        public int BootstrapResamples = 10_000;
+        public string BootstrapBaseline = "BM25 (k1=1.5, b=0.75)";
+        public BootstrapCorrection BootstrapCorrection = BootstrapCorrection.Holm;
+
+        // The pair the disagreement columns are measured between — normally the lexical row and a
+        // dense row, because the signal exists to explain what a third stage adds on top of two
+        // retrievers that answer differently. Two flags and not one comma-separated value: the
+        // default baseline is literally "BM25 (k1=1.5, b=0.75)", and a separator that a configuration
+        // name can contain is a flag that cannot name that configuration.
+        public string? DisagreementLeft;
+        public string? DisagreementRight;
+
+        // Query-side expansion sweep. Empty means off, so a default run learns nothing and pays
+        // nothing: the expander's learning pass is the one genuinely expensive step in a run, at
+        // seconds and hundreds of megabytes per learned model on SciFact.
+        public List<double> ExpandDensities = new();
+        public List<ExpansionRanking> ExpandRankings = new();
+
+        // Query-term reweighting. Empty means off: the learning pass is the same one expansion
+        // pays for, and a default run learns nothing.
+        public List<double> ReweightStrengths = new();
+        public QueryTermWeightingMode ReweightMode = QueryTermWeightingMode.Redundancy;
+        public int ReweightMinTerms;
+
+        // Query-side saturation (k3). Empty means off, and it costs nothing to leave off: the
+        // weighter is one object per row and the rows only exist when asked for.
+        public List<double> QuerySaturations = new();
+
+        // Hybrid score normalizers. Empty means off: the default hybrid rows keep the max
+        // normalizer they always had, and one row per requested normalizer is added beside them.
+        public List<IScoreNormalizer> HybridNormalizers = new();
+
+        // Spread-tf sweep. Empty means off: the scorer declines the fast paths, so a default run
+        // pays neither the positions reads nor the slower per-document loop.
+        public List<double> SpreadAlphas = new();
+        public int SpreadWindow = 8;
+
+        // The ANN curve is a separate lane from the metrics table: it reports a recall/latency curve
+        // over the pgvector index, and it needs a live server, so it is opt-in on both counts.
+        public List<int> AnnEfValues = new();
+        public string? AnnConnection;
+
+        // The backend row is the same kind of lane for the same reasons: a live server, and a ranking
+        // function the in-memory table's scorer seam cannot express. Named separately from
+        // --ann-connection because the two lanes connect to different places in general, and one
+        // connection string standing for both would be a default nobody chose.
+        public string? BackendKind;
+        public string? BackendConnection;
+        public string BackendConfig = "simple";
+        public Bm25Parameters? BackendBm25;
+        public List<int> BackendEfValues = new();
+        public List<double> BackendThresholds = new();
+
+        // The sparse row consumes vectors that were produced outside this harness — the library never
+        // runs a model — so the lane takes a directory and nothing else: the model, the truncation
+        // and the top-k are read from the producer's manifest, because a flag here could disagree
+        // with the file the run actually read.
+        public string? SparseVectorsDir;
+
+        // The lexical and BM25 rows' tsquery rule: "all" (the historical AND) or "any" (a
+        // disjunction of the query's lexemes). Parsed with the lane below, so a typo fails on a
+        // message rather than an unhandled exception.
+        public string? BackendMatch;
+
+        // The BM25 row's re-rank pool. A flag because it is the one knob that trades recall for
+        // cost, and a measurement of what the pool costs is what a reader needs to set it.
+        public string? BackendPool;
+
+        // The BM25 row's candidate gate: rare terms or the whole query, and the document-frequency
+        // ceiling a term must stay under. Two flags because the second only means anything with
+        // the first.
+        public string? BackendGate;
+        public string? BackendGateBudget;
+
+        // The lexical row's tsv weighting, as "title=A[,summary=B]" — parsed after the pair check
+        // below, so a malformed spec fails on a message rather than an unhandled exception.
+        public string? BackendFieldWeights;
+
+        // Where the rerank cache lives. Defaulted inside the dataset loop (one file per corpus), and a
+        // directory rather than a file because --dataset all would otherwise share one file between
+        // corpora whose document ids collide.
+        public string? RerankCacheDir;
+
+        // Document diagnosis: a different question from the table's — not « how does this corpus
+        // score » but « why does no technique surface this document ». Off by default because it
+        // replaces the metrics table rather than adding to it, and because it builds a second,
+        // analysis-free control index to decide between the two no-overlap causes.
+        public string? DiagnoseDocument;
+        public string? DiagnoseQuery;
+        public int? DiagnoseDepth;
+
+        // The retrieval-level counterpart of the fingerprint: that one counts terms, this one says
+        // which judged (query, document) pairs a second analysis would reach differently.
+        public string? AnalysisDiff;
+
+        // Off by default, because every query in a BEIR corpus is natural language and the published
+        // figures apply no query language to it: the query string goes to the analyzer whole. Left on,
+        // a straight double quote in an argument — 138 of ArguAna's 1,406 test queries, measured —
+        // becomes a phrase delimiter and the query collapses. Stated in the output either way, since
+        // which of the two ran is part of what a number means.
+        public bool ParseQuerySyntax;
+        public bool QuerySyntaxReference;
+        // BM25F's own tuner is 29 evaluations where BM25's is 25 and the deltas' are 125; opt-in so a
+        // default run and the pinned replay do not pay for a row that answers a narrower question.
+        public bool TuneBm25F;
+        // BM25VA's rows are opt-in for the same reason as the BM25F tuner's: they answer a narrower
+        // question (does verboseness beat length as the normalization statistic?) and a default run
+        // should keep the rows and the run time it had.
+        public bool Bm25Va;
+        // Fitting (k1, b) for BM25VA is 25 full search passes over the validation set; on ArguAna a
+        // single pass is already the slowest row in the table, so the tuned row is opt-in on top of
+        // the fixed points rather than implied by them.
+        public bool TuneBm25Va;
+        // Opt-in for the same reason: fitting the tuned rows under this run's query-reading convention
+        // changes their parameters on a corpus whose queries carry syntax, and the tuned rows already
+        // published were fitted through the tuners' defaults. A default run keeps that convention.
+        public bool TuneSearchOptions;
+        public bool Segment;
+
+        // The held-out share: opt-in, because the published tuned rows are in-sample figures produced
+        // on the whole query set and a fraction would re-fit them. Null is "no split".
+        public double? HeldOutFraction;
+        public int ParseExitCode;
+
+        public static (EvalOptions? Options, int ExitCode) Parse(string[] args)
+        {
+            var options = new EvalOptions();
+
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (options.TryParseRetrievalArgument(args, ref i)
+                    || options.TryParseQueryArgument(args, ref i)
+                    || options.TryParseAnalysisArgument(args, ref i)
+                    || options.TryParseBackendArgument(args, ref i))
+                {
+                    if (options.ParseExitCode != 0)
+                        return (null, options.ParseExitCode);
+
+                    continue;
+                }
+
+                if (args[i] is "--help" or "-h")
+                {
+                    PrintHelp();
+                    return (null, 0);
+                }
+
+                Console.Error.WriteLine($"Unknown argument: {args[i]}");
+                PrintHelp();
+                return (null, 2);
+            }
+
+            return (options, 0);
+        }
+
+        private bool TryParseRetrievalArgument(string[] args, ref int i) =>
+            TryParseDatasetArgument(args, ref i)
+            || TryParseRetrievalModeArgument(args, ref i)
+            || TryParseReferenceScoringArgument(args, ref i)
+            || TryParseVerificationArgument(args, ref i);
+
+        private bool TryParseDatasetArgument(string[] args, ref int i)
+        {
+            switch (args[i])
+            {
+                case "--data" when i + 1 < args.Length:
+                    DataBaseDir = args[++i];
+                    return true;
+                case "--dataset" when i + 1 < args.Length:
+                    DatasetArg = args[++i];
+                    return true;
+                case "--top-k" when i + 1 < args.Length:
+                    TopK = ParsePositive(args[++i], "--top-k");
+                    return true;
+                case "--limit" when i + 1 < args.Length:
+                    Limit = ParsePositive(args[++i], "--limit");
+                    return true;
+                case "--dense-seq" when i + 1 < args.Length:
+                    DenseSeq = ParsePositive(args[++i], "--dense-seq");
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private bool TryParseRetrievalModeArgument(string[] args, ref int i)
+        {
+            switch (args[i])
+            {
+                case "--dense":
+                    Dense = true;
+                    return true;
+                case "--dense-package":
+                    DensePackage = true;
+                    return true;
+                case "--rerank-package":
+                    RerankPackage = true;
+                    return true;
+                case "--no-tuned":
+                    Tuned = false;
+                    return true;
+                case "--rerank":
+                    Rerank = true;
+                    return true;
+                case "--rerank-top" when i + 1 < args.Length:
+                    RerankCandidates = ParsePositive(args[++i], "--rerank-top");
+                    return true;
+                case "--stem" when i + 1 < args.Length:
+                    Stem = ParseStem(args[++i]);
+                    return true;
+                case "--analyzer" when i + 1 < args.Length:
+                    Analyzer = args[++i];
+                    return true;
+                case "--exclude-query-doc":
+                    ExcludeQueryDocument = true;
+                    return true;
+                case "--ndcg-gain" when i + 1 < args.Length:
+                    NdcgGain = args[++i];
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private bool TryParseReferenceScoringArgument(string[] args, ref int i)
+        {
+            switch (args[i])
+            {
+                case "--fingerprint":
+                    FingerprintOnly = true;
+                    return true;
+                case "--query-term-frequency":
+                    QueryFrequency = true;
+                    return true;
+                case "--reference-score-rounding":
+                    ScoreRounding = true;
+                    return true;
+                case "--omit-saturation-constant":
+                    SaturationConstant = false;
+                    return true;
+                case "--single-precision-bm25":
+                    SinglePrecision = true;
+                    return true;
+                case "--reference-bm25" when i + 1 < args.Length:
+                    ReferenceBm25 = ParseBm25Parameters(args[++i]);
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private bool TryParseVerificationArgument(string[] args, ref int i)
+        {
+            switch (args[i])
+            {
+                // The two-argument form has to be tested first: a bare --verify-reference would
+                // otherwise consume the next flag as its path.
+                case "--verify-reference" when i + 1 < args.Length && !args[i + 1].StartsWith("--"):
+                    VerifyAgainst = args[++i];
+                    return true;
+                case "--verify-reference":
+                    VerifyAgainst = string.Empty;
+                    return true;
+                case "--write":
+                    WritePins = true;
+                    return true;
+                case "--run" when i + 1 < args.Length:
+                    RunPath = args[++i];
+                    return true;
+                case "--jobs" when i + 1 < args.Length:
+                    Jobs = ParsePositive(args[++i], "--jobs");
+                    return true;
+                case "--index-cache" when i + 1 < args.Length:
+                    IndexCache = args[++i];
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private bool TryParseQueryArgument(string[] args, ref int i) =>
+            TryParseIndexConventionArgument(args, ref i)
+            || TryParseTuningArgument(args, ref i)
+            || TryParseExpansionArgument(args, ref i)
+            || TryParseScoreShapeArgument(args, ref i);
+
+        private bool TryParseIndexConventionArgument(string[] args, ref int i)
+        {
+            switch (args[i])
+            {
+                case "--query-syntax":
+                    ParseQuerySyntax = true;
+                    return true;
+                case "--reference-index-statistics":
+                    QuerySyntaxReference = true;
+                    return true;
+                case "--segment":
+                    Segment = true;
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private bool TryParseTuningArgument(string[] args, ref int i)
+        {
+            switch (args[i])
+            {
+                case "--tune-bm25f":
+                    TuneBm25F = true;
+                    return true;
+                case "--bm25va":
+                    Bm25Va = true;
+                    return true;
+                case "--tune-bm25va":
+                    TuneBm25Va = true;
+                    Bm25Va = true;
+                    return true;
+                case "--tune-search-options":
+                    TuneSearchOptions = true;
+                    return true;
+                case "--heldout" when i + 1 < args.Length:
+                    HeldOutFraction = ParseUnitFraction(args[++i], "--heldout");
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private bool TryParseExpansionArgument(string[] args, ref int i)
+        {
+            switch (args[i])
+            {
+                case "--expand-density" when i + 1 < args.Length:
+                    ExpandDensities.AddRange(ParseDensities(args[++i]));
+                    return true;
+                case "--expand-ranking" when i + 1 < args.Length:
+                    ExpandRankings.AddRange(ParseRanking(args[++i]));
+                    return true;
+                case "--reweight" when i + 1 < args.Length:
+                    ReweightStrengths.AddRange(ParseStrengths(args[++i]));
+                    return true;
+                case "--reweight-mode" when i + 1 < args.Length:
+                    ReweightMode = ParseReweightMode(args[++i]);
+                    return true;
+                case "--reweight-min-terms" when i + 1 < args.Length:
+                    ReweightMinTerms = ParseNonNegative(args[++i], "--reweight-min-terms");
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private bool TryParseScoreShapeArgument(string[] args, ref int i)
+        {
+            switch (args[i])
+            {
+                case "--query-saturation" when i + 1 < args.Length:
+                    QuerySaturations.AddRange(ParseStrengths(args[++i]));
+                    return true;
+                case "--hybrid-normalizer" when i + 1 < args.Length:
+                    HybridNormalizers.AddRange(ParseNormalizers(args[++i]));
+                    return true;
+                case "--spread" when i + 1 < args.Length:
+                    SpreadAlphas.AddRange(ParseAlphas(args[++i]));
+                    return true;
+                case "--spread-window" when i + 1 < args.Length:
+                    SpreadWindow = ParsePositive(args[++i], "--spread-window");
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private bool TryParseAnalysisArgument(string[] args, ref int i) =>
+            TryParseQueryAnalysisArgument(args, ref i)
+            || TryParseBootstrapArgument(args, ref i)
+            || TryParseDiagnosisArgument(args, ref i);
+
+        private bool TryParseQueryAnalysisArgument(string[] args, ref int i)
+        {
+            switch (args[i])
+            {
+                case "--analyze" when i + 1 < args.Length:
+                    AnalyzePath = args[++i];
+                    return true;
+                case "--analyze-baseline" when i + 1 < args.Length:
+                    AnalyzeBaseline = args[++i];
+                    return true;
+                case "--analyze-candidate" when i + 1 < args.Length:
+                    AnalyzeCandidate = args[++i];
+                    return true;
+                case "--analyze-disagreement-left" when i + 1 < args.Length:
+                    DisagreementLeft = args[++i];
+                    return true;
+                case "--analyze-disagreement-right" when i + 1 < args.Length:
+                    DisagreementRight = args[++i];
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private bool TryParseBootstrapArgument(string[] args, ref int i)
+        {
+            switch (args[i])
+            {
+                case "--bootstrap":
+                    Bootstrap = true;
+                    return true;
+                case "--bootstrap-resamples" when i + 1 < args.Length:
+                    BootstrapResamples = ParsePositive(args[++i], "--bootstrap-resamples");
+                    return true;
+                case "--bootstrap-baseline" when i + 1 < args.Length:
+                    BootstrapBaseline = args[++i];
+                    return true;
+                case "--bootstrap-correction" when i + 1 < args.Length:
+                    return TryParseBootstrapCorrection(args[++i]);
+                default:
+                    return false;
+            }
+        }
+
+        private bool TryParseDiagnosisArgument(string[] args, ref int i)
+        {
+            switch (args[i])
+            {
+                case "--diagnose-doc" when i + 1 < args.Length:
+                    DiagnoseDocument = args[++i];
+                    return true;
+                case "--diagnose-query" when i + 1 < args.Length:
+                    DiagnoseQuery = args[++i];
+                    return true;
+                case "--diagnose-depth" when i + 1 < args.Length:
+                    DiagnoseDepth = ParsePositive(args[++i], "--diagnose-depth");
+                    return true;
+                case "--analysis-diff" when i + 1 < args.Length:
+                    AnalysisDiff = args[++i];
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private bool TryParseBackendArgument(string[] args, ref int i) =>
+            TryParseAnnArgument(args, ref i)
+            || TryParseBackendConnectionArgument(args, ref i)
+            || TryParseBackendRankingArgument(args, ref i)
+            || TryParseBackendIndexArgument(args, ref i);
+
+        private bool TryParseAnnArgument(string[] args, ref int i)
+        {
+            switch (args[i])
+            {
+                case "--ann-ef" when i + 1 < args.Length:
+                    AnnEfValues.AddRange(ParsePositiveInts(args[++i], "--ann-ef"));
+                    return true;
+                case "--ann-connection" when i + 1 < args.Length:
+                    AnnConnection = args[++i];
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private bool TryParseBackendConnectionArgument(string[] args, ref int i)
+        {
+            switch (args[i])
+            {
+                case "--backend" when i + 1 < args.Length:
+                    BackendKind = args[++i];
+                    return true;
+                case "--backend-connection" when i + 1 < args.Length:
+                    BackendConnection = args[++i];
+                    return true;
+                case "--backend-config" when i + 1 < args.Length:
+                    BackendConfig = args[++i];
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private bool TryParseBackendRankingArgument(string[] args, ref int i)
+        {
+            switch (args[i])
+            {
+                case "--backend-bm25" when i + 1 < args.Length:
+                    BackendBm25 = ParseBm25Parameters(args[++i]);
+                    return true;
+                case "--backend-match" when i + 1 < args.Length:
+                    BackendMatch = args[++i];
+                    return true;
+                case "--backend-pool" when i + 1 < args.Length:
+                    BackendPool = args[++i];
+                    return true;
+                case "--backend-gate" when i + 1 < args.Length:
+                    BackendGate = args[++i];
+                    return true;
+                case "--backend-gate-budget" when i + 1 < args.Length:
+                    BackendGateBudget = args[++i];
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private bool TryParseBackendIndexArgument(string[] args, ref int i)
+        {
+            switch (args[i])
+            {
+                case "--backend-ef" when i + 1 < args.Length:
+                    BackendEfValues.AddRange(ParsePositiveInts(args[++i], "--backend-ef"));
+                    return true;
+                case "--backend-threshold" when i + 1 < args.Length:
+                    BackendThresholds.AddRange(ParseThresholds(args[++i]));
+                    return true;
+                case "--backend-field-weights" when i + 1 < args.Length:
+                    BackendFieldWeights = args[++i];
+                    return true;
+                case "--sparse" when i + 1 < args.Length:
+                    SparseVectorsDir = args[++i];
+                    return true;
+                case "--rerank-cache" when i + 1 < args.Length:
+                    RerankCacheDir = args[++i];
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private bool TryParseBootstrapCorrection(string value)
+        {
+            switch (value.ToLowerInvariant())
+            {
+                case "none":
+                    BootstrapCorrection = BootstrapCorrection.None;
+                    return true;
+                case "holm":
+                    BootstrapCorrection = BootstrapCorrection.Holm;
+                    return true;
+                case "bh":
+                case "benjamini-hochberg":
+                    BootstrapCorrection = BootstrapCorrection.BenjaminiHochberg;
+                    return true;
+                default:
+                    Console.Error.WriteLine(
+                        "--bootstrap-correction expects none, holm or bh.");
+                    ParseExitCode = 2;
+                    return true;
+            }
+        }
+
+        public int? Validate() =>
+            ValidateMetricDepth()
+            ?? ValidateAnalysisOptions()
+            ?? ValidateDiagnosisOptions()
+            ?? ValidateBackendOptions();
+
+        private int? ValidateMetricDepth()
+        {
+            // The table's metric names are fixed at @10. Refuse a shallower retrieval instead of
+            // publishing a truncated @1 measurement under an @10 heading.
+            if (TopK >= MetricDepth.Cutoff)
+                return null;
+
+            Console.Error.WriteLine(
+                $"--top-k must be at least {MetricDepth.Cutoff}: this harness reports metrics at @{MetricDepth.Cutoff}.");
+            return 2;
+        }
+
+        private int? ValidateAnalysisOptions()
+        {
+            // A flag combination a store cannot honour, refused where a return code exists rather than
+            // reported as a number under a configuration the run did not use.
+            if (Segment && QuerySyntaxReference)
+            {
+                Console.Error.WriteLine(
+                    "--segment cannot run with --reference-index-statistics: a segment stores exact document " +
+                    "lengths and has no quantized form, so the index conventions that reproduction needs are not " +
+                    "ones a store can hold.");
+                return 2;
+            }
+
+            // Checked before the retrieval runs, not at write time: a mistyped pair would otherwise be
+            // discovered after the whole table was scored, and the flag that half a pair names is the one
+            // a caller is most likely to have forgotten.
+            if ((DisagreementLeft is null) != (DisagreementRight is null))
+            {
+                Console.Error.WriteLine(
+                    "--analyze-disagreement-left and --analyze-disagreement-right name a pair and must be given " +
+                    "together: the columns measure how far apart two configurations' rankings are, and one name " +
+                    "does not say what it is measured against.");
+                return 2;
+            }
+
+            if (DisagreementLeft is not null && AnalyzePath is null)
+            {
+                Console.Error.WriteLine(
+                    "--analyze-disagreement-left/right require --analyze: the distance is computed from the " +
+                    "per-query rankings that --analyze is what captures.");
+                return 2;
+            }
+
+            return ValidateHeldOutOptions();
+        }
+
+        private int? ValidateHeldOutOptions()
+        {
+            if (HeldOutFraction is null)
+                return null;
+
+            // The analysis file is one row per query per configuration, and a held-out run scores its tuned
+            // rows on the fit set only. Writing the file would either skip those rows for some queries or
+            // report a delta against a baseline covering a different set; both read as a complete table and
+            // are not one.
+            if (AnalyzePath is not null)
+            {
+                Console.Error.WriteLine(
+                    "--heldout cannot run with --analyze: the analysis file expects every configuration to " +
+                    "score every query, and a held-out run scores its tuned rows on the fit set only.");
+                return 2;
+            }
+
+            // The bootstrap compares configurations on the same query set; a held-out run scores its
+            // tuned rows on the fit set only, so there is no single paired set to resample.
+            if (Bootstrap)
+            {
+                Console.Error.WriteLine(
+                    "--heldout cannot run with --bootstrap: the bootstrap compares configurations on one " +
+                    "query set, and a held-out run scores its tuned rows on the fit set only.");
+                return 2;
+            }
+
+            // The pinned replay fits and scores the default table; a split would silently be ignored by it.
+            if (VerifyAgainst is not null)
+            {
+                Console.Error.WriteLine(
+                    "--heldout cannot run with --verify-reference: the replay compares the default in-sample " +
+                    "table, so the split would not be measured.");
+                return 2;
+            }
+
+            if (FingerprintOnly)
+            {
+                Console.Error.WriteLine(
+                    "--heldout cannot run with --fingerprint: a fingerprint run stops before any query is " +
+                    "scored, so there is nothing to split.");
+                return 2;
+            }
+
+            return null;
+        }
+
+        private int? ValidateDiagnosisOptions() =>
+            ValidateDiagnosisModeConflict()
+            ?? ValidateSelectedDiagnosisMode();
+
+        private int? ValidateDiagnosisModeConflict()
+        {
+            // Two modes replace the metrics table: the per-document diagnosis and the per-corpus
+            // analysis diff. Both read the index and print, so a flag whose output lives only in the
+            // table would vanish silently — the same rule --heldout and --sparse are already refused
+            // under above.
+            if (DiagnoseDocument is not null && AnalysisDiff is not null)
+            {
+                Console.Error.WriteLine(
+                    "--diagnose-doc diagnoses one document and --analysis-diff compares two analyses over " +
+                    "the corpus, and both replace the metrics table. Give one or the other.");
+                return 2;
+            }
+
+            return null;
+        }
+
+        private int? ValidateSelectedDiagnosisMode()
+        {
+            if (DiagnoseDocument is null && AnalysisDiff is null)
+                return ValidateDiagnosisQueryOptions();
+
+            string mode = DiagnoseDocument is not null ? "--diagnose-doc" : "--analysis-diff";
+            var inert = CollectInertTableFlags();
+
+            if (inert.Count == 0)
+                return null;
+
+            Console.Error.WriteLine(
+                mode + " replaces the metrics table, so " + string.Join(", ", inert) +
+                " would produce nothing here. Drop " +
+                (inert.Count == 1 ? "it" : "them") + ", or drop " + mode + ".");
+            return 2;
+        }
+
+        private int? ValidateDiagnosisQueryOptions()
+        {
+            if (DiagnoseQuery is not null || DiagnoseDepth is not null)
+            {
+                Console.Error.WriteLine(
+                    "--diagnose-query and --diagnose-depth are options of --diagnose-doc, which was not given.");
+                return 2;
+            }
+
+            return null;
+        }
+
+        private List<string> CollectInertTableFlags()
+        {
+            var inert = new List<string>();
+
+            CollectInertReportFlags(inert);
+            CollectInertLaneFlags(inert);
+            CollectInertTuningFlags(inert);
+            CollectInertAnalysisDiffFlags(inert);
+
+            return inert;
+        }
+
+        private void CollectInertReportFlags(List<string> inert)
+        {
+            if (AnalyzePath is not null) inert.Add("--analyze");
+            if (Bootstrap) inert.Add("--bootstrap");
+            if (HeldOutFraction is not null) inert.Add("--heldout");
+            if (RunPath is not null) inert.Add("--run");
+            if (FingerprintOnly) inert.Add("--fingerprint");
+            if (VerifyAgainst is not null) inert.Add("--verify-reference");
+        }
+
+        private void CollectInertLaneFlags(List<string> inert)
+        {
+            if (BackendKind is not null || BackendConnection is not null) inert.Add("--backend");
+            if (SparseVectorsDir is not null) inert.Add("--sparse");
+        }
+
+        private void CollectInertTuningFlags(List<string> inert)
+        {
+            if (TuneBm25F) inert.Add("--tune-bm25f");
+            if (TuneBm25Va) inert.Add("--tune-bm25va");
+            if (TuneSearchOptions) inert.Add("--tune-search-options");
+        }
+
+        private void CollectInertAnalysisDiffFlags(List<string> inert)
+        {
+            // The diff ranks nothing: it compares two tokenizations and prints verdicts, so the lanes
+            // a table would carry are not merely unused but fetched and encoded for a report that
+            // never reads them.
+            if (AnalysisDiff is not null)
+            {
+                if (Dense) inert.Add("--dense");
+                if (Rerank) inert.Add("--rerank");
+            }
+        }
+
+        private int? ValidateBackendOptions() =>
+            ValidateBackendPair()
+            ?? ValidateBackendFieldWeights()
+            ?? ValidateBackendThresholds()
+            ?? ValidateBackendMatch();
+
+        private int? ValidateBackendPair()
+        {
+            // One lane, two flags, and a half-pair is refused here rather than discovered as a table with
+            // one fewer row than the caller asked for.
+            if ((BackendKind is null) != (BackendConnection is null))
+            {
+                Console.Error.WriteLine(
+                    "--backend and --backend-connection must be given together: the first names the engine, " +
+                    "the second is the only thing that says which server it runs on.");
+                return 2;
+            }
+
+            return null;
+        }
+
+        private int? ValidateBackendFieldWeights()
+        {
+            if (BackendFieldWeights is not null && BackendKind is null)
+            {
+                Console.Error.WriteLine(
+                    "--backend-field-weights configures the lexical backend's tsv, so it needs " +
+                    "--backend lexical with --backend-connection.");
+                return 2;
+            }
+
+            return null;
+        }
+
+        private int? ValidateBackendThresholds()
+        {
+            if (BackendThresholds.Count > 0 && BackendKind is null)
+            {
+                Console.Error.WriteLine(
+                    "--backend-threshold sets pg_trgm's similarity threshold, so it needs --backend fuzzy " +
+                    "with --backend-connection.");
+                return 2;
+            }
+
+            return null;
+        }
+
+        private int? ValidateBackendMatch()
+        {
+            if (BackendMatch is not null && BackendKind is null)
+            {
+                Console.Error.WriteLine(
+                    "--backend-match selects the tsquery rule the lexical and BM25 engines match with, so it " +
+                    "needs --backend lexical or --backend bm25 with --backend-connection.");
+                return 2;
+            }
+
+            return null;
+        }
+
+        public (int? ExitCode, BackendLane? BackendLane, SparseLane? SparseLane) PrepareLanes()
+        {
+            var (backendExitCode, backendLane) = ParseBackendLane();
+            if (backendExitCode is not null)
+                return (backendExitCode, null, null);
+
+            DataBaseDir = Path.GetFullPath(DataBaseDir);
+
+            var (sparseExitCode, sparseLane) = ParseSparseLane();
+            if (sparseExitCode is not null)
+                return (sparseExitCode, backendLane, null);
+
+            if (VerifyAgainst is not null && backendLane is not null)
+            {
+                Console.Error.WriteLine(
+                    "--backend cannot run with --verify-reference: pinned.json has no shape for a backend " +
+                    "row (its pins are keyed on the analyzer and the BM25 parameters), and the pinned job has " +
+                    "no PostgreSQL service, so a pin there could only ever skip. Measure the row with " +
+                    "--backend on its own and record what it read in prose.");
+                return (2, backendLane, sparseLane);
+            }
+
+            return (null, backendLane, sparseLane);
+        }
+
+        private (int? ExitCode, BackendLane? Lane) ParseBackendLane()
+        {
+            if (BackendKind is null || BackendConnection is null)
+                return (null, null);
+
+            BackendLane lane;
+
+            try
+            {
+                lane = CreateBackendLane(BackendKind, BackendConnection);
+            }
+            catch (ArgumentException error)
+            {
+                Console.Error.WriteLine(error.Message);
+                return (2, null);
+            }
+
+            return ValidateBackendLane(lane);
+        }
+
+        private BackendLane CreateBackendLane(string kind, string connection) =>
+            BackendLane.Parse(
+                kind,
+                connection,
+                BackendConfig,
+                BackendBm25,
+                BackendEfValues,
+                ParseOptionalBackendFieldWeights(),
+                BackendThresholds,
+                SparseVectorsDir,
+                ParseOptionalBackendMatch(),
+                ParseOptionalBackendPool(),
+                ParseOptionalBackendGate(),
+                ParseOptionalBackendGateBudget());
+
+        private IReadOnlyDictionary<string, PostgresFieldWeight>? ParseOptionalBackendFieldWeights() =>
+            BackendFieldWeights is null ? null : ParseFieldWeights(BackendFieldWeights);
+
+        private PostgresMatchMode? ParseOptionalBackendMatch() =>
+            BackendMatch is null ? null : ParseMatchMode(BackendMatch);
+
+        private int? ParseOptionalBackendPool() =>
+            BackendPool is null ? null : ParseNonNegative(BackendPool, "--backend-pool");
+
+        private bool? ParseOptionalBackendGate() =>
+            BackendGate is null ? null : ParseGate(BackendGate);
+
+        private int? ParseOptionalBackendGateBudget() =>
+            BackendGateBudget is null ? null : ParsePositive(BackendGateBudget, "--backend-gate-budget");
+
+        private (int? ExitCode, BackendLane? Lane) ValidateBackendLane(BackendLane lane)
+        {
+            // A vector row is measured over the harness's cached embeddings, not over an embedding
+            // call of its own: without --dense there is nothing to index, and encoding a corpus
+            // silently inside a metrics lane would be a cost nobody asked for.
+            if (lane.Kind == LexiSharp.Eval.BackendKind.Vector && !Dense)
+            {
+                Console.Error.WriteLine(
+                    "--backend vector needs --dense: the row is measured over the cached " +
+                    "multilingual-e5-small embeddings the dense lane builds, and it does not embed a " +
+                    "corpus of its own.");
+                return (2, lane);
+            }
+
+            return (null, lane);
+        }
+
+        private (int? ExitCode, SparseLane? Lane) ParseSparseLane()
+        {
+            // The sparse lane is a directory of precomputed vectors, and a path that is not there is a
+            // misspelled argument rather than a corpus that cannot be measured: refused before the
+            // corpora are read, so a run does not spend minutes to then produce no row.
+            if (SparseVectorsDir is null)
+                return (null, null);
+
+            var lane = SparseLane.Parse(SparseVectorsDir);
+
+            if (!Directory.Exists(lane.VectorsDirectory))
+            {
+                Console.Error.WriteLine(
+                    $"--sparse '{lane.VectorsDirectory}' does not exist. The lane reads vectors " +
+                    "produced outside this harness (the library never runs a model); generate them " +
+                    "with bench/LexiSharp.Eval/sparse/encode_splade.py — see its README for the " +
+                    "command — or drop --sparse.");
+                return (2, null);
+            }
+
+            if (VerifyAgainst is not null)
+            {
+                Console.Error.WriteLine(
+                    "--sparse cannot run with --verify-reference: pinned.json keys on the analyzer and " +
+                    "the BM25 parameters and holds no sparse row, and the pinned job has no vectors, " +
+                    "so a pin there could only ever skip. Measure the row with --sparse on its own " +
+                    "and record what it read in prose.");
+                return (2, lane);
+            }
+
+            if (FingerprintOnly)
+            {
+                Console.Error.WriteLine(
+                    "--sparse cannot run with --fingerprint: a fingerprint run stops before any query " +
+                    "is scored, so there would be no sparse row and the flag would be silently " +
+                    "ignored.");
+                return (2, lane);
+            }
+
+            return (null, lane);
+        }
     }
 
     /// <summary>
@@ -2071,7 +2483,7 @@ public static class Program
                                 Downloaded and checksum-verified on first run.
               --dataset <name>  Dataset to evaluate: nfcorpus, scifact or arguana (default: nfcorpus).
                                 Use 'all' to run every registered dataset back-to-back.
-              --top-k <n>       Retrieval depth and metric cutoff (default: 10).
+              --top-k <n>       Retrieval depth, at least 10 (default: 10). Metrics are always @10.
               --limit <n>       Evaluate only the first n test queries (smoke runs).
               --no-tuned        Skip the in-sample k1/b oracle tuning (fast on heavy datasets
                                 like arguana, where the 5×5 grid over long queries is the

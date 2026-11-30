@@ -134,7 +134,7 @@ public sealed class ConformalClassifier<TInner> : ITextClassifier, IExplainableT
     /// <summary>Whether conformal calibration succeeded.</summary>
     public bool IsCalibrated => _calibrated;
 
-    /// <summary>The calibrated quantile, or <see cref="double.NaN"/> when not calibrated.</summary>
+    /// <summary>The calibrated quantile (possibly +infinity), or <see cref="double.NaN"/> when not calibrated.</summary>
     public double Quantile => _quantile;
 
     /// <summary>The calibration non-conformity scores, sorted ascending.</summary>
@@ -178,18 +178,7 @@ public sealed class ConformalClassifier<TInner> : ITextClassifier, IExplainableT
             return;
         }
 
-        int index = (int)Math.Ceiling((scores.Count + 1) * (1.0 - _alpha)) - 1;
-        if (index < 0)
-        {
-            index = 0;
-        }
-
-        if (index >= scores.Count)
-        {
-            index = scores.Count - 1;
-        }
-
-        _quantile = scores[index];
+        _quantile = ComputeQuantile(scores, _alpha);
         _calibrated = true;
     }
 
@@ -233,7 +222,7 @@ public sealed class ConformalClassifier<TInner> : ITextClassifier, IExplainableT
 
     private void ApplyCalibration(double alpha, int minSize, double[] scores)
     {
-        if (alpha is <= 0 or >= 1 || minSize < 0)
+        if (!double.IsFinite(alpha) || alpha is <= 0 or >= 1 || minSize < 0)
         {
             throw new InvalidDataException("The calibration stream carries invalid parameters.");
         }
@@ -251,10 +240,21 @@ public sealed class ConformalClassifier<TInner> : ITextClassifier, IExplainableT
             return;
         }
 
-        int index = (int)Math.Ceiling((scores.Length + 1) * (1.0 - alpha)) - 1;
-        index = Math.Clamp(index, 0, scores.Length - 1);
-        _quantile = scores[index];
+        _quantile = ComputeQuantile(scores, alpha);
         _calibrated = true;
+    }
+
+    private static double ComputeQuantile(IReadOnlyList<double> sortedScores, double alpha)
+    {
+        int rank = (int)Math.Ceiling(((long)sortedScores.Count + 1) * (1.0 - alpha));
+
+        // Split conformal uses the next order statistic, at rank n + 1, as +infinity. Clamping
+        // to the largest observed score would claim coverage that the calibration set cannot give.
+        if (rank > sortedScores.Count)
+            return double.PositiveInfinity;
+
+        int index = Math.Max(rank, 1) - 1;
+        return sortedScores[index];
     }
 
     /// <inheritdoc />

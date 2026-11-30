@@ -35,7 +35,7 @@ This guide describes how to write such a provider around a SPLADE ONNX model. It
 **outline, not a shipped or tested reference implementation** — the exact tensor names,
 export quirks and package APIs vary per checkpoint and per package version. Verify against
 your model. The harness's own encoder, which runs the export outside .NET and feeds the
-evaluation row, is [`bench/LexiSharp.Eval/sparse/`](../bench/LexiSharp.Eval/sparse/README.md):
+evaluation row, is [`bench/LexiSharp.Eval/sparse/`](https://github.com/manuc66/LexiSharp/blob/main/bench/LexiSharp.Eval/sparse/README.md):
 it is the one SPLADE provider in this repository that produced measured numbers, and it is
 deliberately a script rather than a library type.
 
@@ -118,7 +118,7 @@ harness's `--sparse` flag scores its output:
 - **Tokenizer:** assembled from the export's `splade-v3-vocab.txt`, because the checkpoint's own
   tokenizer files are behind a gated repository. It is checked against a public copy of that
   tokenizer on every text of both corpora; [the producer's
-  README](../bench/LexiSharp.Eval/sparse/README.md#tokenizer) states the check and its limit.
+  README](https://github.com/manuc66/LexiSharp/blob/main/bench/LexiSharp.Eval/sparse/README.md#tokenizer) states the check and its limit.
 - **Text and budget:** documents as `title + "\n" + text`, queries verbatim; 256 or 512 tokens per
   text (the evaluation page compares both); the 256 highest-weighted terms per text.
 - **Output:** one line per text, `sha256(text) \t token:weight …`, keyed on the exact UTF-8 bytes so

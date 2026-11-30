@@ -339,13 +339,14 @@ public class ModelPersistenceTests
     public void Load_WithThePreviousFormatVersion_Throws()
     {
         byte[] bytes = Save(TrainTree());
-        bytes[4] = 1;
+        int previousVersion = ClassificationModelSerializer.CurrentVersion - 1;
+        bytes[4] = (byte)previousVersion;
 
         var exception = Assert.Throws<InvalidDataException>(
             () => ClassificationModelSerializer.LoadDecisionTree(new MemoryStream(bytes)));
 
-        Assert.Contains("version 1", exception.Message, StringComparison.Ordinal);
-        Assert.Contains("reads 2", exception.Message, StringComparison.Ordinal);
+        Assert.Contains($"version {previousVersion}", exception.Message, StringComparison.Ordinal);
+        Assert.Contains($"reads {ClassificationModelSerializer.CurrentVersion}", exception.Message, StringComparison.Ordinal);
     }
 
     [Fact]
