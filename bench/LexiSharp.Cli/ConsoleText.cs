@@ -54,26 +54,8 @@ internal static class ConsoleText
 
         foreach (Rune rune in text.EnumerateRunes())
         {
-            if (IsLineStructure(rune))
-            {
-                // Line structure becomes one space, so `a\r\nb` renders as `a b` rather than `ab`,
-                // and a run of blank lines does not become a run of spaces.
-                if (builder.Length > 0 && builder[^1] == ' ')
-                    continue;
-
-                if (!TryAppend(builder, " ", maxLength))
-                {
-                    truncated = true;
-                    break;
-                }
-
-                continue;
-            }
-
-            if (IsInvisible(rune))
-                continue;
-
-            if (!TryAppend(builder, rune.ToString(), maxLength))
+            RuneOutcome outcome = ProcessRune(rune, builder, maxLength);
+            if (outcome == RuneOutcome.Truncated)
             {
                 truncated = true;
                 break;
@@ -92,6 +74,26 @@ internal static class ConsoleText
             return string.Empty;
 
         return builder.Append('…').ToString();
+    }
+
+    private enum RuneOutcome { Appended, Skipped, Truncated }
+
+    private static RuneOutcome ProcessRune(Rune rune, StringBuilder builder, int maxLength)
+    {
+        if (IsLineStructure(rune))
+        {
+            // Line structure becomes one space, so `a\r\nb` renders as `a b` rather than `ab`,
+            // and a run of blank lines does not become a run of spaces.
+            if (builder.Length > 0 && builder[^1] == ' ')
+                return RuneOutcome.Skipped;
+
+            return TryAppend(builder, " ", maxLength) ? RuneOutcome.Appended : RuneOutcome.Truncated;
+        }
+
+        if (IsInvisible(rune))
+            return RuneOutcome.Skipped;
+
+        return TryAppend(builder, rune.ToString(), maxLength) ? RuneOutcome.Appended : RuneOutcome.Truncated;
     }
 
     private static bool TryAppend(StringBuilder builder, string value, int maxLength)

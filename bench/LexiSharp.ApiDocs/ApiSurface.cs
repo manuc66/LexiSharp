@@ -64,6 +64,9 @@ internal static class ApiSurface
     /// <summary>Types whose name starts with this are compiler-generated and never listed.</summary>
     private const char CompilerGenerated = '<';
 
+    /// <summary>Guide page that documents the text-analysis namespaces.</summary>
+    private const string TextAnalysisGuide = "text-analysis.md";
+
     /// <summary>Reads one assembly's public types, in ordinal order by full name.</summary>
     /// <param name="assemblyPath">The managed assembly to read.</param>
     public static IReadOnlyList<ApiType> Read(string assemblyPath)
@@ -86,7 +89,7 @@ internal static class ApiSurface
 
             string ns = NamespaceOf(metadata, definition);
             string baseName = BaseTypeOf(metadata, definition, reader);
-            ApiTypeKind kind = KindOf(metadata, definition, baseName, reader);
+            ApiTypeKind kind = KindOf(metadata, definition, baseName);
 
             // The documentation id carries no generic parameters, and a nested type carries its
             // declaring types: looking a summary up by the name the page displays would miss
@@ -108,7 +111,7 @@ internal static class ApiSurface
 
     private static string XmlPathFor(string assemblyPath)
     {
-        string withoutExtension = Path.ChangeExtension(assemblyPath, null)!;
+        string withoutExtension = Path.ChangeExtension(assemblyPath, null);
         return withoutExtension + ".xml";
     }
 
@@ -181,8 +184,7 @@ internal static class ApiSurface
     private static ApiTypeKind KindOf(
         MetadataReader metadata,
         TypeDefinition definition,
-        string baseName,
-        ShortTypeNames reader)
+        string baseName)
     {
         if ((definition.Attributes & TypeAttributes.Interface) != 0)
             return ApiTypeKind.Interface;
@@ -208,13 +210,8 @@ internal static class ApiSurface
     /// </summary>
     private static bool IsRecordStruct(MetadataReader metadata, TypeDefinition definition)
     {
-        foreach (var handle in definition.GetMethods())
-        {
-            if (metadata.GetString(metadata.GetMethodDefinition(handle).Name) == "PrintMembers")
-                return true;
-        }
-
-        return false;
+        return definition.GetMethods().Any(handle =>
+            metadata.GetString(metadata.GetMethodDefinition(handle).Name) == "PrintMembers");
     }
 
     /// <summary>
@@ -226,19 +223,12 @@ internal static class ApiSurface
     /// </summary>
     private static bool IsRecord(MetadataReader metadata, TypeDefinition definition)
     {
-        foreach (var handle in definition.GetProperties())
-        {
-            if (metadata.GetString(metadata.GetPropertyDefinition(handle).Name) == "EqualityContract")
-                return true;
-        }
+        if (definition.GetProperties().Any(handle =>
+                metadata.GetString(metadata.GetPropertyDefinition(handle).Name) == "EqualityContract"))
+            return true;
 
-        foreach (var handle in definition.GetMethods())
-        {
-            if (metadata.GetString(metadata.GetMethodDefinition(handle).Name) == "<Clone>$")
-                return true;
-        }
-
-        return false;
+        return definition.GetMethods().Any(handle =>
+            metadata.GetString(metadata.GetMethodDefinition(handle).Name) == "<Clone>$");
     }
 
     /// <summary>
@@ -370,17 +360,17 @@ internal static class ApiSurface
         "LexiSharp" => "getting-started.md",
         "LexiSharp.Adaptive" => "adaptive-feedback.md",
         "LexiSharp.Benchmarking" => "benchmarks.md",
-        "LexiSharp.Classification" => "text-analysis.md",
+        "LexiSharp.Classification" => TextAnalysisGuide,
         "LexiSharp.Core" => "reference.md",
         "LexiSharp.Embeddings" => "embeddings.md",
         "LexiSharp.Expansion" => "embeddings.md",
         "LexiSharp.Highlighting" => "querying.md",
         "LexiSharp.Hybrid" => "pipelines.md",
         "LexiSharp.Indexing" => "indexing.md",
-        "LexiSharp.Keywords" => "text-analysis.md",
-        "LexiSharp.Linguistics" => "text-analysis.md",
+        "LexiSharp.Keywords" => TextAnalysisGuide,
+        "LexiSharp.Linguistics" => TextAnalysisGuide,
         "LexiSharp.Ranking" => "ranking.md",
-        "LexiSharp.Similarity" => "text-analysis.md",
+        "LexiSharp.Similarity" => TextAnalysisGuide,
         "LexiSharp.Sources" => "getting-started.md",
         "LexiSharp.AspNetCore" => "getting-started.md",
         "LexiSharp.MessagePack" => "reference.md",
@@ -458,7 +448,7 @@ internal static class ApiSurface
             }
         }
 
-        return Regex.Replace(text.ToString(), @"\s+", " ").Trim();
+        return Regex.Replace(text.ToString(), @"\s+", " ", RegexOptions.None, TimeSpan.FromSeconds(1)).Trim();
     }
 
     private static void FlattenInto(XElement element, StringBuilder text)

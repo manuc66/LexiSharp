@@ -63,28 +63,35 @@ public static class SegmentCommands
         string analyzer = "default";
         int topK = 10;
 
-        for (int i = 1; i < args.Length; i++)
+        int i = 1;
+        while (i < args.Length)
         {
             switch (args[i])
             {
                 case "--store" when i + 1 < args.Length:
-                    storeDir = args[++i];
-                    break;
+                    storeDir = args[i + 1];
+                    i += 2;
+                    continue;
                 case "--corpus" when i + 1 < args.Length:
-                    corpusDir = args[++i];
-                    break;
+                    corpusDir = args[i + 1];
+                    i += 2;
+                    continue;
                 case "--query" when i + 1 < args.Length:
-                    query = args[++i];
-                    break;
+                    query = args[i + 1];
+                    i += 2;
+                    continue;
                 case "--id" when i + 1 < args.Length:
-                    documentId = args[++i];
-                    break;
+                    documentId = args[i + 1];
+                    i += 2;
+                    continue;
                 case "--json" when i + 1 < args.Length:
-                    jsonPath = args[++i];
-                    break;
+                    jsonPath = args[i + 1];
+                    i += 2;
+                    continue;
                 case "--analyzer" when i + 1 < args.Length:
-                    analyzer = args[++i];
-                    break;
+                    analyzer = args[i + 1];
+                    i += 2;
+                    continue;
                 case "--top-k" when i + 1 < args.Length:
                     if (!int.TryParse(args[i + 1], NumberStyles.None, CultureInfo.InvariantCulture, out int depth) || depth <= 0)
                     {
@@ -93,8 +100,8 @@ public static class SegmentCommands
                     }
 
                     topK = depth;
-                    i++;
-                    break;
+                    i += 2;
+                    continue;
                 default:
                     if (args[i].StartsWith('-'))
                     {
@@ -118,7 +125,8 @@ public static class SegmentCommands
                     else
                         storeDir = args[i];
 
-                    break;
+                    i++;
+                    continue;
             }
         }
 
