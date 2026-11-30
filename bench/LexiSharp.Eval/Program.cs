@@ -38,30 +38,46 @@ public static class Program
 
     private static async Task<int> MainCore(string[] args)
     {
+        var (exitCode, options, backendLane, sparseLane) = await PrepareRunAsync(args);
+        if (exitCode != 0 || options is null)
+            return exitCode;
+
+        return await RunEvaluationAsync(options, backendLane, sparseLane);
+    }
+
+    private static async Task<(
+        int ExitCode, EvalOptions? Options, BackendLane? BackendLane, SparseLane? SparseLane)> PrepareRunAsync(string[] args)
+    {
         if (args.Length > 0)
         {
             int? commandExitCode = await RunStandaloneCommandAsync(args);
             if (commandExitCode is not null)
-                return commandExitCode.Value;
+                return (commandExitCode.Value, null, null, null);
         }
 
         var (options, parseExitCode) = EvalOptions.Parse(args);
         if (options is null)
-            return parseExitCode;
+            return (parseExitCode, null, null, null);
 
         int? validationExitCode = options.Validate();
         if (validationExitCode is not null)
-            return validationExitCode.Value;
+            return (validationExitCode.Value, null, null, null);
 
         var (laneExitCode, backendLane, sparseLane) = options.PrepareLanes();
         if (laneExitCode is not null)
-            return laneExitCode.Value;
+            return (laneExitCode.Value, null, null, null);
 
         // The regression net runs before anything else: a caller who asked to verify wants an answer,
         // not a table plus an answer.
         if (options.VerifyAgainst is not null)
-            return await VerifyReferenceAsync(options);
+            return (await VerifyReferenceAsync(options), null, null, null);
 
+        return (0, options, backendLane, sparseLane);
+    }
+
+    private static async Task<int> RunEvaluationAsync(
+        EvalOptions options, BackendLane? backendLane, SparseLane? sparseLane)
+    {
         // The one tokenizer every config shares, so the table is comparable within a run.
         (ITokenizer tokenizer, string analysisDescription, TokenizerOptions tokenizerOptions) =
             BuildAnalysis(options.Analyzer, options.Stem);
@@ -937,7 +953,11 @@ public static class Program
             return null;
         }
 
-        private int? ValidateDiagnosisOptions()
+        private int? ValidateDiagnosisOptions() =>
+            ValidateDiagnosisModeConflict()
+            ?? ValidateSelectedDiagnosisMode();
+
+        private int? ValidateDiagnosisModeConflict()
         {
             // Two modes replace the metrics table: the per-document diagnosis and the per-corpus
             // analysis diff. Both read the index and print, so a flag whose output lives only in the
@@ -951,21 +971,30 @@ public static class Program
                 return 2;
             }
 
-            if (DiagnoseDocument is not null || AnalysisDiff is not null)
-            {
-                string mode = DiagnoseDocument is not null ? "--diagnose-doc" : "--analysis-diff";
-                var inert = CollectInertTableFlags();
+            return null;
+        }
 
-                if (inert.Count > 0)
-                {
-                    Console.Error.WriteLine(
-                        mode + " replaces the metrics table, so " + string.Join(", ", inert) +
-                        " would produce nothing here. Drop " +
-                        (inert.Count == 1 ? "it" : "them") + ", or drop " + mode + ".");
-                    return 2;
-                }
-            }
-            else if (DiagnoseQuery is not null || DiagnoseDepth is not null)
+        private int? ValidateSelectedDiagnosisMode()
+        {
+            if (DiagnoseDocument is null && AnalysisDiff is null)
+                return ValidateDiagnosisQueryOptions();
+
+            string mode = DiagnoseDocument is not null ? "--diagnose-doc" : "--analysis-diff";
+            var inert = CollectInertTableFlags();
+
+            if (inert.Count == 0)
+                return null;
+
+            Console.Error.WriteLine(
+                mode + " replaces the metrics table, so " + string.Join(", ", inert) +
+                " would produce nothing here. Drop " +
+                (inert.Count == 1 ? "it" : "them") + ", or drop " + mode + ".");
+            return 2;
+        }
+
+        private int? ValidateDiagnosisQueryOptions()
+        {
+            if (DiagnoseQuery is not null || DiagnoseDepth is not null)
             {
                 Console.Error.WriteLine(
                     "--diagnose-query and --diagnose-depth are options of --diagnose-doc, which was not given.");
@@ -1022,7 +1051,13 @@ public static class Program
             }
         }
 
-        private int? ValidateBackendOptions()
+        private int? ValidateBackendOptions() =>
+            ValidateBackendPair()
+            ?? ValidateBackendFieldWeights()
+            ?? ValidateBackendThresholds()
+            ?? ValidateBackendMatch();
+
+        private int? ValidateBackendPair()
         {
             // One lane, two flags, and a half-pair is refused here rather than discovered as a table with
             // one fewer row than the caller asked for.
@@ -1034,6 +1069,11 @@ public static class Program
                 return 2;
             }
 
+            return null;
+        }
+
+        private int? ValidateBackendFieldWeights()
+        {
             if (BackendFieldWeights is not null && BackendKind is null)
             {
                 Console.Error.WriteLine(
@@ -1042,6 +1082,11 @@ public static class Program
                 return 2;
             }
 
+            return null;
+        }
+
+        private int? ValidateBackendThresholds()
+        {
             if (BackendThresholds.Count > 0 && BackendKind is null)
             {
                 Console.Error.WriteLine(
@@ -1050,6 +1095,11 @@ public static class Program
                 return 2;
             }
 
+            return null;
+        }
+
+        private int? ValidateBackendMatch()
+        {
             if (BackendMatch is not null && BackendKind is null)
             {
                 Console.Error.WriteLine(
@@ -1088,48 +1138,69 @@ public static class Program
 
         private (int? ExitCode, BackendLane? Lane) ParseBackendLane()
         {
+            if (BackendKind is null || BackendConnection is null)
+                return (null, null);
+
             BackendLane lane;
 
-            if (BackendKind is not null && BackendConnection is not null)
+            try
             {
-                try
-                {
-                    lane = BackendLane.Parse(
-                        BackendKind,
-                        BackendConnection,
-                        BackendConfig,
-                        BackendBm25,
-                        BackendEfValues,
-                        BackendFieldWeights is null ? null : ParseFieldWeights(BackendFieldWeights),
-                        BackendThresholds,
-                        SparseVectorsDir,
-                        BackendMatch is null ? null : ParseMatchMode(BackendMatch),
-                        BackendPool is null ? null : ParseNonNegative(BackendPool, "--backend-pool"),
-                        BackendGate is null ? null : ParseGate(BackendGate),
-                        BackendGateBudget is null ? null : ParsePositive(BackendGateBudget, "--backend-gate-budget"));
-                }
-                catch (ArgumentException error)
-                {
-                    Console.Error.WriteLine(error.Message);
-                    return (2, null);
-                }
-
-                // A vector row is measured over the harness's cached embeddings, not over an embedding
-                // call of its own: without --dense there is nothing to index, and encoding a corpus
-                // silently inside a metrics lane would be a cost nobody asked for.
-                if (lane.Kind == LexiSharp.Eval.BackendKind.Vector && !Dense)
-                {
-                    Console.Error.WriteLine(
-                        "--backend vector needs --dense: the row is measured over the cached " +
-                        "multilingual-e5-small embeddings the dense lane builds, and it does not embed a " +
-                        "corpus of its own.");
-                    return (2, lane);
-                }
-
-                return (null, lane);
+                lane = CreateBackendLane(BackendKind, BackendConnection);
+            }
+            catch (ArgumentException error)
+            {
+                Console.Error.WriteLine(error.Message);
+                return (2, null);
             }
 
-            return (null, null);
+            return ValidateBackendLane(lane);
+        }
+
+        private BackendLane CreateBackendLane(string kind, string connection) =>
+            BackendLane.Parse(
+                kind,
+                connection,
+                BackendConfig,
+                BackendBm25,
+                BackendEfValues,
+                ParseOptionalBackendFieldWeights(),
+                BackendThresholds,
+                SparseVectorsDir,
+                ParseOptionalBackendMatch(),
+                ParseOptionalBackendPool(),
+                ParseOptionalBackendGate(),
+                ParseOptionalBackendGateBudget());
+
+        private IReadOnlyDictionary<string, PostgresFieldWeight>? ParseOptionalBackendFieldWeights() =>
+            BackendFieldWeights is null ? null : ParseFieldWeights(BackendFieldWeights);
+
+        private PostgresMatchMode? ParseOptionalBackendMatch() =>
+            BackendMatch is null ? null : ParseMatchMode(BackendMatch);
+
+        private int? ParseOptionalBackendPool() =>
+            BackendPool is null ? null : ParseNonNegative(BackendPool, "--backend-pool");
+
+        private bool? ParseOptionalBackendGate() =>
+            BackendGate is null ? null : ParseGate(BackendGate);
+
+        private int? ParseOptionalBackendGateBudget() =>
+            BackendGateBudget is null ? null : ParsePositive(BackendGateBudget, "--backend-gate-budget");
+
+        private (int? ExitCode, BackendLane? Lane) ValidateBackendLane(BackendLane lane)
+        {
+            // A vector row is measured over the harness's cached embeddings, not over an embedding
+            // call of its own: without --dense there is nothing to index, and encoding a corpus
+            // silently inside a metrics lane would be a cost nobody asked for.
+            if (lane.Kind == LexiSharp.Eval.BackendKind.Vector && !Dense)
+            {
+                Console.Error.WriteLine(
+                    "--backend vector needs --dense: the row is measured over the cached " +
+                    "multilingual-e5-small embeddings the dense lane builds, and it does not embed a " +
+                    "corpus of its own.");
+                return (2, lane);
+            }
+
+            return (null, lane);
         }
 
         private (int? ExitCode, SparseLane? Lane) ParseSparseLane()

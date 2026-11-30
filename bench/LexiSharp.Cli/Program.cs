@@ -300,7 +300,13 @@ public static class Program
             }
         }
 
-        public int? Validate(string command)
+        public int? Validate(string command) =>
+            ValidateRequiredPaths()
+            ?? ValidateDiff(command)
+            ?? ValidateBaseline(command)
+            ?? ValidateVerify(command);
+
+        private int? ValidateRequiredPaths()
         {
             if (CorpusDir is null || QueriesPath is null || QrelsPath is null)
             {
@@ -309,6 +315,11 @@ public static class Program
                 return 2;
             }
 
+            return null;
+        }
+
+        private int? ValidateDiff(string command)
+        {
             if (command == "diff" && (BaselineName is null || CandidateName is null))
             {
                 Console.Error.WriteLine("diff requires --baseline and --candidate.");
@@ -316,6 +327,11 @@ public static class Program
                 return 2;
             }
 
+            return null;
+        }
+
+        private int? ValidateBaseline(string command)
+        {
             if (command == "baseline" && OutPath is null)
             {
                 Console.Error.WriteLine("baseline requires --out.");
@@ -323,6 +339,11 @@ public static class Program
                 return 2;
             }
 
+            return null;
+        }
+
+        private int? ValidateVerify(string command)
+        {
             if (command == "verify" && AgainstPath is null)
             {
                 Console.Error.WriteLine("verify requires --against.");
