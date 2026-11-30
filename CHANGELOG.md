@@ -1,3 +1,24 @@
+## [1.3.1] — 2026-11-30
+
+### Fixed
+
+- **Search, classification, integration and tooling issues** (#114): corrected search pipeline, classification
+  paths, PostgreSQL integration and tooling scripts that shipped in 1.3.0.
+- **Top-impact correctness issues** (#116): resolved the highest-impact documented bugs, with regression
+  tests for the corrected paths.
+- **PostgreSQL sparse option validation** and ranking/telemetry regression coverage added.
+
+### Changed
+
+- **SonarCloud cleanup** in bench tooling (argument parsing, console rendering, API surface) without
+  behaviour change.
+- **Coverage gate** raised to 80% line coverage for the library.
+- **Dependencies** bumped: Npgsql 11.0.0, Microsoft.ML.OnnxRuntime 1.32.0, Microsoft.ML.Tokenizers 3.0.0.
+
+### Added
+
+- Targeted regression tests for corrected search, classification, ranking, telemetry and tokenizer paths.
+
 ## [1.3.0] — 2026-11-29
 
 ### Added
