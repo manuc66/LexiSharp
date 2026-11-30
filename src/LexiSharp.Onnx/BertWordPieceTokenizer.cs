@@ -198,7 +198,6 @@ public sealed class BertWordPieceTokenizer : IOnnxTokenizer
         foreach (string word in BasicTokenize(text))
         {
             int start = 0;
-            bool first = true;
 
             while (start < word.Length)
             {
@@ -220,18 +219,14 @@ public sealed class BertWordPieceTokenizer : IOnnxTokenizer
 
                 if (found is null)
                 {
+                    // The unresolved remainder of the word is one unknown token, not one unknown
+                    // per character. Pieces already matched before it remain in the sequence.
                     ids.Add(_unknown);
-
-                    if (first)
-                        break;
-
-                    start++;
-                    continue;
+                    break;
                 }
 
                 ids.Add(found.Value);
                 start = end;
-                first = false;
             }
         }
 

@@ -5,7 +5,7 @@ using NpgsqlTypes;
 namespace LexiSharp.Postgres;
 
 /// <summary>
-/// The upsert the two <c>tsvector</c> text engines issue into the shared documents table.
+/// The upsert the text engines issue into the shared documents table.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -27,26 +27,46 @@ internal static class PostgresDocumentWriter
         NpgsqlConnection connection,
         NpgsqlTransaction? transaction,
         PostgresIndexOptions options,
-        SearchDocument document)
+        SearchDocument document,
+        string contentField = "content",
+        bool includePhonetic = false)
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(document);
+
+        if (!SafeIdentifier.IsValid(contentField))
+            throw new ArgumentException("The content field must match [A-Za-z0-9_].", nameof(contentField));
 
         using var command = connection.CreateCommand();
 
         var tsvExpr = PostgresSchema.TsvExpression(options, "@content", "@text_fields", "tsv");
         var tsvExprUpsert = PostgresSchema.TsvExpression(options, "EXCLUDED.content", "EXCLUDED.text_fields", "tsv_up");
 
+        // The shared table's canonical content column stays populated even when a backend matches
+        // an alternate column. That keeps lexical/BM25 readers and the derived tsv coherent.
+        bool alternateContent = !string.Equals(contentField, "content", StringComparison.Ordinal);
+        string quotedContentField = SafeIdentifier.QuoteIdentifier(contentField);
+        string contentColumns = alternateContent ? $"content, {quotedContentField}" : "content";
+        string contentValues = alternateContent ? "@content, @content" : "@content";
+        string contentAssignments = alternateContent
+            ? $"content = EXCLUDED.content,\n                    {quotedContentField} = EXCLUDED.{quotedContentField},"
+            : "content = EXCLUDED.content,";
+        string phoneticColumn = includePhonetic ? ", metaphone" : string.Empty;
+        string phoneticValue = includePhonetic ? ", metaphone(@content, 4)" : string.Empty;
+        string phoneticAssignment = includePhonetic
+            ? ",\n                    metaphone = metaphone(EXCLUDED.content, 4)"
+            : string.Empty;
+
         string insertSql = $"""
-            INSERT INTO {options.QualifiedTableName} (id, content, category, fields, text_fields, tsv)
-            VALUES (@id, @content, @category, @fields, @text_fields, {tsvExpr.Sql})
+            INSERT INTO {options.QualifiedTableName} (id, {contentColumns}, category, fields, text_fields, tsv{phoneticColumn})
+            VALUES (@id, {contentValues}, @category, @fields, @text_fields, {tsvExpr.Sql}{phoneticValue})
             ON CONFLICT (id) DO UPDATE
-                SET content = EXCLUDED.content,
+                SET {contentAssignments}
                     category = EXCLUDED.category,
                     fields = EXCLUDED.fields,
                     text_fields = EXCLUDED.text_fields,
-                    tsv = {tsvExprUpsert.Sql};
+                    tsv = {tsvExprUpsert.Sql}{phoneticAssignment};
             """;
 
         command.CommandText = insertSql; // NOSONAR:S2077

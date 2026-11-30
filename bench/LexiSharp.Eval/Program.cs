@@ -13,6 +13,31 @@ public static class Program
 {
     public static async Task<int> Main(string[] args)
     {
+        try
+        {
+            return await MainCore(args);
+        }
+        catch (OperationCanceledException)
+        {
+            Console.Error.WriteLine("Cancelled.");
+            return 130;
+        }
+        catch (Exception exception) when (
+            exception is ArgumentException or FormatException or OverflowException)
+        {
+            Console.Error.WriteLine($"Error: {exception.Message}");
+            return 2;
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        {
+            Console.Error.WriteLine($"Error: {exception.Message}");
+            return 1;
+        }
+    }
+
+    private static async Task<int> MainCore(string[] args)
+    {
         if (args.Length > 0 && string.Equals(args[0], "classification-centroid", StringComparison.Ordinal))
             return await CentroidClassificationCommand.RunAsync(args[1..]);
 
@@ -446,6 +471,15 @@ public static class Program
                     PrintHelp();
                     return 2;
             }
+        }
+
+        // The table's metric names are fixed at @10. Refuse a shallower retrieval instead of
+        // publishing a truncated @1 measurement under an @10 heading.
+        if (topK < MetricDepth.Cutoff)
+        {
+            Console.Error.WriteLine(
+                $"--top-k must be at least {MetricDepth.Cutoff}: this harness reports metrics at @{MetricDepth.Cutoff}.");
+            return 2;
         }
 
         // A flag combination a store cannot honour, refused where a return code exists rather than
@@ -2071,7 +2105,7 @@ public static class Program
                                 Downloaded and checksum-verified on first run.
               --dataset <name>  Dataset to evaluate: nfcorpus, scifact or arguana (default: nfcorpus).
                                 Use 'all' to run every registered dataset back-to-back.
-              --top-k <n>       Retrieval depth and metric cutoff (default: 10).
+              --top-k <n>       Retrieval depth, at least 10 (default: 10). Metrics are always @10.
               --limit <n>       Evaluate only the first n test queries (smoke runs).
               --no-tuned        Skip the in-sample k1/b oracle tuning (fast on heavy datasets
                                 like arguana, where the 5×5 grid over long queries is the

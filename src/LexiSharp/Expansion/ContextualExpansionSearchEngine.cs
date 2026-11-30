@@ -379,7 +379,7 @@ public sealed class ContextualExpansionSearchEngine : ITextSearchEngine
                 foreach (var t in _tokenizer.Tokenize(sentence))
                 {
                     if (queryTerms.Contains(t)) continue;
-                    if (DocFreq(t) <= 0) continue;
+                    if (_index is not null && DocFreq(t) <= 0) continue;
                     tf[t] = tf.GetValueOrDefault(t) + 1;
                 }
             }

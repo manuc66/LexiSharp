@@ -395,7 +395,15 @@ function sourceExplanation(data) {
       <div class="track"><div class="fill" style="width:${width}%"></div></div>
     </div>`;
   }).join("");
-  return `<div class="kv"><div>fused total <b>${fmt(data.total, 3)}</b></div><div>mode <b>RRF contributors</b></div></div>${rows}`;
+  const params = Object.entries(data.parameters || {}).map(([k, v]) => `${k}=${fmt(v, 2)}`).join(" · ");
+  const mode = data.mode === "sources"
+    ? (data.algorithm || "source contributors")
+    : data.mode === "rerank"
+      ? "rerank signals"
+      : data.mode === "boost"
+        ? "feedback-boosted RRF"
+        : (data.algorithm || data.mode);
+  return `<div class="kv"><div>total <b>${fmt(data.total, 3)}</b></div><div>mode <b>${esc(mode)}</b></div>${params ? `<div>params <b>${esc(params)}</b></div>` : ""}</div>${rows}`;
 }
 
 function chainExplanation(data) {
@@ -468,8 +476,10 @@ async function explain(lane, id) {
   $("panel-sub").textContent = lane + " · " + id;
   $("panel-body").innerHTML = '<div class="empty">computing…</div>';
   try {
-    const data = await getJson("/api/explain?q=" + encodeURIComponent(query) + "&lane=" + encodeURIComponent(lane) + "&id=" + encodeURIComponent(id));
-    const detail = data.mode === "terms" ? termExplanation(data) : sourceExplanation(data);
+    const data = await getJson("/api/explain?q=" + encodeURIComponent(query) + "&lane=" + encodeURIComponent(lane) + "&id=" + encodeURIComponent(id) + "&sessionId=" + encodeURIComponent(sessionId));
+    const detail = data.mode === "terms"
+      ? termExplanation(data)
+      : ["sources", "rerank", "boost"].includes(data.mode) ? sourceExplanation(data) : "";
     $("panel-body").innerHTML = chainExplanation(data) + agreementExplanation(data) + detail;
   } catch {
     // Handled, not swallowed: the panel says the breakdown is unavailable, which is all the user

@@ -52,7 +52,7 @@ internal static class PositionedFields
 
         foreach (var (field, text) in fields)
         {
-            TextFields.Validate(field, nameof(SearchDocument.TextFields));
+            TextFields.ValidateNamed(field, nameof(SearchDocument.TextFields));
 
             var terms = tokenizer.Tokenize(text);
 

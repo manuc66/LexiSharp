@@ -301,7 +301,7 @@ public sealed class RandomForestClassifier<TItem>
 
         for (int i = 0; i < count; i++)
         {
-            var (minLeafProbability, minLeafSupport) =
+            var (minLeafProbability, minLeafSupport, alpha) =
                 DecisionTreeClassifier<Item>.ReadPredictionOptions(reader);
             var tree = new DecisionTreeClassifier<Item>(
                 new CachedFeatureSource(),
@@ -311,6 +311,7 @@ public sealed class RandomForestClassifier<TItem>
                 {
                     MinLeafProbability = minLeafProbability,
                     MinLeafSupport = minLeafSupport,
+                    Alpha = alpha,
                 });
 
             tree.ReadBody(reader);

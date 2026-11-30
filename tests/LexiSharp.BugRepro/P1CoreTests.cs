@@ -49,7 +49,11 @@ public sealed class P1CoreTests
     [Fact]
     public void P1_03_FuzzyMustPreserveRequiredProhibitedAndFieldSyntax()
     {
-        var index = new LexiSharpIndex<SearchDocument>(o => o.EnableFuzzy = true);
+        var index = new LexiSharpIndex<SearchDocument>(o =>
+        {
+            o.EnableFuzzy = true;
+            o.Scorer = new Bm25FScorer();
+        });
         index.AddRange([
             new SearchDocument("d1", "alpha", TextFields: new Dictionary<string, string> { ["title"] = "omega" }),
             new SearchDocument("d2", "omega"),

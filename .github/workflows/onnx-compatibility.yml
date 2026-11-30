@@ -28,11 +28,15 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
       # No dotnet-version: global.json is the single source of the SDK.
 
+      # The fetch scripts resolve Hugging Face's main branches, so their contents (URLs and any
+      # future pins) are the cache identity. A scheduled run uses its run id to force a cold
+      # download every Monday; pushes and manual dispatches reuse the key while those scripts are
+      # unchanged. There is deliberately no restore-key fallback, which would defeat the refresh.
       - name: Cache the checkpoints
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .model-cache
-          key: onnx-real-models-minilm-e5-gpt2-v1
+          key: onnx-real-models-minilm-e5-gpt2-${{ hashFiles('tests/LexiSharp.Onnx.Tests/fixtures/fetch-minilm.sh', 'tests/LexiSharp.Onnx.Tests/fixtures/fetch-e5.sh', 'tests/LexiSharp.Onnx.Tests/fixtures/fetch-gpt2-tokenizer.sh') }}-${{ github.event_name == 'schedule' && github.run_id || 'pinned' }}
 
       - name: Fetch the exports
         run: |

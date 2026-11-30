@@ -67,7 +67,7 @@ public static class ScoreConfidence
 
         if (scores.Count == 1)
         {
-            confidence[0] = scores[0] > 0 ? 1 : 0;
+            confidence[0] = IsGenuineScore(scores[0]) ? 1 : 0;
             return confidence;
         }
 
@@ -148,33 +148,55 @@ public static class ScoreConfidence
             return;
 
         double mean = 0;
+        int genuineCount = 0;
 
         for (int i = 0; i < scores.Count; i++)
-            mean += scores[i];
+        {
+            if (!IsGenuineScore(scores[i]))
+                continue;
 
-        mean /= scores.Count;
+            mean += scores[i];
+            genuineCount++;
+        }
+
+        if (genuineCount == 0)
+            return;
+
+        mean /= genuineCount;
 
         double variance = 0;
 
         for (int i = 0; i < scores.Count; i++)
         {
+            if (!IsGenuineScore(scores[i]))
+                continue;
+
             double deviation = scores[i] - mean;
             variance += deviation * deviation;
         }
 
-        variance /= scores.Count;
+        variance /= genuineCount;
         double standardDeviation = Math.Sqrt(variance);
 
-        // A perfectly flat ranking carries no usable spread: every result is as plausible as
-        // the next, so each gets the neutral 0.5 — never zero, never one.
+        // A perfectly flat ranking carries no usable spread: every genuine result is as plausible
+        // as the next, so each gets the neutral 0.5. Non-finite and non-positive scores stay at 0
+        // and never enter the distribution that could make them look confident.
         if (!(standardDeviation > 0) || double.IsNaN(standardDeviation))
         {
-            Array.Fill(confidence, 0.5);
+            for (int i = 0; i < scores.Count; i++)
+            {
+                if (IsGenuineScore(scores[i]))
+                    confidence[i] = 0.5;
+            }
+
             return;
         }
 
         for (int i = 0; i < scores.Count; i++)
         {
+            if (!IsGenuineScore(scores[i]))
+                continue;
+
             double zScore = (scores[i] - mean) / standardDeviation;
             confidence[i] = 1 / (1 + Math.Exp(-zScore));
         }

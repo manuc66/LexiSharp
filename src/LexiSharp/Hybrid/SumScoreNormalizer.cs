@@ -34,16 +34,37 @@ public sealed class SumScoreNormalizer : IScoreNormalizer
     {
         ArgumentNullException.ThrowIfNull(results);
 
-        double total = 0;
+        double largest = 0;
+
+        for (int i = 0; i < results.Count; i++)
+        {
+            double score = results[i].Score;
+
+            if (double.IsFinite(score) && score > largest)
+                largest = score;
+        }
+
+        if (largest == 0)
+            return ScoreNormalization.None;
+
+        // Sum in units of the largest score first: every addend is then in [0, 1], so a list of
+        // finite scores cannot overflow while its mathematical total is being measured. If that
+        // total itself exceeds double.MaxValue, saturate the divisor; the normalized scores stay
+        // finite and positive instead of infinity/score collapsing every contribution to zero.
+        double scaledTotal = 0;
 
         for (int i = 0; i < results.Count; i++)
         {
             double score = results[i].Score;
 
             if (double.IsFinite(score) && score > 0)
-                total += score;
+                scaledTotal += score / largest;
         }
 
-        return total > 0 ? new ScoreNormalization(0, total) : ScoreNormalization.None;
+        double total = largest > double.MaxValue / scaledTotal
+            ? double.MaxValue
+            : largest * scaledTotal;
+
+        return new ScoreNormalization(0, total);
     }
 }

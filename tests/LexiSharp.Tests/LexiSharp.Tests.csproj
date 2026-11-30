@@ -28,6 +28,10 @@
 
   <ItemGroup>
     <None Include="TestData/**" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../LexiSharp.Onnx.Tests/fixtures/vocab.txt" Link="fixtures/vocab.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../LexiSharp.Onnx.Tests/fixtures/tiny-sp.model" Link="fixtures/tiny-sp.model" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../LexiSharp.Onnx.Tests/fixtures/tiny-encoder.onnx" Link="fixtures/tiny-encoder.onnx" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../LexiSharp.Onnx.Tests/fixtures/tiny-encoder-two-outputs.onnx" Link="fixtures/tiny-encoder-two-outputs.onnx" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>
@@ -47,6 +51,10 @@
          numbers, and the mistake only surfaces in a conclusion drawn from it. Excluded from
          coverage, being bench code, whose coverage would flatter the library's own figure. -->
     <ProjectReference Include="../../bench/LexiSharp.Eval/LexiSharp.Eval.csproj" ExcludeFromCodeCoverage="true" />
+    <!-- Quantisation recall and profile-directory cleanup are harness arithmetic/lifetime rules.
+         Referenced so both can be tested on tiny fixtures rather than a real embedding pool or a
+         100,000-document profiling run. Excluded from coverage, being bench code. -->
+    <ProjectReference Include="../../bench/LexiSharp.Benchmarks/LexiSharp.Benchmarks.csproj" ExcludeFromCodeCoverage="true" />
     <!-- The persistent-store front end, referenced so its subcommand dispatch and the analysis it
          records beside the segments are tested rather than trusted: a store searched with the wrong
          tokenizer reads a different index without saying so, and the manifest is what prevents that.

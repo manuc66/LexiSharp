@@ -99,8 +99,12 @@ public sealed class HybridTextSearchEngine : ITextSearchEngine, IDetailedSearchE
     {
         ArgumentNullException.ThrowIfNull(documents);
 
+        // A caller may supply a single-use enumerable. Materialize it once so every delegate sees
+        // the same documents instead of the first engine consuming the source for all of them.
+        IEnumerable<SearchDocument> source = _engines.Count == 1 ? documents : documents.ToList();
+
         foreach (var engine in _engines)
-            engine.Index(documents);
+            engine.Index(source);
     }
 
     /// <inheritdoc />

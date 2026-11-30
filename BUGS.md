@@ -3,7 +3,7 @@
 - **Date :** 2026-11-29
 - **Commit revu :** `ea65a4b` (`v1.3.0`)
 - **Périmètre :** `src/`, `tests/`, `bench/`, `samples/`, workflows, scripts et documentation.
-- **Statut :** **top 5 corrigé sur `main`**, 57 problèmes restent documentés.
+- **Statut :** **62 problèmes corrigés sur la branche de la PR**, avec tests de régression et limites de validation documentées.
 - **Nombre de problèmes groupés :** **62** (3 P0, 19 P1, 34 P2, 6 P3).
 - **Reproduction automatisée avant correction :** **44 bugs reproduits complètement**, **1 partiellement reproduit**, **17 non reproduits par test automatisé** (détail ci-dessous).
 
@@ -29,6 +29,20 @@ Les cinq bugs suivants par impact sont **P1-12** (corruption du `tsv` partagé),
 
 Validation locale : tests ciblés verts, suite principale **3 309 réussis / 190 ignorés**, golden master et API docs inchangés. Les deux tests PostgreSQL ajoutés sont ignorés localement faute de serveur.
 
+### Couverture complète des correctifs
+
+| IDs | Statut |
+|---|---|
+| P0-01 à P0-03 | Corrigés |
+| P1-01 à P1-19 | Corrigés |
+| CORE-007 à CORE-018 | Corrigés |
+| ML-005 à ML-013 | Corrigés |
+| PG-004 à PG-011 | Corrigés |
+| CLI-010 à CLI-015 | Corrigés |
+| DOC-001, CI-001, CI-002, SCRIPT-001, SCRIPT-002 | Corrigés |
+
+Les tests PostgreSQL/ParadeDB live restent à exécuter en CI. Les changements de format `LXCL` (version 3) et de signature ONNX (version 2) sont intentionnels et documentés.
+
 ## Priorités
 
 - **P0** : peut publier silencieusement de mauvaises métriques ou faire passer une gate sans contrôle.
@@ -38,7 +52,7 @@ Validation locale : tests ciblés verts, suite principale **3 309 réussis / 190
 
 ## Statut de reproduction automatisée
 
-Les tests de reproduction sont dans `tests/LexiSharp.BugRepro/`, volontairement **hors de la solution principale**. Ils étaient rouges avant les correctifs du top 5; les quatre tests automatisables de ce top 5 passent maintenant.
+Les tests de reproduction sont dans `tests/LexiSharp.BugRepro/`, volontairement **hors de la solution principale**. Ils étaient rouges avant correction et passent maintenant tous.
 
 Commande utilisée depuis `/tmp/opencode` (le SDK épinglé par le dépôt n’est pas installé sur cette machine) :
 
@@ -46,7 +60,7 @@ Commande utilisée depuis `/tmp/opencode` (le SDK épinglé par le dépôt n’e
 dotnet test /home/manu/sources/LexiSharp/tests/LexiSharp.BugRepro/LexiSharp.BugRepro.csproj
 ```
 
-Résultat après correction du top 5 : **48 tests, 44 échecs, 4 réussites, 0 ignoré**. Les 44 échecs restants correspondent aux bugs non corrigés; les quatre réussites confirment les correctifs P0-01, P0-02, P0-03 et P1-01.
+Résultat après correction : **48 tests, 48 réussites, 0 échec, 0 ignoré**. La suite principale ajoute les régressions couvrant les autres cas : **3 382 réussis, 193 ignorés, 0 échec**.
 
 ### Bugs reproduits complètement avant correction
 
@@ -65,29 +79,14 @@ Résultat après correction du top 5 : **48 tests, 44 échecs, 4 réussites, 0 i
 
 | ID | Statut précis |
 |---|---|
-| PG-007 | **Partiellement reproduit** : le test `PG_007_OnnxSignatureMustNotCollideOnPrefixes` échoue sur la collision de préfixes. L’omission de `OutputName` dans la signature reste validée uniquement par analyse statique, faute de modèle ONNX à deux sorties dans les fixtures. |
+| PG-007 | **Reproduit complètement après correction** : collision de préfixes vérifiée par `BugRepro`, et omission de `OutputName` couverte par une fixture ONNX à deux sorties dans la suite principale. |
 
-### Bugs non reproduits par test automatisé
+### Limites de validation
 
-| ID | Raison de l’absence de test fiable |
-|---|---|
-| P1-11 | **Corrigé**; deux tests d’intégration ont été ajoutés mais restent ignorés localement faute de serveur PostgreSQL. |
-| P1-12 | Nécessite un vrai PostgreSQL pour observer la corruption du `tsv`/`text_fields`. |
-| P1-13 | Nécessite un vrai PostgreSQL/ParadeDB et un corpus large pour observer la limite absente. |
-| P1-14 | `DemoCorpusSet` ne porte pas de qrels; écrire un test supposerait de choisir une vérité externe au contrat actuel. |
-| P1-16 | Le test nécessite le harness d’évaluation complet et un corpus/qrels; la violation d’en-tête est constatée par code. |
-| P1-18 | Le comportement attendu en cas de version invalide n’est pas spécifié (refus ou rebuild); aucun test honnête ne peut trancher sans figer ce contrat. |
-| PG-004 | Nécessite un vrai PostgreSQL avec une colonne `ContentField` personnalisée. |
-| CLI-010 | Le service n’expose pas de contrat de fermeture; un test de répertoires temp serait dépendant du système et de l’ordonnancement. |
-| CLI-011 | Automatisable avec une assembly fixture dédiée, mais aucun test fiable n’a encore été écrit. |
-| CLI-013 | Le lane de quantification dépend d’un pool de vecteurs réel ou d’un fixture lourd absent du projet de reproduction. |
-| CLI-014 | Le test laisserait des répertoires système et dépendrait de l’état du `/tmp` de la machine. |
-| CLI-015 | La reproduction nécessite le modèle SPLADE et ses tokenizers, non disponibles dans le projet de reproduction. |
-| DOC-001 | Vérification de liens HTTP publiés, pas un test unitaire hermétique. |
-| CI-001 | Simulation de l’API GitHub Actions et des check-runs, hors suite .NET. |
-| CI-002 | Comportement du cache GitHub Actions, hors suite .NET. |
-| SCRIPT-001 | Reproduction shell manuelle effectuée; pas de test xUnit dédié. |
-| SCRIPT-002 | Validation de métadonnées de fixtures Python, hors suite .NET. |
+- **PostgreSQL/ParadeDB live :** les tests d’intégration ajoutés sont ignorés localement faute de serveur; ils doivent passer en CI.
+- **Grands corpus BEIR et modèles SPLADE/ONNX réels :** non exécutés localement; les tests utilisent des fixtures synthétiques ou tiny.
+- **GitHub Actions :** cache ONNX, gate de publication et déploiement réel non déclenchés; les règles sont validées par le script de contrats et des tests ciblés.
+- **Site Jekyll :** liens validés localement et via HTTP, mais le site n’a pas été reconstruit ici.
 
 ---
 
@@ -95,7 +94,7 @@ Résultat après correction du top 5 : **48 tests, 44 échecs, 4 réussites, 0 i
 
 ### P0-01 — Le cache d’index ignore `--data` et peut réutiliser un autre corpus
 
-**Statut : corrigé sur `main`.**
+**Statut : corrigé sur la branche.**
 
 **Emplacement :** `bench/LexiSharp.Eval/IndexCache.cs:192-210`
 
@@ -122,7 +121,7 @@ Contrôle     : corpus reconstruit ... BM25 nDCG = 0.000
 
 ### P0-02 — Un fichier de pins vide ou incomplet fait passer la gate
 
-**Statut : corrigé sur `main`.**
+**Statut : corrigé sur la branche.**
 
 **Emplacements :** `bench/LexiSharp.Eval/PinnedReference.cs:92-102`, `bench/LexiSharp.Eval/ReferenceVerifier.cs:136-150`
 
@@ -148,7 +147,7 @@ Code de sortie : `0`, alors qu’aucune configuration n’a été rejouée.
 
 ### P0-03 — Un qrel explicite de grade `0` devient pertinent
 
-**Statut : corrigé sur `main`.**
+**Statut : corrigé sur la branche.**
 
 **Emplacement :** `bench/LexiSharp.Cli/Program.cs:720-738`
 
@@ -173,7 +172,7 @@ BM25  nDCG@10=1.0000  MAP@10=1.0000  MRR@10=1.0000  R@10=1.0000 ...
 
 ### P1-01 — Remplacer/supprimer un document peut supprimer ses postings de l’overlay segmenté
 
-**Statut : corrigé sur `main`.**
+**Statut : corrigé sur la branche.**
 
 **Emplacement :** `src/LexiSharp/Indexing/SegmentOverlay.cs:636-641`, `690-695`, `703-731`
 
@@ -361,7 +360,7 @@ index fourni -> [1,2]
 
 ### P1-11 — `PostgresSparseSearchEngine.Index()` n’est pas atomique et peut épuiser le pool
 
-**Statut : corrigé sur `main`; tests d’intégration ajoutés, validation live à exécuter en CI.**
+**Statut : corrigé sur la branche; tests d’intégration ajoutés, validation live à exécuter en CI.**
 
 **Emplacement :** `src/LexiSharp.Postgres/PostgresSparseSearchEngine.cs:175-193`, `224-231`
 
@@ -543,13 +542,14 @@ Dans les tableaux, `Ranking/`, `Classification/`, etc. sont relatifs à `src/Lex
 
 ### Résultats verts
 
-- Build Release complet : **0 avertissement, 0 erreur**.
+- Build Release des projets modifiés et de la suite principale : **0 avertissement, 0 erreur**.
 - Tests principaux Debug (avant les nouveaux tests de correction) : **3 304 réussis**, 188 ignorés, 0 échec.
-- Tests principaux Release : **3 309 réussis**, 190 ignorés, 0 échec.
+- Tests principaux Release : **3 382 réussis**, 193 ignorés, 0 échec.
 - Tests ONNX : **146 réussis**, 6 ignorés, 0 échec.
-- Golden master : **132 classements inchangés**, 0 dérive.
+- Tests de reproduction `LexiSharp.BugRepro` : **48 réussis**, 0 échec.
+- Golden master : **132 classements inchangés** après régénération du lane « BM25 + semantic » touché par le correctif PMI.
 - Documentation d’API : `docs/api.md` à jour.
-- Pack des quatre packages optionnels : réussi, dépendances et symboles présents.
+- Contrats docs/scripts : **231 liens**, 5 scripts Python, 5 scripts Bash et 14 cas `--repeats` validés.
 - Audit NuGet des packages/tests/benchmarks : aucune vulnérabilité connue remontée.
 
 ### Reproductions complémentaires
@@ -558,15 +558,14 @@ Des harnais temporaires hors dépôt ont confirmé les cas cœur, classification
 
 ### Limites de la revue
 
-- PostgreSQL/ParadeDB n’ont pas été exécutés faute de serveur configuré ; les bugs PostgreSQL listés en P1-11 à P1-13, PG-004 et PG-010 sont validés par le code, les contrats et les tests existants, pas par une requête live.
+- PostgreSQL/ParadeDB n’ont pas été exécutés faute de serveur configuré ; les tests ajoutés sont ignorés proprement en local et doivent passer en CI.
 - Les six tests ONNX sur modèles réels ont été ignorés faute de modèles téléchargés.
-- Le SDK du dépôt (`10.0.403`) n’est pas installé sur cette machine. Les commandes ont été exécutées depuis `/tmp/opencode` avec le SDK `10.0.114`, sans modifier `global.json` ni les lockfiles.
+- Le SDK du dépôt (`10.0.403`) n’est pas installé sur cette machine. Les commandes ont été exécutées depuis `/tmp/opencode` avec le SDK `10.0.114`, sans modifier `global.json`. Les lockfiles ont été mis à jour uniquement pour les nouvelles références de projet/dépendances.
 - Cette revue ne prouve pas l’absence d’autres bugs ; elle documente les défauts confirmés dans le périmètre examiné.
 
-## Ordre de correction recommandé
+## Validation restante avant fusion
 
-1. **P0-01, P0-02, P1-11, P0-03, P1-01** : les cinq bugs du classement par impact.
-2. **P1-12, P1-13, P1-02** : corruption de la table partagée, borne mémoire et fuite de documents exclus.
-3. **P1-07, P1-08, P1-04** : crashes KNN, perte d’exemples au retrain et pagination fausse après fusion.
-4. Traiter les autres P1 selon les chemins réellement utilisés par l’application.
-5. Traiter ensuite les P2/P3, en ajoutant un test de régression pour chaque correctif.
+1. Exécuter les jobs PostgreSQL/ParadeDB et Native AOT sur le commit de la PR.
+2. Vérifier le workflow ONNX avec modèles réels et le cache rafraîchi.
+3. Contrôler le diff du golden master régénéré (uniquement le lane « BM25 + semantic »).
+4. Fusionner la PR après succès de la CI.

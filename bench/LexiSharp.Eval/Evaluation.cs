@@ -196,6 +196,14 @@ internal static class Evaluation
         IReadOnlyList<double>? spreadAlphas = null,
         int spreadWindow = 8)
     {
+        if (topK < MetricDepth.Cutoff)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(topK),
+                topK,
+                $"topK must be at least {MetricDepth.Cutoff}; this harness labels every metric at @{MetricDepth.Cutoff}.");
+        }
+
         // Excluding a query's own document id is a no-op unless the corpus numbers its queries as
         // documents, so the check needs no corpus-specific configuration. One membership test per
         // query, not one scan of the corpus per query.

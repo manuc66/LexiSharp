@@ -231,7 +231,7 @@ k1=2, b=1. So the gap is closed by *removing* the bound rather than by finding a
 is the same answer as the reference corpus and NFCorpus and the opposite of SciFact's +0.004. Two
 caveats stand over that row: k1=2 and b=1 are both at the edge of the grid, so the optimum may lie
 outside it, and on this corpus the tuner's internal candidate scoring disagrees with the score the
-chosen row reports — see [the harness README](../bench/LexiSharp.Eval/README.md#results-arguana-k10-1406-test-queries).
+chosen row reports — see [the harness README](https://github.com/manuc66/LexiSharp/blob/main/bench/LexiSharp.Eval/README.md#results-arguana-k10-1406-test-queries).
 The four tuners take an optional `SearchOptions` template, so a run can fit its candidates under the
 convention it reports with (`--tune-search-options` in the harness); the row above was fitted through
 the tuners' default reading and has not been re-fitted that way.

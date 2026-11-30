@@ -63,4 +63,15 @@ public static class TextFields
         // of `field` out of the branch above rather than out of a suppression here.
         return field;
     }
+
+    /// <summary>Validates a key from a document's named text-field dictionary.</summary>
+    internal static string ValidateNamed(string? field, string parameterName)
+    {
+        // The empty string is reserved for SearchDocument.Text. Allowing it as a dictionary key
+        // makes a named run overwrite the default field's lengths, starts and term frequencies.
+        if (field is { Length: 0 })
+            throw new ArgumentException("Named text fields must have a non-empty name.", parameterName);
+
+        return Validate(field, parameterName);
+    }
 }

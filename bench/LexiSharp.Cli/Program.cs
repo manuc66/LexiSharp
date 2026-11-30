@@ -59,6 +59,31 @@ public static class Program
 
     public static int Main(string[] args)
     {
+        try
+        {
+            return MainCore(args);
+        }
+        catch (OperationCanceledException)
+        {
+            Console.Error.WriteLine("Cancelled.");
+            return 130;
+        }
+        catch (Exception exception) when (
+            exception is ArgumentException or FormatException or OverflowException)
+        {
+            Console.Error.WriteLine($"Error: {exception.Message}");
+            return 2;
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or JsonException)
+        {
+            Console.Error.WriteLine($"Error: {exception.Message}");
+            return 1;
+        }
+    }
+
+    private static int MainCore(string[] args)
+    {
         // Four subcommands over the same corpus/query plumbing. 'baseline' and 'verify' are separate
         // commands rather than flags on purpose: re-recording a baseline has to be a deliberate act
         // someone reviews, never a button that accepts whatever the code now does.
@@ -224,10 +249,11 @@ public static class Program
                 or ArgumentException
                 or UnauthorizedAccessException
                 or JsonException
-                or FormatException)
+                or FormatException
+                or OverflowException)
         {
             Console.Error.WriteLine($"Error: {exception.Message}");
-            return 1;
+            return exception is ArgumentException or FormatException or OverflowException ? 2 : 1;
         }
     }
 
@@ -562,7 +588,7 @@ public static class Program
             exception is IOException or ArgumentException or UnauthorizedAccessException)
         {
             Console.Error.WriteLine($"Error: {exception.Message}");
-            return 1;
+            return exception is ArgumentException ? 2 : 1;
         }
     }
 

@@ -38,9 +38,17 @@ import sys
 import time
 from typing import Iterable
 
-import numpy as np
-import onnxruntime as ort
-from tokenizers import BertWordPieceTokenizer
+def non_negative_int(value: str) -> int:
+    """An argparse integer that refuses the old negative-means-all sentinel."""
+    try:
+        parsed = int(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(f"expected an integer, got '{value}'") from error
+
+    if parsed < 0:
+        raise argparse.ArgumentTypeError("must be non-negative (0 keeps every non-zero term)")
+
+    return parsed
 
 
 def document_text(record: dict) -> str:
@@ -73,6 +81,11 @@ class SpladeEncoder:
         if not os.path.isfile(vocab_path):
             raise SystemExit(f"vocabulary not found: {vocab_path}")
 
+        # Imported only after argument validation and file checks. A typo such as --top-k -1 must
+        # fail as an argument error on a machine that does not have the model runtime installed.
+        import onnxruntime as ort
+        from tokenizers import BertWordPieceTokenizer
+
         # BertWordPieceTokenizer builds the same normalizer and pre-tokenizer as the uncased BERT
         # tokenizer the checkpoint was trained with: lowercase, accent stripping, whitespace and
         # punctuation pre-tokenization, WordPiece with `##`. It is assembled from the published
@@ -90,6 +103,8 @@ class SpladeEncoder:
         self.truncate = truncate
 
     def encode(self, text: str) -> list[tuple[int, float]]:
+        import numpy as np
+
         encoding = self.tokenizer.encode(text)
         ids = np.array([encoding.ids], dtype=np.int64)
         feeds = {
@@ -136,7 +151,7 @@ def write_vectors(path: str, encoder: SpladeEncoder, texts: Iterable[str], what:
             # Descending weight, ties by vocabulary id: deterministic output, and the surviving
             # set after a top-k cut is the same one a reader recomputing it would keep.
             terms.sort(key=lambda pair: (-pair[1], pair[0]))
-            kept = terms if top_k <= 0 else terms[:top_k]
+            kept = terms if top_k == 0 else terms[:top_k]
 
             out.write(digest(text))
             for term_id, weight in kept:
@@ -198,7 +213,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--truncate", type=int, default=256,
                         help="tokens per text after truncation (default 256, the model card's "
                              "evaluation setting; 512 is the checkpoint's maximum)")
-    parser.add_argument("--top-k", type=int, default=256,
+    parser.add_argument("--top-k", type=non_negative_int, default=256,
                         help="terms kept per text (default 256; 0 keeps every non-zero term)")
     parser.add_argument("--threads", type=int, default=6,
                         help="ONNX Runtime intra-op threads (default 6: measured faster than 12 "
@@ -247,6 +262,9 @@ def main(argv: list[str]) -> int:
         queries_path, encoder, (q["text"] for q in queries), "queries", args.top_k)
 
     elapsed = time.time() - started
+
+    import numpy as np
+    import onnxruntime as ort
 
     manifest = {
         "model": args.model_name,

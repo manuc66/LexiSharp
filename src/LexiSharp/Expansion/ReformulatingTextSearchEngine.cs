@@ -100,27 +100,52 @@ public sealed class ReformulatingTextSearchEngine : ITextSearchEngine, IQueryCos
     public IReadOnlyList<SearchResult> Search(string query, SearchOptions? options = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(query);
+        options ??= SearchOptions.Default;
+
+        if (options.IsEmpty)
+            return Array.Empty<SearchResult>();
 
         var variants = BuildVariants(query);
 
         if (variants.Count <= 1)
             return _inner.Search(query, options, cancellationToken);
 
+        // Fuse complete local rankings, then cut the global page once. A document ranked second by
+        // every variant can outrank a document ranked first by only one, so even Offset + Limit is
+        // not a sufficient per-variant pool. Engines that know their corpus cap this request at its
+        // size; the decorator itself has no count to use.
+        var poolOptions = options with
+        {
+            Offset = 0,
+            Limit = int.MaxValue,
+            MinimumScore = double.NegativeInfinity,
+        };
         var perVariant = new List<IReadOnlyList<SearchResult>>(variants.Count);
 
         foreach (var variant in variants)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            perVariant.Add(_inner.Search(variant, options, cancellationToken));
+            perVariant.Add(_inner.Search(variant, poolOptions, cancellationToken));
         }
+
+        IReadOnlyList<SearchResult> fused;
 
         if (_calibrator is not null)
         {
             var calibrators = Enumerable.Repeat(_calibrator, perVariant.Count).ToArray();
-            return new Hybrid.BayesianFusionMerger(calibrators).Merge(perVariant, query);
+            fused = new Hybrid.BayesianFusionMerger(calibrators).Merge(perVariant, query);
+        }
+        else
+        {
+            fused = FuseRrf(perVariant);
         }
 
-        return FuseRrf(perVariant, options);
+        return fused
+            .Where(result => double.IsFinite(result.Score) && result.Score > 0
+                             && result.Score >= options.MinimumScore)
+            .Skip(options.Offset)
+            .Take(options.Limit)
+            .ToList();
     }
 
     /// <inheritdoc />
@@ -177,8 +202,7 @@ public sealed class ReformulatingTextSearchEngine : ITextSearchEngine, IQueryCos
     /// Fuses multiple result lists by reciprocal rank fusion (k = 60).
     /// </summary>
     private static IReadOnlyList<SearchResult> FuseRrf(
-        IReadOnlyList<IReadOnlyList<SearchResult>> perVariant,
-        SearchOptions? options)
+        IReadOnlyList<IReadOnlyList<SearchResult>> perVariant)
     {
         const int k = 60;
 
@@ -196,11 +220,8 @@ public sealed class ReformulatingTextSearchEngine : ITextSearchEngine, IQueryCos
             }
         }
 
-        int limit = options?.Limit > 0 ? options.Limit : int.MaxValue;
-
         return scores
             .OrderByDescending(kv => kv.Value)
-            .Take(limit)
             .Select(kv => new SearchResult(kv.Key, kv.Value, docs[kv.Key]))
             .ToList();
     }

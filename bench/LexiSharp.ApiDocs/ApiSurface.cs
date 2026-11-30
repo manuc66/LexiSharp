@@ -81,7 +81,7 @@ internal static class ApiSurface
             var definition = metadata.GetTypeDefinition(handle);
             string name = metadata.GetString(definition.Name);
 
-            if (name.Length == 0 || name[0] == CompilerGenerated || !IsVisible(definition.Attributes))
+            if (name.Length == 0 || name[0] == CompilerGenerated || !IsVisible(metadata, definition))
                 continue;
 
             string ns = NamespaceOf(metadata, definition);
@@ -112,10 +112,25 @@ internal static class ApiSurface
         return withoutExtension + ".xml";
     }
 
-    private static bool IsVisible(TypeAttributes attributes)
+    private static bool IsVisible(MetadataReader metadata, TypeDefinition definition)
     {
-        var visibility = attributes & TypeAttributes.VisibilityMask;
-        return visibility is TypeAttributes.Public or TypeAttributes.NestedPublic;
+        TypeDefinition current = definition;
+
+        while (true)
+        {
+            var visibility = current.Attributes & TypeAttributes.VisibilityMask;
+
+            if (visibility is not (TypeAttributes.Public or TypeAttributes.NestedPublic))
+                return false;
+
+            if (current.GetDeclaringType().IsNil)
+                return true;
+
+            // NestedPublic describes the child's own declaration, not its effective accessibility.
+            // A public child of an internal (or private/protected) outer type is not callable by a
+            // consumer and must not be advertised as public API.
+            current = metadata.GetTypeDefinition(current.GetDeclaringType());
+        }
     }
 
     /// <summary>
@@ -273,7 +288,7 @@ internal static class ApiSurface
             // BM25 scorers all implement `IQueryPlannableScorer`, which is not public. The column
             // answers "what do I have to implement", and an internal contract is not an answer.
             if (implementation.Kind == HandleKind.TypeDefinition &&
-                !IsVisible(metadata.GetTypeDefinition((TypeDefinitionHandle)implementation).Attributes))
+                !IsVisible(metadata, metadata.GetTypeDefinition((TypeDefinitionHandle)implementation)))
                 continue;
 
             contracts.Add(Shorten(TypeNameOf(metadata, implementation, reader)));

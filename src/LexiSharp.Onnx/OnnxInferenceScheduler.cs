@@ -40,7 +40,9 @@ internal sealed class OnnxInferenceScheduler : IDisposable
         var item = new WorkItem(
             () =>
             {
-                if (cancellationToken.IsCancellationRequested)
+                // Cancellation completes the caller's task immediately, even while this item is
+                // still queued behind a busy worker. The worker later discards it without running.
+                if (cancellationToken.IsCancellationRequested || completion.Task.IsCompleted)
                 {
                     completion.TrySetCanceled(cancellationToken);
                     return;
@@ -59,6 +61,10 @@ internal sealed class OnnxInferenceScheduler : IDisposable
                     completion.TrySetException(exception);
                 }
             });
+
+        // The registration belongs to the call, not to the queued item: once cancellation wakes
+        // the caller we release it immediately instead of retaining the token until a worker frees up.
+        using var registration = cancellationToken.Register(() => completion.TrySetCanceled(cancellationToken));
 
         try
         {

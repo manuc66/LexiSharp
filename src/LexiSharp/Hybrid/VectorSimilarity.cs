@@ -41,18 +41,37 @@ public static class VectorSimilarity
         if (a.Length == 0)
             return 0;
 
-        // Three fused passes rather than one loop holding three accumulator sets: at any realistic
-        // embedding width (hundreds of floats, a few KiB) the vectors are already in L1, so the
-        // extra loads are cheaper than the register pressure of a fused kernel, which spills on
-        // AVX2's 16 registers.
+        // Keep the usual three-pass kernel. If its float accumulators overflow or underflow,
+        // retry after scaling each vector by its largest component: every scaled component is in
+        // [-1, 1], so neither the dot product nor the squared norms can overflow.
         float dot = DotProduct(a, b);
         float normA = MathF.Sqrt(NormSquared(a));
         float normB = MathF.Sqrt(NormSquared(b));
+        float scaleA = 0;
+        float scaleB = 0;
 
         if (normA == 0 || normB == 0)
-            return 0;
+        {
+            scaleA = MaxAbs(a);
+            scaleB = MaxAbs(b);
 
-        return dot / (normA * normB);
+            if (scaleA == 0 || scaleB == 0)
+                return 0;
+        }
+        else
+        {
+            float denominator = normA * normB;
+            if (float.IsFinite(dot) && float.IsFinite(denominator) && denominator > 0)
+                return Math.Clamp(dot / denominator, -1f, 1f);
+        }
+
+        scaleA = scaleA == 0 ? MaxAbs(a) : scaleA;
+        scaleB = scaleB == 0 ? MaxAbs(b) : scaleB;
+        dot = ScaledDotProductUnchecked(a, b, scaleA, scaleB);
+        float scaledNormSquaredA = ScaledDotProductUnchecked(a, a, scaleA, scaleA);
+        float scaledNormSquaredB = ScaledDotProductUnchecked(b, b, scaleB, scaleB);
+
+        return Math.Clamp(dot / MathF.Sqrt(scaledNormSquaredA * scaledNormSquaredB), -1f, 1f);
     }
 
     /// <summary>
@@ -75,10 +94,91 @@ public static class VectorSimilarity
         if (a.Length != b.Length)
             throw new ArgumentException($"Vectors must have the same length (got {a.Length} and {b.Length}).");
 
-        if (normA == 0 || normB == 0)
-            return 0;
+        float dot = DotProductUnchecked(a, b);
+        float scaleA = 0;
+        float scaleB = 0;
 
-        return DotProductUnchecked(a, b) / (normA * normB);
+        if (normA == 0 || normB == 0)
+        {
+            scaleA = MaxAbs(a);
+            scaleB = MaxAbs(b);
+
+            if (scaleA == 0 || scaleB == 0)
+                return 0;
+        }
+        else
+        {
+            float denominator = normA * normB;
+            if (float.IsFinite(dot) && float.IsFinite(denominator) && denominator > 0)
+                return Math.Clamp(dot / denominator, -1f, 1f);
+        }
+
+        scaleA = scaleA == 0 ? MaxAbs(a) : scaleA;
+        scaleB = scaleB == 0 ? MaxAbs(b) : scaleB;
+        dot = ScaledDotProductUnchecked(a, b, scaleA, scaleB);
+        float scaledNormSquaredA = ScaledDotProductUnchecked(a, a, scaleA, scaleA);
+        float scaledNormSquaredB = ScaledDotProductUnchecked(b, b, scaleB, scaleB);
+
+        return Math.Clamp(dot / MathF.Sqrt(scaledNormSquaredA * scaledNormSquaredB), -1f, 1f);
+    }
+
+    private static float MaxAbs(ReadOnlySpan<float> vector)
+    {
+        int width = Vector<float>.Count;
+        int i = 0;
+        ref float source = ref MemoryMarshal.GetReference(vector);
+        Vector<float> maxima = Vector<float>.Zero;
+
+        for (; i <= vector.Length - width; i += width)
+            maxima = Vector.Max(maxima, Vector.Abs(Vector.LoadUnsafe(ref source, (nuint)i)));
+
+        float maximum = 0;
+        for (int lane = 0; lane < width; lane++)
+            maximum = Math.Max(maximum, maxima[lane]);
+
+        for (; i < vector.Length; i++)
+            maximum = Math.Max(maximum, Math.Abs(vector[i]));
+
+        return maximum;
+    }
+
+    private static float ScaledDotProductUnchecked(
+        ReadOnlySpan<float> a,
+        ReadOnlySpan<float> b,
+        float scaleA,
+        float scaleB)
+    {
+        int width = Vector<float>.Count;
+        int step = width * Unroll;
+        int i = 0;
+
+        ref float ra = ref MemoryMarshal.GetReference(a);
+        ref float rb = ref MemoryMarshal.GetReference(b);
+        Vector<float> factorA = new(scaleA);
+        Vector<float> factorB = new(scaleB);
+        Vector<float> sum0 = Vector<float>.Zero;
+        Vector<float> sum1 = Vector<float>.Zero;
+
+        for (; i <= a.Length - step; i += step)
+        {
+            sum0 += (Vector.LoadUnsafe(ref Unsafe.Add(ref ra, i)) / factorA)
+                   * (Vector.LoadUnsafe(ref Unsafe.Add(ref rb, i)) / factorB);
+            sum1 += (Vector.LoadUnsafe(ref Unsafe.Add(ref ra, i + width)) / factorA)
+                   * (Vector.LoadUnsafe(ref Unsafe.Add(ref rb, i + width)) / factorB);
+        }
+
+        for (; i <= a.Length - width; i += width)
+        {
+            sum0 += (Vector.LoadUnsafe(ref Unsafe.Add(ref ra, i)) / factorA)
+                   * (Vector.LoadUnsafe(ref Unsafe.Add(ref rb, i)) / factorB);
+        }
+
+        float sum = Vector.Sum(sum0 + sum1);
+
+        for (; i < a.Length; i++)
+            sum += (a[i] / scaleA) * (b[i] / scaleB);
+
+        return sum;
     }
 
     /// <summary>The dot product of two equal-length vectors.</summary>

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using LexiSharp.Core;
@@ -160,7 +161,7 @@ public sealed class OnnxTextEncoder : IEmbeddingProvider, IBatchEmbeddingProvide
     private string ComputeSignature()
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        hash.AppendData(Encoding.UTF8.GetBytes("lexisharp-onnx-v1\n"));
+        hash.AppendData(Encoding.UTF8.GetBytes("lexisharp-onnx-v2\n"));
 
         using (FileStream stream = File.OpenRead(_options.ModelPath))
         {
@@ -171,13 +172,31 @@ public sealed class OnnxTextEncoder : IEmbeddingProvider, IBatchEmbeddingProvide
                 hash.AppendData(buffer, 0, read);
         }
 
-        string configuration =
-            $"{_options.Pooling}|{_options.Normalize}|{_options.MaxSequenceLength}|" +
-            $"{_options.QueryPrefix}|{_options.PassagePrefix}|{_options.PadTokenId}|" +
-            $"{_options.Tokenizer.Fingerprint ?? _options.Tokenizer.GetType().FullName}";
+        // Length-prefix every field: joining with a delimiter lets ("a|b", "c") collide with
+        // ("a", "b|c"). Graph names are part of the vector contract too, especially OutputName.
+        AppendField(hash, _options.Pooling.ToString());
+        AppendField(hash, _options.Normalize.ToString());
+        AppendField(hash, _options.MaxSequenceLength.ToString(CultureInfo.InvariantCulture));
+        AppendField(hash, _options.QueryPrefix);
+        AppendField(hash, _options.PassagePrefix);
+        AppendField(hash, _options.PadTokenId.ToString(CultureInfo.InvariantCulture));
+        AppendField(hash, _options.InputIdsName);
+        AppendField(hash, _options.AttentionMaskName);
+        AppendField(hash, _options.TokenTypeIdsName is null ? "null" : $"name:{_options.TokenTypeIdsName}");
+        AppendField(hash, _options.OutputName);
+        AppendField(hash, _options.Tokenizer.Fingerprint ?? _options.Tokenizer.GetType().FullName ?? _options.Tokenizer.GetType().Name);
 
-        hash.AppendData(Encoding.UTF8.GetBytes(configuration));
         return Convert.ToHexString(hash.GetHashAndReset());
+    }
+
+    private static void AppendField(IncrementalHash hash, string value)
+    {
+        byte[] bytes = Encoding.UTF8.GetBytes(value);
+
+        // Fixed-width hexadecimal length is invariant across endianness and cannot be confused
+        // with field data, unlike a delimiter that the caller's prefixes may themselves contain.
+        hash.AppendData(Encoding.ASCII.GetBytes(bytes.Length.ToString("x8", CultureInfo.InvariantCulture)));
+        hash.AppendData(bytes);
     }
 
     /// <summary>Embeds one text synchronously, applying the prefix selected by <paramref name="use"/>.</summary>

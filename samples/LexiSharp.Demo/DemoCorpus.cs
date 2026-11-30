@@ -18,16 +18,44 @@ namespace LexiSharp.Demo;
 /// </remarks>
 public static class DemoCorpus
 {
+    /// <summary>The built-in corpus's own evaluation queries and relevance judgements.</summary>
+    public static readonly IReadOnlyList<DemoCorpusQuery> EvaluationQueries =
+    [
+        new("refresh token", new Dictionary<string, double>(StringComparer.Ordinal)
+        {
+            ["auth-refresh"] = 1,
+            ["auth-session"] = 1,
+        }),
+        new("short lived credential", new Dictionary<string, double>(StringComparer.Ordinal)
+        {
+            ["auth-jwt"] = 1,
+            ["auth-login"] = 1,
+        }),
+        new("ranking quality", new Dictionary<string, double>(StringComparer.Ordinal)
+        {
+            ["ir-eval"] = 1,
+            ["ir-bm25"] = 1,
+        }),
+        new("session expiry", new Dictionary<string, double>(StringComparer.Ordinal)
+        {
+            ["auth-session"] = 1,
+            ["auth-refresh"] = 1,
+        }),
+        new("embeddings", new Dictionary<string, double>(StringComparer.Ordinal)
+        {
+            ["db-pgvector"] = 1,
+            ["ir-splade"] = 1,
+        }),
+        new("inverted index", new Dictionary<string, double>(StringComparer.Ordinal)
+        {
+            ["ir-inverted"] = 1,
+            ["db-postgres"] = 1,
+        }),
+    ];
+
     /// <summary>Ready-to-use queries for the demo's suggestion chips.</summary>
     public static readonly IReadOnlyList<string> SampleQueries =
-    [
-        "refresh token",
-        "short lived credential",
-        "ranking quality",
-        "session expiry",
-        "embeddings",
-        "inverted index",
-    ];
+        EvaluationQueries.Select(query => query.Text).ToArray();
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 

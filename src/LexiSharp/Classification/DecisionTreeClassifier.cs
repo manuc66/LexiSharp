@@ -1341,14 +1341,15 @@ public sealed class DecisionTreeClassifier<TItem>
 
     internal IReadOnlyList<string> FeatureNames => _featuresById;
 
-    internal static (double MinLeafProbability, double MinLeafSupport) ReadPredictionOptions(
+    internal static (double MinLeafProbability, double MinLeafSupport, double Alpha) ReadPredictionOptions(
         BinaryReader reader) =>
-        (reader.ReadDouble(), reader.ReadDouble());
+        (reader.ReadDouble(), reader.ReadDouble(), reader.ReadDouble());
 
     internal void WriteState(BinaryWriter writer)
     {
         writer.Write(_options.MinLeafProbability);
         writer.Write(_options.MinLeafSupport);
+        writer.Write(_options.Alpha);
         ModelFormat.WriteStrings(writer, _categories);
         ModelFormat.WriteStrings(writer, _featuresById);
         ModelFormat.WriteNode(writer, _root);
@@ -1709,7 +1710,7 @@ public sealed class DecisionTreeClassifier : ITextClassifier
         BinaryReader reader,
         IFeatureSource<SearchDocument>? features)
     {
-        var (minLeafProbability, minLeafSupport) =
+        var (minLeafProbability, minLeafSupport, alpha) =
             DecisionTreeClassifier<SearchDocument>.ReadPredictionOptions(reader);
         var model = new DecisionTreeClassifier(
             features ?? new TextFeatureSource(),
@@ -1717,6 +1718,7 @@ public sealed class DecisionTreeClassifier : ITextClassifier
             {
                 MinLeafProbability = minLeafProbability,
                 MinLeafSupport = minLeafSupport,
+                Alpha = alpha,
             });
 
         model._inner.ReadBody(reader);

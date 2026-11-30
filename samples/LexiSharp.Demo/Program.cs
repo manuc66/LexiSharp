@@ -53,7 +53,7 @@ catch (DemoOptionException ex)
 // singleton resolved on first use would put the whole indexing cost inside whichever request
 // happened to arrive first — a 26-document corpus hides that, a BEIR one does not.
 var stopwatch = Stopwatch.StartNew();
-DemoSearchService service;
+DemoSearchService? service = null;
 DemoClassificationService classificationService;
 
 try
@@ -63,9 +63,14 @@ try
 }
 catch (Exception ex)
 {
+    service?.Dispose();
     await Console.Error.WriteLineAsync($"Failed to index {corpus.Label}: {ex.Message}");
     return 1;
 }
+
+// The host disposes services it created, not an instance registered with AddSingleton(instance).
+// Own the demo service explicitly as well, so every exit after indexing releases its segment store.
+using var serviceOwnership = service!;
 
 stopwatch.Stop();
 
@@ -75,10 +80,12 @@ Console.WriteLine(
     + $"{stopwatch.Elapsed.TotalSeconds.ToString("F1", CultureInfo.InvariantCulture)}s.");
 
 builder.Services.AddSingleton(corpus);
-builder.Services.AddSingleton(service);
+builder.Services.AddSingleton(service!);
 builder.Services.AddSingleton(classificationService);
 
-var app = builder.Build();
+// WebApplication owns the service provider: disposing it disposes DemoSearchService, which closes
+// the segment mappings and removes its temporary directory.
+await using var app = builder.Build();
 
 app.UseDefaultFiles();
 app.UseStaticFiles();
@@ -97,12 +104,12 @@ app.MapPost("/api/learn", (DemoSearchService service, LearnRequest request) =>
     return Results.Ok(new { ok = true });
 });
 
-app.MapGet("/api/explain", (DemoSearchService service, string? q, string? lane, string? id) =>
+app.MapGet("/api/explain", (DemoSearchService service, string? q, string? lane, string? id, string? sessionId) =>
 {
     if (string.IsNullOrWhiteSpace(q) || string.IsNullOrWhiteSpace(lane) || string.IsNullOrWhiteSpace(id))
         return Results.BadRequest(new { error = "The 'q', 'lane' and 'id' query parameters are required." });
 
-    var explanation = service.Explain(q, lane, id);
+    var explanation = service.Explain(q, lane, id, sessionId);
     return explanation is null ? Results.NotFound() : Results.Ok(explanation);
 });
 

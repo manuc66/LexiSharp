@@ -560,7 +560,7 @@ internal sealed class SegmentOverlay
 
         foreach (var (field, text) in fields)
         {
-            TextFields.Validate(field, nameof(document));
+            TextFields.ValidateNamed(field, nameof(document));
 
             next += TextFields.PositionGap;
 

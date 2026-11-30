@@ -81,6 +81,9 @@ jobs:
             exit 1
           fi
 
+      - name: Documentation and script contracts
+        run: python3 scripts/check-repository-contracts.py
+
       # A bare `catch` (without an exception type) is allowed only where it is justified and
       # documented (see the list below). A new one must either be justified and added to this
       # list, or replaced with a typed catch. This keeps the "swallow everything" pattern from

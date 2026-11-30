@@ -541,13 +541,33 @@ public sealed class LexiSharpIndex<TDocument> : IDisposable
 
     /// <summary>
     /// When <see cref="LexiSharpIndexOptions{TDocument}.EnableFuzzy"/> is active, rewrites a
-    /// plain query (no explicit <c>*</c>/<c>~</c> operators, no quoted phrase) so every
-    /// normalized term carries a default fuzzy operator. Queries with explicit syntax are left
-    /// untouched so the caller keeps full control.
+    /// plain query so every normalized term carries a default fuzzy operator. Queries with any
+    /// explicit syntax — phrases, prefix/fuzzy atoms, required/prohibited qualifiers or field
+    /// scopes — are left untouched so the caller keeps full control.
     /// </summary>
     private string Fuzzify(string query)
     {
-        if (!_enableFuzzy || query.IndexOfAny(['~', '*', '"']) >= 0)
+        if (!_enableFuzzy)
+            return query;
+
+        IReadOnlySet<string>? knownFields = null;
+
+        if (query.IndexOf(':') >= 0)
+        {
+            var fields = _index.Fields;
+            if (fields.Count > 1)
+            {
+                var names = new HashSet<string>(fields.Count - 1, StringComparer.Ordinal);
+                foreach (string field in fields)
+                {
+                    if (field.Length > 0)
+                        names.Add(field);
+                }
+                knownFields = names;
+            }
+        }
+
+        if (!QueryParser.IsPlain(query.AsSpan(), knownFields))
             return query;
 
         var terms = _tokenizer.Tokenize(query);

@@ -39,11 +39,34 @@ internal static class ProfileHost
         }
 
         for (int i = 0; i < iterations; i++)
+            RunIteration(i, documents);
+    }
+
+    /// <summary>
+    /// Runs one iteration in a private directory and releases both the store and the directory.
+    /// Separated from corpus construction so the cleanup can be tested without profiling 100,000
+    /// documents.
+    /// </summary>
+    internal static string RunIteration(int iteration, IReadOnlyList<SearchDocument> documents)
+    {
+        string directory = Path.Combine(
+            Path.GetTempPath(),
+            "lexisharp-profile-" + iteration + "-" + Guid.NewGuid().ToString("N"));
+
+        try
         {
-            var store = new SegmentedTextIndex(Path.Combine(Path.GetTempPath(), "lexisharp-profile-" + i));
+            using var store = new SegmentedTextIndex(directory);
             store.Index(documents);
 
-            Console.WriteLine($"iteration {i} done");
+            Console.WriteLine($"iteration {iteration} done");
+            return directory;
+        }
+        finally
+        {
+            // The store is disposed before deletion: a mapped segment or an open journal otherwise
+            // keeps files alive on Windows and leaves the fixed profile directories behind on Unix.
+            if (Directory.Exists(directory))
+                Directory.Delete(directory, recursive: true);
         }
     }
 }

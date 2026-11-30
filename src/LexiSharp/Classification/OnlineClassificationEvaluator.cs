@@ -381,6 +381,10 @@ public static class OnlineClassificationEvaluator
             learnWatch.Stop();
             learnCalls++;
 
+            // Keep the same history a full retrain sees. Otherwise the next scheduled Train
+            // receives only warmup documents plus examples consumed after the previous retrain.
+            accumulated.Add(document);
+
             if (!string.IsNullOrEmpty(document.Category))
                 seenCategories.Add(document.Category);
 
@@ -403,8 +407,8 @@ public static class OnlineClassificationEvaluator
         List<SearchDocument> accumulated,
         HashSet<string> seenCategories)
     {
-        seenCategories.Clear();
-
+        // Rebuilding is a union, not a reset: categories observed earlier in the stream remain
+        // seen even if a caller's classifier ignored or rejected one of those examples.
         foreach (SearchDocument learned in accumulated)
         {
             if (!string.IsNullOrEmpty(learned.Category))
