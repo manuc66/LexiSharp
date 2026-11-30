@@ -457,148 +457,212 @@ public sealed record SearchMetricDto(string Lane, double NdcgAt5);
         var stages = TraceChain(query, lane, documentId, sessionId);
         string searchQuery = QueryForLane(query, lane);
         var agreement = UsesHybrid(lane) ? Agreement(searchQuery, documentId) : null;
+        return ExplainSelectedLane(lane, documentId, searchQuery, sessionId, stages, agreement);
+    }
 
-        if (lane is "lexical" or "semantic")
+    private ExplanationDto? ExplainSelectedLane(
+        string lane,
+        string documentId,
+        string searchQuery,
+        string? sessionId,
+        IReadOnlyList<TraceStageDto> stages,
+        AgreementDto? agreement) =>
+        lane switch
         {
-            var explanation = lane == "lexical"
-                ? _lexical.Explain(documentId, searchQuery)
-                : _semantic.Explain(documentId, searchQuery);
+            "lexical" or "semantic" => ExplainTermLane(lane, documentId, searchQuery, stages, agreement),
+            "dense" => ExplainDenseLane(documentId, searchQuery, stages, agreement),
+            "hybrid" or "bayesian" => ExplainFusionLane(lane, documentId, searchQuery, stages, agreement),
+            "segment" => ExplainSegmentLane(documentId, searchQuery, stages, agreement),
+            _ => ExplainExtendedLane(lane, documentId, searchQuery, sessionId, stages, agreement),
+        };
 
-            if (explanation is null)
-                return stages.Count == 0 ? null : FromEngine(lane, documentId, FinalScore(stages), stages, agreement);
-
-            return FromTerms(explanation, stages, agreement);
-        }
-
-        if (lane == "dense")
+    private ExplanationDto? ExplainExtendedLane(
+        string lane,
+        string documentId,
+        string searchQuery,
+        string? sessionId,
+        IReadOnlyList<TraceStageDto> stages,
+        AgreementDto? agreement) =>
+        lane switch
         {
-            var dense = Find(_dense, searchQuery, documentId);
+            "rerank" or "mmr" or "cascade" => ExplainRerankedLane(lane, documentId, searchQuery, stages, agreement),
+            "feedback-global" or "feedback-session" => ExplainFeedbackLane(lane, documentId, searchQuery, sessionId, stages, agreement),
+            "reformulate" or "contextual" => ExplainExpansionLane(lane, documentId, searchQuery, stages, agreement),
+            _ => null,
+        };
 
-            if (dense.DocumentId is null)
-                return null;
+    private ExplanationDto? ExplainTermLane(
+        string lane,
+        string documentId,
+        string searchQuery,
+        IReadOnlyList<TraceStageDto> stages,
+        AgreementDto? agreement)
+    {
+        var explanation = lane == "lexical"
+            ? _lexical.Explain(documentId, searchQuery)
+            : _semantic.Explain(documentId, searchQuery);
 
-            return new ExplanationDto(
-                dense.DocumentId,
-                "sources",
-                "Dense cosine",
-                dense.Score,
-                null,
-                null,
-                Array.Empty<TermContributionDto>(),
-                new Dictionary<string, double>(StringComparer.Ordinal) { ["dense"] = dense.Score },
-                new Dictionary<string, double>(StringComparer.Ordinal),
-                stages,
-                agreement);
-        }
+        if (explanation is null)
+            return stages.Count == 0 ? null : FromEngine(lane, documentId, FinalScore(stages), stages, agreement);
 
-        if (lane is "hybrid" or "bayesian")
+        return FromTerms(explanation, stages, agreement);
+    }
+
+    private ExplanationDto? ExplainDenseLane(
+        string documentId,
+        string searchQuery,
+        IReadOnlyList<TraceStageDto> stages,
+        AgreementDto? agreement)
+    {
+        var dense = Find(_dense, searchQuery, documentId);
+
+        if (dense.DocumentId is null)
+            return null;
+
+        return new ExplanationDto(
+            dense.DocumentId,
+            "sources",
+            "Dense cosine",
+            dense.Score,
+            null,
+            null,
+            Array.Empty<TermContributionDto>(),
+            new Dictionary<string, double>(StringComparer.Ordinal) { ["dense"] = dense.Score },
+            new Dictionary<string, double>(StringComparer.Ordinal),
+            stages,
+            agreement);
+    }
+
+    private ExplanationDto? ExplainFusionLane(
+        string lane,
+        string documentId,
+        string searchQuery,
+        IReadOnlyList<TraceStageDto> stages,
+        AgreementDto? agreement)
+    {
+        HybridTextSearchEngine engine = lane == "hybrid" ? _hybrid : _bayesian;
+        var match = engine
+            .SearchWithDetails(searchQuery, new SearchOptions(Limit: 50))
+            .FirstOrDefault(result => string.Equals(result.DocumentId, documentId, StringComparison.Ordinal));
+
+        if (match is null)
+            return null;
+
+        string algorithm = lane == "bayesian" && ReferenceEquals(_bayesian, _hybrid)
+            ? "RRF fallback"
+            : lane == "bayesian" ? "Bayesian fusion" : "RRF fusion";
+
+        return new ExplanationDto(
+            match.DocumentId,
+            "sources",
+            algorithm,
+            match.Score,
+            null,
+            null,
+            Array.Empty<TermContributionDto>(),
+            match.Contributions,
+            new Dictionary<string, double>(StringComparer.Ordinal),
+            stages,
+            agreement);
+    }
+
+    private ExplanationDto? ExplainSegmentLane(
+        string documentId,
+        string searchQuery,
+        IReadOnlyList<TraceStageDto> stages,
+        AgreementDto? agreement)
+    {
+        var hit = Find(_segmentEngine, searchQuery, documentId);
+
+        if (hit.DocumentId is null)
+            return null;
+
+        var explanation = _segmentEngine.Explain(documentId, searchQuery);
+        return explanation is null
+            ? FromEngine("segment", documentId, hit.Score, stages, agreement)
+            : FromTerms(explanation, stages, agreement);
+    }
+
+    private ExplanationDto? ExplainRerankedLane(
+        string lane,
+        string documentId,
+        string searchQuery,
+        IReadOnlyList<TraceStageDto> stages,
+        AgreementDto? agreement)
+    {
+        ITextSearchEngine engine = lane switch
         {
-            HybridTextSearchEngine engine = lane == "hybrid" ? _hybrid : _bayesian;
-            var match = engine
-                .SearchWithDetails(searchQuery, new SearchOptions(Limit: 50))
-                .FirstOrDefault(result => string.Equals(result.DocumentId, documentId, StringComparison.Ordinal));
-
-            if (match is null)
-                return null;
-
-            string algorithm = lane == "bayesian" && ReferenceEquals(_bayesian, _hybrid)
-                ? "RRF fallback"
-                : lane == "bayesian" ? "Bayesian fusion" : "RRF fusion";
-
-            return new ExplanationDto(
-                match.DocumentId,
-                "sources",
-                algorithm,
-                match.Score,
-                null,
-                null,
-                Array.Empty<TermContributionDto>(),
-                match.Contributions,
-                new Dictionary<string, double>(StringComparer.Ordinal),
-                stages,
-                agreement);
-        }
-
-        if (lane == "segment")
+            "rerank" => _rerank,
+            "mmr" => _mmr,
+            _ => _cascade,
+        };
+        IReranker reranker = lane switch
         {
-            var hit = Find(_segmentEngine, searchQuery, documentId);
+            "rerank" => _rerankReranker,
+            "mmr" => _mmrReranker,
+            _ => _cascadeReranker,
+        };
+        var hit = Find(engine, searchQuery, documentId);
 
-            if (hit.DocumentId is null)
-                return null;
+        if (hit.DocumentId is null)
+            return null;
 
-            var explanation = _segmentEngine.Explain(documentId, searchQuery);
-            return explanation is null
-                ? FromEngine(lane, documentId, hit.Score, stages, agreement)
-                : FromTerms(explanation, stages, agreement);
-        }
+        // The reranker owns the final score. Re-run the same 50-document hybrid shortlist the
+        // decorator hands it, then ask the reranker's own explanation capability for its signals.
+        var candidates = _hybrid.Search(searchQuery, new SearchOptions(Limit: 50));
+        var explanation = reranker.ExplainRerank(searchQuery, candidates, documentId);
 
-        if (lane is "rerank" or "mmr" or "cascade")
-        {
-            ITextSearchEngine engine = lane switch
-            {
-                "rerank" => _rerank,
-                "mmr" => _mmr,
-                _ => _cascade,
-            };
-            IReranker reranker = lane switch
-            {
-                "rerank" => _rerankReranker,
-                "mmr" => _mmrReranker,
-                _ => _cascadeReranker,
-            };
-            var hit = Find(engine, searchQuery, documentId);
+        return explanation is null
+            ? FromEngine(lane, documentId, hit.Score, stages, agreement, reranker.Name)
+            : FromRerank(explanation, hit.Score, stages, agreement);
+    }
 
-            if (hit.DocumentId is null)
-                return null;
+    private ExplanationDto? ExplainFeedbackLane(
+        string lane,
+        string documentId,
+        string searchQuery,
+        string? sessionId,
+        IReadOnlyList<TraceStageDto> stages,
+        AgreementDto? agreement)
+    {
+        QueryFeedbackHistory? history = FeedbackHistoryFor(lane, sessionId);
 
-            // The reranker owns the final score. Re-run the same 50-document hybrid shortlist the
-            // decorator hands it, then ask the reranker's own explanation capability for its signals.
-            var candidates = _hybrid.Search(searchQuery, new SearchOptions(Limit: 50));
-            var explanation = reranker.ExplainRerank(searchQuery, candidates, documentId);
+        if (history is null)
+            return null;
 
-            return explanation is null
-                ? FromEngine(lane, documentId, hit.Score, stages, agreement, reranker.Name)
-                : FromRerank(explanation, hit.Score, stages, agreement);
-        }
+        var hit = Find(FeedbackEngine(history), searchQuery, documentId);
 
-        if (lane is "feedback-global" or "feedback-session")
-        {
-            QueryFeedbackHistory? history = FeedbackHistoryFor(lane, sessionId);
+        if (hit.DocumentId is null)
+            return null;
 
-            if (history is null)
-                return null;
+        var baseMatch = _hybrid
+            .SearchWithDetails(searchQuery, new SearchOptions(Limit: 50))
+            .FirstOrDefault(result => string.Equals(result.DocumentId, documentId, StringComparison.Ordinal));
 
-            var hit = Find(FeedbackEngine(history), searchQuery, documentId);
+        return new ExplanationDto(
+            hit.DocumentId,
+            "boost",
+            "Feedback boost over RRF",
+            hit.Score,
+            null,
+            null,
+            Array.Empty<TermContributionDto>(),
+            baseMatch?.Contributions ?? new Dictionary<string, double>(StringComparer.Ordinal),
+            new Dictionary<string, double>(StringComparer.Ordinal) { ["maxBoost"] = 5.0 },
+            stages,
+            agreement);
+    }
 
-            if (hit.DocumentId is null)
-                return null;
-
-            var baseMatch = _hybrid
-                .SearchWithDetails(searchQuery, new SearchOptions(Limit: 50))
-                .FirstOrDefault(result => string.Equals(result.DocumentId, documentId, StringComparison.Ordinal));
-
-            return new ExplanationDto(
-                hit.DocumentId,
-                "boost",
-                "Feedback boost over RRF",
-                hit.Score,
-                null,
-                null,
-                Array.Empty<TermContributionDto>(),
-                baseMatch?.Contributions ?? new Dictionary<string, double>(StringComparer.Ordinal),
-                new Dictionary<string, double>(StringComparer.Ordinal) { ["maxBoost"] = 5.0 },
-                stages,
-                agreement);
-        }
-
-        if (lane is "reformulate" or "contextual")
-        {
-            ITextSearchEngine engine = lane == "reformulate" ? _reformulate : _contextual;
-            var hit = Find(engine, searchQuery, documentId);
-            return hit.DocumentId is null ? null : FromEngine(lane, documentId, hit.Score, stages, agreement);
-        }
-
-        return null;
+    private ExplanationDto? ExplainExpansionLane(
+        string lane,
+        string documentId,
+        string searchQuery,
+        IReadOnlyList<TraceStageDto> stages,
+        AgreementDto? agreement)
+    {
+        ITextSearchEngine engine = lane == "reformulate" ? _reformulate : _contextual;
+        var hit = Find(engine, searchQuery, documentId);
+        return hit.DocumentId is null ? null : FromEngine(lane, documentId, hit.Score, stages, agreement);
     }
 
     private static SearchResult Find(ITextSearchEngine engine, string query, string documentId) =>

@@ -144,7 +144,7 @@ public static class CalibrationMetrics
                 if (stat.Count == 0)
                     continue;
 
-                double gap = Math.Abs(stat.ConfidenceSum / stat.Count - stat.OutcomeSum / stat.Count);
+                double gap = Math.Abs((stat.ConfidenceSum / stat.Count) - (stat.OutcomeSum / stat.Count));
                 ece += ((double)stat.Count / predictions.Count) * gap;
             }
 

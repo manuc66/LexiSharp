@@ -383,25 +383,48 @@ public static class RetrievalMetrics
 
         // Deduplicate exactly as the plain metric does. A repeated id contributes at its first rank,
         // and its later score must not be allowed to open a second class.
+        var (ids, scores) = DeduplicateRanked(ranked);
+        if (ids.Count == 0)
+            return new TieAwareMetric(0, 0, 0);
+
+        // A class is the set of documents the score cannot tell apart, with the positions they occupy.
+        // A class may straddle the cut, which is what makes the page's membership uncertain.
+        var (positionsByScore, classOrder) = BuildScoreClasses(scores);
+        var (expected, minimum, maximum) = ComputeTieAwareTotals(
+            ids,
+            gradedRelevance,
+            positionsByScore,
+            classOrder,
+            k,
+            gain,
+            gainShift);
+        double idcg = IdealDcg(gradedRelevance, k, gain, positiveCount, gainShift);
+
+        return idcg == 0 ? new TieAwareMetric(0, 0, 0) : new TieAwareMetric(expected / idcg, minimum / idcg, maximum / idcg);
+    }
+
+    private static (List<string> Ids, List<double> Scores) DeduplicateRanked(IReadOnlyList<SearchResult> ranked)
+    {
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var ids = new List<string>(ranked.Count);
         var scores = new List<double>(ranked.Count);
 
         foreach (var result in ranked)
         {
-            if (seen.Add(result.DocumentId))
-            {
-                ids.Add(result.DocumentId);
-                scores.Add(result.Score);
-            }
+            if (!seen.Add(result.DocumentId))
+                continue;
+
+            ids.Add(result.DocumentId);
+            scores.Add(result.Score);
         }
 
-        if (ids.Count == 0)
-            return new TieAwareMetric(0, 0, 0);
+        return (ids, scores);
+    }
 
-        // A class is the set of documents the score cannot tell apart, with the positions they occupy.
-        // A class may straddle the cut, which is what makes the page's membership uncertain.
-        var positionsByScore = new Dictionary<double, List<int>>(ids.Count);
+    private static (Dictionary<double, List<int>> PositionsByScore, List<double> ClassOrder) BuildScoreClasses(
+        IReadOnlyList<double> scores)
+    {
+        var positionsByScore = new Dictionary<double, List<int>>(scores.Count);
         var classOrder = new List<double>();
 
         for (int i = 0; i < scores.Count; i++)
@@ -415,53 +438,86 @@ public static class RetrievalMetrics
             positions.Add(i);
         }
 
+        return (positionsByScore, classOrder);
+    }
+
+    private static (double Expected, double Minimum, double Maximum) ComputeTieAwareTotals(
+        IReadOnlyList<string> ids,
+        IReadOnlyDictionary<string, double> gradedRelevance,
+        IReadOnlyDictionary<double, List<int>> positionsByScore,
+        IReadOnlyList<double> classOrder,
+        int k,
+        NdcgGain gain,
+        double gainShift)
+    {
         double expected = 0, minimum = 0, maximum = 0;
 
         foreach (double score in classOrder)
         {
-            List<int> positions = positionsByScore[score];
-            var weights = new List<double>(positions.Count);
-            var gains = new List<double>(positions.Count);
-
-            foreach (int position in positions)
-            {
-                gains.Add(GainOf(gradedRelevance.GetValueOrDefault(ids[position], 0), gain, gainShift));
-
-                if (position < k)
-                    weights.Add(1.0 / Math.Log2(position + 2));
-            }
-
-            if (weights.Count == 0)
-                continue;
-
-            weights.Sort();
-            weights.Reverse();
-            gains.Sort();
-
-            double gainSum = 0;
-            foreach (double g in gains)
-                gainSum += g;
-
-            double weightSum = 0;
-            foreach (double w in weights)
-                weightSum += w;
-
-            // Every document of the class is equally likely at every one of its positions, so an
-            // inside position receives the class's mean gain in expectation.
-            expected += weightSum * (gainSum / gains.Count);
-
-            // Rearrangement inequality: largest gain to largest discount is the best case, smallest
-            // to largest the worst.
-            for (int i = 0; i < weights.Count; i++)
-            {
-                maximum += weights[i] * gains[gains.Count - 1 - i];
-                minimum += weights[i] * gains[i];
-            }
+            expected += ComputeTieClass(
+                ids,
+                gradedRelevance,
+                positionsByScore[score],
+                k,
+                (gain, gainShift),
+                ref minimum,
+                ref maximum);
         }
 
-        double idcg = IdealDcg(gradedRelevance, k, gain, positiveCount, gainShift);
+        return (expected, minimum, maximum);
+    }
 
-        return idcg == 0 ? new TieAwareMetric(0, 0, 0) : new TieAwareMetric(expected / idcg, minimum / idcg, maximum / idcg);
+    private static double ComputeTieClass(
+        IReadOnlyList<string> ids,
+        IReadOnlyDictionary<string, double> gradedRelevance,
+        List<int> positions,
+        int k,
+        (NdcgGain Gain, double GainShift) gainOptions,
+        ref double minimum,
+        ref double maximum)
+    {
+        var weights = new List<double>(positions.Count);
+        var gains = new List<double>(positions.Count);
+
+        foreach (int position in positions)
+        {
+            gains.Add(GainOf(
+                gradedRelevance.GetValueOrDefault(ids[position], 0),
+                gainOptions.Gain,
+                gainOptions.GainShift));
+
+            if (position < k)
+                weights.Add(1.0 / Math.Log2(position + 2));
+        }
+
+        if (weights.Count == 0)
+            return 0;
+
+        weights.Sort();
+        weights.Reverse();
+        gains.Sort();
+
+        double gainSum = 0;
+        foreach (double g in gains)
+            gainSum += g;
+
+        double weightSum = 0;
+        foreach (double w in weights)
+            weightSum += w;
+
+        // Every document of the class is equally likely at every one of its positions, so an
+        // inside position receives the class's mean gain in expectation.
+        double expected = weightSum * (gainSum / gains.Count);
+
+        // Rearrangement inequality: largest gain to largest discount is the best case, smallest
+        // to largest the worst.
+        for (int i = 0; i < weights.Count; i++)
+        {
+            maximum += weights[i] * gains[gains.Count - 1 - i];
+            minimum += weights[i] * gains[i];
+        }
+
+        return expected;
     }
 
     /// <summary>

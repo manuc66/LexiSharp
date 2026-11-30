@@ -50,9 +50,9 @@ jobs:
       # the two console tools under bench/ (build tooling, also excluded from SonarCloud below),
       # the benchmark/evaluation harnesses, the demo site, the CLI, the Postgres adapters (gated
       # by their own integration job) and the ONNX package (gated by its own 90% job). Measured
-      # rather than assumed on this commit: with that scope the line coverage is 90.05%, so the
-      # 80% gate leaves ten points of headroom. Including the harnesses and front ends drags the
-      # same run down to 71.72% - they have their own smoke/pin jobs, not a unit-coverage gate.
+      # rather than assumed on this branch: with that scope the line coverage remains above 90%,
+      # so the 80% gate leaves ten points of headroom. Including the harnesses and front ends
+      # drags the same run down to 71.72% - they have their own smoke/pin jobs, not a unit-coverage gate.
       #
       # Two spellings matter here, and both were found by running them rather than by reading
       # about them. ExcludeFromCodeCoverage on the ProjectReference is not honoured by
@@ -112,7 +112,7 @@ jobs:
           -p:CollectCoverage=true -p:CoverletOutputFormat=cobertura
           -p:CoverletOutput=../../TestResults/coverage-
           -p:Threshold=80 -p:ThresholdType=line -p:ThresholdStat=total
-          -p:Exclude="[LexiSharp.CodeShape]*%2c[LexiSharp.ApiDocs]*%2c[LexiSharp.Onnx]*%2c[LexiSharp.Cli]*%2c[LexiSharp.Eval]*%2c[LexiSharp.Demo]*%2c[LexiSharp.Postgres]*"
+          -p:Exclude="[LexiSharp.CodeShape]*%2c[LexiSharp.ApiDocs]*%2c[LexiSharp.Onnx]*%2c[LexiSharp.Cli]*%2c[LexiSharp.Eval]*%2c[LexiSharp.Benchmarks]*%2c[LexiSharp.Demo]*%2c[LexiSharp.Postgres]*"
 
       # The behavioural gate. The xUnit suite pins contracts - BM25 ranks X above Y on a
       # three-document corpus - but nothing pinned the *output* of a realistic run, so a

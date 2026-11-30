@@ -39,10 +39,27 @@ internal static class PostgresDocumentWriter
             throw new ArgumentException("The content field must match [A-Za-z0-9_].", nameof(contentField));
 
         using var command = connection.CreateCommand();
-
         var tsvExpr = PostgresSchema.TsvExpression(options, "@content", "@text_fields", "tsv");
         var tsvExprUpsert = PostgresSchema.TsvExpression(options, "EXCLUDED.content", "EXCLUDED.text_fields", "tsv_up");
 
+        command.CommandText = BuildInsertSql(options, contentField, includePhonetic, tsvExpr, tsvExprUpsert); // NOSONAR:S2077
+        tsvExpr.Bind(command);
+        tsvExprUpsert.Bind(command);
+
+        if (transaction is not null)
+            command.Transaction = transaction;
+
+        BindDocumentParameters(command, document);
+        command.ExecuteNonQuery();
+    }
+
+    private static string BuildInsertSql(
+        PostgresIndexOptions options,
+        string contentField,
+        bool includePhonetic,
+        TsvExpressionSql tsvExpr,
+        TsvExpressionSql tsvExprUpsert)
+    {
         // The shared table's canonical content column stays populated even when a backend matches
         // an alternate column. That keeps lexical/BM25 readers and the derived tsv coherent.
         bool alternateContent = !string.Equals(contentField, "content", StringComparison.Ordinal);
@@ -58,7 +75,7 @@ internal static class PostgresDocumentWriter
             ? ",\n                    metaphone = metaphone(EXCLUDED.content, 4)"
             : string.Empty;
 
-        string insertSql = $"""
+        return $"""
             INSERT INTO {options.QualifiedTableName} (id, {contentColumns}, category, fields, text_fields, tsv{phoneticColumn})
             VALUES (@id, {contentValues}, @category, @fields, @text_fields, {tsvExpr.Sql}{phoneticValue})
             ON CONFLICT (id) DO UPDATE
@@ -68,15 +85,10 @@ internal static class PostgresDocumentWriter
                     text_fields = EXCLUDED.text_fields,
                     tsv = {tsvExprUpsert.Sql}{phoneticAssignment};
             """;
+    }
 
-        command.CommandText = insertSql; // NOSONAR:S2077
-
-        tsvExpr.Bind(command);
-        tsvExprUpsert.Bind(command);
-
-        if (transaction is not null)
-            command.Transaction = transaction;
-
+    private static void BindDocumentParameters(NpgsqlCommand command, SearchDocument document)
+    {
         command.Parameters.AddWithValue("id", document.Id);
         command.Parameters.AddWithValue("content", document.Text);
         command.Parameters.AddWithValue("category", (object?)document.Category ?? DBNull.Value);
@@ -92,15 +104,13 @@ internal static class PostgresDocumentWriter
             textFieldsParameter = command.Parameters.AddWithValue(
                 "text_fields",
                 System.Text.Json.JsonSerializer.Serialize(document.TextFields, PostgresJsonContext.Default.IReadOnlyDictionaryStringString));
-            textFieldsParameter.NpgsqlDbType = NpgsqlDbType.Jsonb;
         }
         else
         {
             textFieldsParameter = command.Parameters.AddWithValue("text_fields", DBNull.Value);
-            textFieldsParameter.NpgsqlDbType = NpgsqlDbType.Jsonb;
         }
 
-        command.ExecuteNonQuery();
+        textFieldsParameter.NpgsqlDbType = NpgsqlDbType.Jsonb;
     }
 }
 

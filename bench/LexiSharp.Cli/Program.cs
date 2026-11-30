@@ -84,6 +84,20 @@ public static class Program
 
     private static int MainCore(string[] args)
     {
+        (string command, string[] commandArgs) = SplitCommand(args);
+
+        return command switch
+        {
+            // The segment command has its own arguments and its own required set, so it parses them
+            // itself rather than sharing the corpus/query/qrels contract the four evaluation commands do.
+            "segment" => SegmentCommands.Run(commandArgs),
+            "search" => RunSearch(commandArgs),
+            _ => RunBenchmark(command, commandArgs),
+        };
+    }
+
+    private static (string Command, string[] Args) SplitCommand(string[] args)
+    {
         // Four subcommands over the same corpus/query plumbing. 'baseline' and 'verify' are separate
         // commands rather than flags on purpose: re-recording a baseline has to be a deliberate act
         // someone reviews, never a button that accepts whatever the code now does.
@@ -95,145 +109,32 @@ public static class Program
             args = args[1..];
         }
 
-        // The segment command has its own arguments and its own required set, so it parses them
-        // itself rather than sharing the corpus/query/qrels contract the four evaluation commands do.
-        if (command == "segment")
-            return SegmentCommands.Run(args);
+        return (command, args);
+    }
 
-        if (command == "search")
-            return RunSearch(args);
+    private static int RunBenchmark(string command, string[] args)
+    {
+        var (options, parseExitCode) = BenchmarkArguments.Parse(args);
+        if (options is null)
+            return parseExitCode;
 
-        string? corpusDir = null;
-        string? queriesPath = null;
-        string? qrelsPath = null;
-        string? jsonPath = null;
-        string? baselineName = null;
-        string? candidateName = null;
-        string? outPath = null;
-        string? againstPath = null;
-        double epsilon = 1e-9;
-        int topK = 10;
-        int? limit = null;
-        bool tieDetail = false;
-        // What the *-tuned configurations maximize. Explicit rather than buried in a default,
-        // because a tuned row is only as meaningful as its objective: on a corpus where the
-        // default (F1) is flat across the grid, the tuner has nothing to discriminate on and its
-        // "winner" is just the first grid point the tie-break reached.
-        TuningMetric tuningMetric = TuningMetric.F1;
-        string[] configNames = ["bm25", "tfidf", "ql", "hybrid", "bm25-tuned"];
-
-        for (int i = 0; i < args.Length; i++)
-        {
-            switch (args[i])
-            {
-                case "--queries" when i + 1 < args.Length:
-                    queriesPath = args[++i];
-                    break;
-                case "--qrels" when i + 1 < args.Length:
-                    qrelsPath = args[++i];
-                    break;
-                case "--top-k" when i + 1 < args.Length:
-                    topK = ParsePositive(args[++i], "--top-k");
-                    break;
-                case "--limit" when i + 1 < args.Length:
-                    limit = ParsePositive(args[++i], "--limit");
-                    break;
-                case "--tie-detail":
-                    tieDetail = true;
-                    break;
-                case "--configs" when i + 1 < args.Length:
-                    configNames = args[++i].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-                    break;
-                case "--metric" when i + 1 < args.Length:
-                    tuningMetric = ParseMetric(args[++i]);
-                    break;
-                case "--json" when i + 1 < args.Length:
-                    jsonPath = args[++i];
-                    break;
-                case "--baseline" when i + 1 < args.Length:
-                    baselineName = args[++i];
-                    break;
-                case "--candidate" when i + 1 < args.Length:
-                    candidateName = args[++i];
-                    break;
-                case "--epsilon" when i + 1 < args.Length:
-                    epsilon = double.Parse(args[++i], CultureInfo.InvariantCulture);
-                    break;
-                case "--out" when i + 1 < args.Length:
-                    outPath = args[++i];
-                    break;
-                case "--against" when i + 1 < args.Length:
-                    againstPath = args[++i];
-                    break;
-                case "--help":
-                case "-h":
-                    Console.WriteLine(Usage);
-                    return 0;
-                default:
-                    if (corpusDir is null)
-                        corpusDir = args[i];
-                    else
-                    {
-                        Console.Error.WriteLine($"Unknown argument: {args[i]}");
-                        Console.Error.WriteLine(Usage);
-                        return 2;
-                    }
-                    break;
-            }
-        }
-
-        if (corpusDir is null || queriesPath is null || qrelsPath is null)
-        {
-            Console.Error.WriteLine("corpus-dir, --queries and --qrels are required.");
-            Console.Error.WriteLine(Usage);
-            return 2;
-        }
-
-        if (command == "diff" && (baselineName is null || candidateName is null))
-        {
-            Console.Error.WriteLine("diff requires --baseline and --candidate.");
-            Console.Error.WriteLine(Usage);
-            return 2;
-        }
-
-        if (command == "baseline" && outPath is null)
-        {
-            Console.Error.WriteLine("baseline requires --out.");
-            Console.Error.WriteLine(Usage);
-            return 2;
-        }
-
-        if (command == "verify" && againstPath is null)
-        {
-            Console.Error.WriteLine("verify requires --against.");
-            Console.Error.WriteLine(Usage);
-            return 2;
-        }
+        int? validationExitCode = options.Validate(command);
+        if (validationExitCode is not null)
+            return validationExitCode.Value;
 
         try
         {
-            foreach (var candidate in new[] { corpusDir, queriesPath, qrelsPath, jsonPath, outPath, againstPath })
+            foreach (var candidate in new[]
+                     {
+                         options.CorpusDir, options.QueriesPath, options.QrelsPath, options.JsonPath,
+                         options.OutPath, options.AgainstPath,
+                     })
+            {
                 if (candidate is not null)
                     LexiSharp.PathSafety.ThrowIfUnsafe(candidate, "path");
-
-            if (command == "diff")
-            {
-                return RunDiff(
-                    corpusDir, queriesPath, qrelsPath, topK, limit,
-                    baselineName!, candidateName!, epsilon, tuningMetric);
             }
 
-            if (command == "baseline")
-            {
-                return RunBaseline(corpusDir, queriesPath, qrelsPath, topK, limit, configNames, outPath!, tuningMetric);
-            }
-
-            if (command == "verify")
-            {
-                return RunVerify(corpusDir, queriesPath, qrelsPath, topK, limit, configNames, againstPath!, tuningMetric);
-            }
-
-            return Run(corpusDir, queriesPath, qrelsPath, topK, limit, configNames, jsonPath, tuningMetric, tieDetail);
+            return ExecuteBenchmark(command, options);
         }
         catch (OperationCanceledException)
         {
@@ -244,16 +145,192 @@ public static class Program
         // filter and crash the process, which is the worst possible outcome for a build gate -
         // the caller sees a stack trace instead of a diagnosis, and a wrapper script may read a
         // crashed run as anything but a failure.
-        catch (Exception exception) when (
-            exception is IOException
-                or ArgumentException
-                or UnauthorizedAccessException
-                or JsonException
-                or FormatException
-                or OverflowException)
+        catch (Exception exception) when (IsExpectedBenchmarkError(exception))
         {
             Console.Error.WriteLine($"Error: {exception.Message}");
-            return exception is ArgumentException or FormatException or OverflowException ? 2 : 1;
+            return BenchmarkErrorExitCode(exception);
+        }
+    }
+
+    private static bool IsExpectedBenchmarkError(Exception exception) =>
+        exception is IOException
+            or ArgumentException
+            or UnauthorizedAccessException
+            or JsonException
+            or FormatException
+            or OverflowException;
+
+    private static int BenchmarkErrorExitCode(Exception exception) =>
+        exception is ArgumentException or FormatException or OverflowException ? 2 : 1;
+
+    private static int ExecuteBenchmark(string command, BenchmarkArguments options) => command switch
+    {
+        "diff" => RunDiff(
+            options.CorpusDir!, options.QueriesPath!, options.QrelsPath!, options.TopK, options.Limit,
+            options.BaselineName!, options.CandidateName!, options.Epsilon, options.TuningMetric),
+        "baseline" => RunBaseline(
+            options.CorpusDir!, options.QueriesPath!, options.QrelsPath!, options.TopK, options.Limit,
+            options.ConfigNames, options.OutPath!, options.TuningMetric),
+        "verify" => RunVerify(
+            options.CorpusDir!, options.QueriesPath!, options.QrelsPath!, options.TopK, options.Limit,
+            options.ConfigNames, options.AgainstPath!, options.TuningMetric),
+        _ => Run(
+            options.CorpusDir!, options.QueriesPath!, options.QrelsPath!, options.TopK, options.Limit,
+            options.ConfigNames, options.JsonPath, options.TuningMetric, options.TieDetail),
+    };
+
+    private sealed class BenchmarkArguments
+    {
+        public string? CorpusDir;
+        public string? QueriesPath;
+        public string? QrelsPath;
+        public string? JsonPath;
+        public string? BaselineName;
+        public string? CandidateName;
+        public string? OutPath;
+        public string? AgainstPath;
+        public double Epsilon = 1e-9;
+        public int TopK = 10;
+        public int? Limit;
+        public bool TieDetail;
+        // What the *-tuned configurations maximize. Explicit rather than buried in a default,
+        // because a tuned row is only as meaningful as its objective: on a corpus where the
+        // default (F1) is flat across the grid, the tuner has nothing to discriminate on and its
+        // "winner" is just the first grid point the tie-break reached.
+        public TuningMetric TuningMetric = TuningMetric.F1;
+        public string[] ConfigNames = ["bm25", "tfidf", "ql", "hybrid", "bm25-tuned"];
+
+        public static (BenchmarkArguments? Options, int ExitCode) Parse(string[] args)
+        {
+            var options = new BenchmarkArguments();
+
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (options.TryParseEvaluationArgument(args, ref i)
+                    || options.TryParseResultArgument(args, ref i))
+                {
+                    continue;
+                }
+
+                if (options.TryParseHelpArgument(args[i]))
+                    return (null, 0);
+
+                if (options.CorpusDir is null)
+                {
+                    options.CorpusDir = args[i];
+                }
+                else
+                {
+                    Console.Error.WriteLine($"Unknown argument: {args[i]}");
+                    Console.Error.WriteLine(Usage);
+                    return (null, 2);
+                }
+            }
+
+            return (options, 0);
+        }
+
+        private bool TryParseEvaluationArgument(string[] args, ref int i)
+        {
+            switch (args[i])
+            {
+                case "--queries" when i + 1 < args.Length:
+                    QueriesPath = args[++i];
+                    return true;
+                case "--qrels" when i + 1 < args.Length:
+                    QrelsPath = args[++i];
+                    return true;
+                case "--top-k" when i + 1 < args.Length:
+                    TopK = ParsePositive(args[++i], "--top-k");
+                    return true;
+                case "--limit" when i + 1 < args.Length:
+                    Limit = ParsePositive(args[++i], "--limit");
+                    return true;
+                case "--tie-detail":
+                    TieDetail = true;
+                    return true;
+                case "--configs" when i + 1 < args.Length:
+                    ConfigNames = args[++i].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private bool TryParseResultArgument(string[] args, ref int i)
+        {
+            switch (args[i])
+            {
+                case "--metric" when i + 1 < args.Length:
+                    TuningMetric = ParseMetric(args[++i]);
+                    return true;
+                case "--json" when i + 1 < args.Length:
+                    JsonPath = args[++i];
+                    return true;
+                case "--baseline" when i + 1 < args.Length:
+                    BaselineName = args[++i];
+                    return true;
+                case "--candidate" when i + 1 < args.Length:
+                    CandidateName = args[++i];
+                    return true;
+                case "--epsilon" when i + 1 < args.Length:
+                    Epsilon = double.Parse(args[++i], CultureInfo.InvariantCulture);
+                    return true;
+                case "--out" when i + 1 < args.Length:
+                    OutPath = args[++i];
+                    return true;
+                case "--against" when i + 1 < args.Length:
+                    AgainstPath = args[++i];
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private bool TryParseHelpArgument(string argument)
+        {
+            switch (argument)
+            {
+                case "--help":
+                case "-h":
+                    Console.WriteLine(Usage);
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        public int? Validate(string command)
+        {
+            if (CorpusDir is null || QueriesPath is null || QrelsPath is null)
+            {
+                Console.Error.WriteLine("corpus-dir, --queries and --qrels are required.");
+                Console.Error.WriteLine(Usage);
+                return 2;
+            }
+
+            if (command == "diff" && (BaselineName is null || CandidateName is null))
+            {
+                Console.Error.WriteLine("diff requires --baseline and --candidate.");
+                Console.Error.WriteLine(Usage);
+                return 2;
+            }
+
+            if (command == "baseline" && OutPath is null)
+            {
+                Console.Error.WriteLine("baseline requires --out.");
+                Console.Error.WriteLine(Usage);
+                return 2;
+            }
+
+            if (command == "verify" && AgainstPath is null)
+            {
+                Console.Error.WriteLine("verify requires --against.");
+                Console.Error.WriteLine(Usage);
+                return 2;
+            }
+
+            return null;
         }
     }
 

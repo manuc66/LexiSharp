@@ -147,23 +147,44 @@ public static class ScoreConfidence
         if (scores.Count == 0)
             return;
 
-        double mean = 0;
-        int genuineCount = 0;
+        double mean = GenuineMean(scores, out int genuineCount);
+        if (genuineCount == 0)
+            return;
+
+        double variance = GenuineVariance(scores, mean) / genuineCount;
+        double standardDeviation = Math.Sqrt(variance);
+
+        // A perfectly flat ranking carries no usable spread: every genuine result is as plausible
+        // as the next, so each gets the neutral 0.5. Non-finite and non-positive scores stay at 0
+        // and never enter the distribution that could make them look confident.
+        if (!(standardDeviation > 0) || double.IsNaN(standardDeviation))
+        {
+            AssignGenuineConfidence(scores, confidence, mean, standardDeviation, flat: true);
+            return;
+        }
+
+        AssignGenuineConfidence(scores, confidence, mean, standardDeviation, flat: false);
+    }
+
+    private static double GenuineMean(IReadOnlyList<double> scores, out int count)
+    {
+        double sum = 0;
+        count = 0;
 
         for (int i = 0; i < scores.Count; i++)
         {
             if (!IsGenuineScore(scores[i]))
                 continue;
 
-            mean += scores[i];
-            genuineCount++;
+            sum += scores[i];
+            count++;
         }
 
-        if (genuineCount == 0)
-            return;
+        return count == 0 ? 0 : sum / count;
+    }
 
-        mean /= genuineCount;
-
+    private static double GenuineVariance(IReadOnlyList<double> scores, double mean)
+    {
         double variance = 0;
 
         for (int i = 0; i < scores.Count; i++)
@@ -175,27 +196,26 @@ public static class ScoreConfidence
             variance += deviation * deviation;
         }
 
-        variance /= genuineCount;
-        double standardDeviation = Math.Sqrt(variance);
+        return variance;
+    }
 
-        // A perfectly flat ranking carries no usable spread: every genuine result is as plausible
-        // as the next, so each gets the neutral 0.5. Non-finite and non-positive scores stay at 0
-        // and never enter the distribution that could make them look confident.
-        if (!(standardDeviation > 0) || double.IsNaN(standardDeviation))
-        {
-            for (int i = 0; i < scores.Count; i++)
-            {
-                if (IsGenuineScore(scores[i]))
-                    confidence[i] = 0.5;
-            }
-
-            return;
-        }
-
+    private static void AssignGenuineConfidence(
+        IReadOnlyList<double> scores,
+        double[] confidence,
+        double mean,
+        double standardDeviation,
+        bool flat)
+    {
         for (int i = 0; i < scores.Count; i++)
         {
             if (!IsGenuineScore(scores[i]))
                 continue;
+
+            if (flat)
+            {
+                confidence[i] = 0.5;
+                continue;
+            }
 
             double zScore = (scores[i] - mean) / standardDeviation;
             confidence[i] = 1 / (1 + Math.Exp(-zScore));

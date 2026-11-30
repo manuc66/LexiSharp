@@ -249,34 +249,8 @@ public sealed class LinearClassifier<TItem>
         var scaledMeans = new double[_featuresById.Length];
         var scaledVariances = new double[_featuresById.Length];
 
-        foreach (var item in pending)
-        {
-            foreach (string feature in item.Features.Features)
-            {
-                if (!_featureIds.TryGetValue(feature, out int id)
-                    || item.Features.Kind(feature) != FeatureKind.Numeric
-                    || item.Features.NumericValue(feature) is not { } value
-                    || double.IsNaN(value))
-                    continue;
-
-                scales[id] = Math.Max(scales[id], Math.Abs(value));
-            }
-        }
-
-        foreach (var item in pending)
-        {
-            foreach (string feature in item.Features.Features)
-            {
-                if (!_featureIds.TryGetValue(feature, out int id)
-                    || item.Features.Kind(feature) != FeatureKind.Numeric
-                    || scales[id] == 0
-                    || item.Features.NumericValue(feature) is not { } value
-                    || double.IsNaN(value))
-                    continue;
-
-                scaledSums[id] += value / scales[id];
-            }
-        }
+        AccumulateNumericScales(pending, scales);
+        AccumulateScaledSums(pending, scales, scaledSums);
 
         for (int id = 0; id < _featuresById.Length; id++)
         {
@@ -287,27 +261,7 @@ public sealed class LinearClassifier<TItem>
             _numericMeans[id] = scaledMeans[id] * scales[id];
         }
 
-        foreach (var item in pending)
-        {
-            foreach (string feature in item.Features.Features)
-            {
-                if (!_featureIds.TryGetValue(feature, out int id)
-                    || item.Features.Kind(feature) != FeatureKind.Numeric
-                    || scales[id] == 0
-                    || item.Features.NumericValue(feature) is not { } value
-                    || double.IsNaN(value))
-                    continue;
-
-                double centered = value - _numericMeans[id];
-                // Prefer the original-domain difference: dividing two near-equal, very large
-                // values first can erase their last distinguishable bits. If opposite signs make
-                // the subtraction overflow, the scaled difference is the safe equivalent.
-                double scaledCentered = double.IsFinite(centered)
-                    ? centered / scales[id]
-                    : (value / scales[id]) - scaledMeans[id];
-                scaledVariances[id] += scaledCentered * scaledCentered;
-            }
-        }
+        AccumulateScaledVariances(pending, scales, scaledMeans, scaledVariances);
 
         for (int id = 0; id < _featuresById.Length; id++)
         {
@@ -321,6 +275,79 @@ public sealed class LinearClassifier<TItem>
         }
     }
 
+    private bool TryGetNumericValue(
+        PendingItem item,
+        string feature,
+        double[]? scales,
+        out int id,
+        out double value)
+    {
+        if (!_featureIds.TryGetValue(feature, out id)
+            || item.Features.Kind(feature) != FeatureKind.Numeric
+            || (scales is not null && scales[id] == 0)
+            || item.Features.NumericValue(feature) is not { } numericValue
+            || double.IsNaN(numericValue))
+        {
+            value = 0;
+            return false;
+        }
+
+        value = numericValue;
+        return true;
+    }
+
+    private void AccumulateNumericScales(List<PendingItem> pending, double[] scales)
+    {
+        foreach (var item in pending)
+        {
+            foreach (string feature in item.Features.Features)
+            {
+                if (TryGetNumericValue(item, feature, scales: null, out int id, out double value))
+                    scales[id] = Math.Max(scales[id], Math.Abs(value));
+            }
+        }
+    }
+
+    private void AccumulateScaledSums(
+        List<PendingItem> pending,
+        double[] scales,
+        double[] scaledSums)
+    {
+        foreach (var item in pending)
+        {
+            foreach (string feature in item.Features.Features)
+            {
+                if (TryGetNumericValue(item, feature, scales, out int id, out double value))
+                    scaledSums[id] += value / scales[id];
+            }
+        }
+    }
+
+    private void AccumulateScaledVariances(
+        List<PendingItem> pending,
+        double[] scales,
+        double[] scaledMeans,
+        double[] scaledVariances)
+    {
+        foreach (var item in pending)
+        {
+            foreach (string feature in item.Features.Features)
+            {
+                if (!TryGetNumericValue(item, feature, scales, out int id, out double value))
+                    continue;
+
+                double centered = value - _numericMeans[id];
+                // Prefer the original-domain difference: dividing two near-equal, very large
+                // values first can erase their last distinguishable bits. If opposite signs make
+                // the subtraction overflow, the scaled difference is the safe equivalent.
+                double scaledCentered = double.IsFinite(centered)
+                    ? centered / scales[id]
+                    : (value / scales[id]) - scaledMeans[id];
+                scaledVariances[id] += scaledCentered * scaledCentered;
+            }
+        }
+    }
+
     private (List<SparseItem> Items, int[] FeatureIds, double[] FeatureValues) BuildSparse(
         List<PendingItem> pending)
     {
@@ -331,25 +358,8 @@ public sealed class LinearClassifier<TItem>
 
         for (int i = 0; i < pending.Count; i++)
         {
-            int count = 0;
-
-            foreach (string feature in pending[i].Features.Features)
-            {
-                if (_featureIds.ContainsKey(feature))
-                    count++;
-            }
-
-            if (_options.StandardizeNumericFeatures)
-            {
-                for (int id = 0; id < _featuresById.Length; id++)
-                {
-                    if (IsStandardizedNumeric(id) && !pending[i].Features.Contains(_featuresById[id]))
-                        count++;
-                }
-            }
-
-            counts[i] = count;
-            total += count;
+            counts[i] = CountFeatures(pending[i]);
+            total += counts[i];
         }
 
         var featureIds = new int[total];
@@ -361,30 +371,7 @@ public sealed class LinearClassifier<TItem>
         {
             var item = pending[i];
             int start = offset;
-
-            foreach (string feature in item.Features.Features)
-            {
-                if (!_featureIds.TryGetValue(feature, out int id))
-                    continue;
-
-                featureIds[offset] = id;
-                featureValues[offset] = ValueOf(id, feature, item.Features, item.Features.Kind(feature));
-                offset++;
-            }
-
-            if (_options.StandardizeNumericFeatures)
-            {
-                for (int id = 0; id < _featuresById.Length; id++)
-                {
-                    string feature = _featuresById[id];
-                    if (!IsStandardizedNumeric(id) || item.Features.Contains(feature))
-                        continue;
-
-                    featureIds[offset] = id;
-                    featureValues[offset] = ValueOf(id, feature, item.Features, FeatureKind.Numeric);
-                    offset++;
-                }
-            }
+            AppendFeatures(item, featureIds, featureValues, ref offset);
 
             sparse.Add(new SparseItem(
                 _categoryIndex[item.Category],
@@ -394,6 +381,59 @@ public sealed class LinearClassifier<TItem>
         }
 
         return (sparse, featureIds, featureValues);
+    }
+
+    private int CountFeatures(PendingItem item)
+    {
+        int count = 0;
+
+        foreach (string feature in item.Features.Features)
+        {
+            if (_featureIds.ContainsKey(feature))
+                count++;
+        }
+
+        if (_options.StandardizeNumericFeatures)
+        {
+            for (int id = 0; id < _featuresById.Length; id++)
+            {
+                if (IsStandardizedNumeric(id) && !item.Features.Contains(_featuresById[id]))
+                    count++;
+            }
+        }
+
+        return count;
+    }
+
+    private void AppendFeatures(
+        PendingItem item,
+        int[] featureIds,
+        double[] featureValues,
+        ref int offset)
+    {
+        foreach (string feature in item.Features.Features)
+        {
+            if (!_featureIds.TryGetValue(feature, out int id))
+                continue;
+
+            featureIds[offset] = id;
+            featureValues[offset] = ValueOf(id, feature, item.Features, item.Features.Kind(feature));
+            offset++;
+        }
+
+        if (_options.StandardizeNumericFeatures)
+        {
+            for (int id = 0; id < _featuresById.Length; id++)
+            {
+                string feature = _featuresById[id];
+                if (!IsStandardizedNumeric(id) || item.Features.Contains(feature))
+                    continue;
+
+                featureIds[offset] = id;
+                featureValues[offset] = ValueOf(id, feature, item.Features, FeatureKind.Numeric);
+                offset++;
+            }
+        }
     }
 
     private void TrainEpochs(List<SparseItem> sparse, int[] featureIds, double[] featureValues)
