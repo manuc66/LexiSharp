@@ -414,4 +414,66 @@ public class LinearClassifierTests
         Assert.Empty(errors);
         Assert.Equal(200 * 8, reads);
     }
+
+    [Fact]
+    public void TermWeight_NullArguments_Throw()
+    {
+        var classifier = Trained();
+
+        Assert.Throws<ArgumentNullException>(() => classifier.TermWeight(null!, "alpha"));
+        Assert.Throws<ArgumentNullException>(() => classifier.TermWeight("A", null!));
+    }
+
+    [Fact]
+    public void TermWeight_UnknownCategoryOrTerm_ReturnsZero()
+    {
+        var classifier = Trained();
+
+        Assert.Equal(0, classifier.TermWeight("missing", "alpha"));
+        Assert.Equal(0, classifier.TermWeight("A", "missing"));
+    }
+
+    [Fact]
+    public void TopFeatures_NegativeCount_ClampsToZero()
+    {
+        var classifier = Trained();
+
+        Assert.Empty(classifier.TopFeatures("A", count: -1));
+    }
+
+    [Fact]
+    public void TopFeatures_Untrained_ReturnsEmpty()
+    {
+        Assert.Empty(new LinearClassifier().TopFeatures("A"));
+    }
+
+    [Fact]
+    public void TopFeatures_UnknownTrainedCategory_Throws()
+    {
+        var classifier = Trained();
+
+        Assert.Throws<ArgumentException>(() => classifier.TopFeatures("missing"));
+    }
+
+    [Fact]
+    public void Train_NonFiniteClassWeight_Throws()
+    {
+        var classifier = new LinearClassifier(options: new LinearClassifierOptions
+        {
+            ClassWeights = new Dictionary<string, double> { ["A"] = double.NaN },
+        });
+
+        Assert.Throws<ArgumentException>(() => classifier.Train(Corpus));
+    }
+
+    [Fact]
+    public void Train_NegativeClassWeight_Throws()
+    {
+        var classifier = new LinearClassifier(options: new LinearClassifierOptions
+        {
+            ClassWeights = new Dictionary<string, double> { ["A"] = -1 },
+        });
+
+        Assert.Throws<ArgumentException>(() => classifier.Train(Corpus));
+    }
 }
