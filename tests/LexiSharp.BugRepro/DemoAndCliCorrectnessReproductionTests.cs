@@ -5,7 +5,7 @@ using Xunit;
 
 namespace LexiSharp.BugRepro;
 
-public sealed class P1DemoAndCliTests
+public sealed class DemoAndCliCorrectnessReproductionTests
 {
     [Fact]
     public void P1_15_DemoExplanationMustUseClickedLaneScore()

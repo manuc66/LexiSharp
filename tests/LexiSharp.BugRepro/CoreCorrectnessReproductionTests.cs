@@ -8,7 +8,7 @@ using Xunit;
 
 namespace LexiSharp.BugRepro;
 
-public sealed class P1CoreTests
+public sealed class CoreCorrectnessReproductionTests
 {
     [Fact]
     public void P1_01_SegmentOverlay_ReplacementMustKeepPostings()

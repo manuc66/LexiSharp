@@ -4,7 +4,7 @@ using Xunit;
 
 namespace LexiSharp.BugRepro;
 
-public sealed class P3Tests
+public sealed class MessagePackCorrectnessReproductionTests
 {
     [Fact]
     public void PG_011_MessagePackNilMustBeReportedAsInvalidOperation()

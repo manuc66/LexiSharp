@@ -14,7 +14,7 @@ using Xunit;
 
 namespace LexiSharp.BugRepro;
 
-public sealed class P2IntegrationTests
+public sealed class IntegrationCorrectnessReproductionTests
 {
     private static string Fixture(string name) => Path.GetFullPath(Path.Combine(
         AppContext.BaseDirectory, "..", "..", "..", "..", "LexiSharp.Onnx.Tests", "fixtures", name));

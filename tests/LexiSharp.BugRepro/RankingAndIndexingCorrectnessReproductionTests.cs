@@ -7,7 +7,7 @@ using Xunit;
 
 namespace LexiSharp.BugRepro;
 
-public sealed class P2CoreTests
+public sealed class RankingAndIndexingCorrectnessReproductionTests
 {
     [Fact]
     public void CORE_007_QueryLikelihoodPlanMustMatchScoreForRepeatedTerms()

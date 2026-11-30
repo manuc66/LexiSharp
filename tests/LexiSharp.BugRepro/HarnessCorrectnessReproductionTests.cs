@@ -4,7 +4,7 @@ using Xunit;
 
 namespace LexiSharp.BugRepro;
 
-public sealed class P2HarnessTests
+public sealed class HarnessCorrectnessReproductionTests
 {
     [Fact]
     public void CLI_012_RerankCacheMustRejectNonFiniteScores()

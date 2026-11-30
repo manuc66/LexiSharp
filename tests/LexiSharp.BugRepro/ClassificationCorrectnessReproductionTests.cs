@@ -6,7 +6,7 @@ using Xunit;
 
 namespace LexiSharp.BugRepro;
 
-public sealed class P2ClassificationTests
+public sealed class ClassificationCorrectnessReproductionTests
 {
     [Fact]
     public void ML_005_DecisionTreeAlphaMustSurvivePersistence()
