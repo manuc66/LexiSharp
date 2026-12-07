@@ -57,9 +57,9 @@
       },
       "xunit.runner.visualstudio": {
         "type": "Direct",
-        "requested": "[4.0.1, )",
-        "resolved": "4.0.1",
-        "contentHash": "8CoAaZkniVekR1ycJyxn+hOz+6ZQCDPcoIsIs6ujd4WyFcBMlxGNU15Qb8Uxd4iO4UmOuETb0M6vzBbwX/mfLA=="
+        "requested": "[4.0.2, )",
+        "resolved": "4.0.2",
+        "contentHash": "zRaPcOvd5MTEJlYqRVf4J3zgr2yNL/QDUV13hNJAumjHOwEXvAnSBqSoWTkILdFXbWyQ+VJki7eTWoLJwv5AhQ=="
       },
       "Xunit.SkippableFact": {
         "type": "Direct",
@@ -380,22 +380,22 @@
       "lexisharp.aspnetcore": {
         "type": "Project",
         "dependencies": {
-          "LexiSharp": "[1.3.0, )"
+          "LexiSharp": "[1.3.1, )"
         }
       },
       "lexisharp.benchmarks": {
         "type": "Project",
         "dependencies": {
           "BenchmarkDotNet": "[0.15.8, )",
-          "LexiSharp": "[1.3.0, )",
-          "LexiSharp.Eval": "[1.3.0, )",
-          "LexiSharp.Onnx": "[1.3.0, )"
+          "LexiSharp": "[1.3.1, )",
+          "LexiSharp.Eval": "[1.3.1, )",
+          "LexiSharp.Onnx": "[1.3.1, )"
         }
       },
       "lexisharp.cli": {
         "type": "Project",
         "dependencies": {
-          "LexiSharp": "[1.3.0, )"
+          "LexiSharp": "[1.3.1, )"
         }
       },
       "lexisharp.codeshape": {
@@ -404,16 +404,16 @@
       "lexisharp.demo": {
         "type": "Project",
         "dependencies": {
-          "LexiSharp": "[1.3.0, )"
+          "LexiSharp": "[1.3.1, )"
         }
       },
       "lexisharp.eval": {
         "type": "Project",
         "dependencies": {
-          "LexiSharp": "[1.3.0, )",
-          "LexiSharp.MessagePack": "[1.3.0, )",
-          "LexiSharp.Onnx": "[1.3.0, )",
-          "LexiSharp.Postgres": "[1.3.0, )",
+          "LexiSharp": "[1.3.1, )",
+          "LexiSharp.MessagePack": "[1.3.1, )",
+          "LexiSharp.Onnx": "[1.3.1, )",
+          "LexiSharp.Postgres": "[1.3.1, )",
           "Microsoft.ML.OnnxRuntime": "[1.32.0, )",
           "Microsoft.ML.Tokenizers": "[3.0.0, )"
         }
@@ -421,14 +421,14 @@
       "lexisharp.messagepack": {
         "type": "Project",
         "dependencies": {
-          "LexiSharp": "[1.3.0, )",
+          "LexiSharp": "[1.3.1, )",
           "MessagePack": "[3.1.12, )"
         }
       },
       "lexisharp.onnx": {
         "type": "Project",
         "dependencies": {
-          "LexiSharp": "[1.3.0, )",
+          "LexiSharp": "[1.3.1, )",
           "Microsoft.ML.OnnxRuntime": "[1.32.0, )",
           "Microsoft.ML.Tokenizers": "[3.0.0, )"
         }
@@ -436,7 +436,7 @@
       "lexisharp.postgres": {
         "type": "Project",
         "dependencies": {
-          "LexiSharp": "[1.3.0, )",
+          "LexiSharp": "[1.3.1, )",
           "Npgsql": "[11.0.0, )"
         }
       }
