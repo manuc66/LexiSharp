@@ -1,3 +1,11 @@
+## [1.3.2] — 2026-12-11
+
+### Added
+
+- **`PersistentEmbeddingCache.TryGetTextEmbedding` and `SetTextEmbedding`.** A caller can now read a
+  cached vector without computing it, and store a vector computed elsewhere (for example by a batch
+  encoder) so the next call returns it. Both share the existing role-aware key and write throttle.
+
 ## [1.3.1] — 2026-11-30
 
 ### Fixed

@@ -116,6 +116,64 @@ public class PersistentEmbeddingCache : IEmbeddingProvider, IDisposable
         return new ReadOnlyMemory<float>(stored);
     }
 
+    /// <summary>Returns a cached vector without computing it.</summary>
+    /// <param name="text">Text that was embedded earlier.</param>
+    /// <param name="use">Role the vector was computed for.</param>
+    /// <param name="vector">The cached vector, or empty when the text is absent.</param>
+    /// <returns>True when the text is in the cache.</returns>
+    public bool TryGetTextEmbedding(
+        string text,
+        EmbeddingUse use,
+        out ReadOnlyMemory<float> vector)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+
+        string key = Hash(text, use);
+        lock (_gate)
+        {
+            if (_vectors.TryGetValue(key, out float[]? cached))
+            {
+                vector = new ReadOnlyMemory<float>(cached);
+                return true;
+            }
+        }
+
+        vector = default;
+        return false;
+    }
+
+    /// <summary>Stores a vector computed elsewhere so a later call returns it without the provider.</summary>
+    /// <param name="text">Text the vector was computed for.</param>
+    /// <param name="use">Role the vector belongs to.</param>
+    /// <param name="vector">Vector to cache; an empty vector is stored as empty.</param>
+    /// <remarks>
+    /// Writes follow the same throttle as a computed vector: the file is flushed every 32 vectors,
+    /// on <see cref="Save"/> and on <see cref="Dispose"/>.
+    /// </remarks>
+    public void SetTextEmbedding(
+        string text,
+        EmbeddingUse use,
+        ReadOnlyMemory<float> vector)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+
+        float[] stored = vector.IsEmpty ? Array.Empty<float>() : vector.ToArray();
+        lock (_gate)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _vectors[Hash(text, use)] = stored;
+            _pending++;
+            if (_pending >= 32)
+            {
+                SaveLocked();
+            }
+        }
+    }
+
     /// <summary>Flushes pending vectors to disk.</summary>
     public void Save()
     {
