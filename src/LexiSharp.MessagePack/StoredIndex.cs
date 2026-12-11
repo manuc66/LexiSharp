@@ -4,14 +4,14 @@ namespace LexiSharp.MessagePack;
 
 /// <summary>Wire format of a persisted index (versioned).</summary>
 [MessagePackObject(AllowPrivate = true)]
-internal sealed record StoredIndex(
+internal sealed partial record StoredIndex(
     [property: Key(0)] int Version,
     [property: Key(1)] StoredTokenizer Tokenizer,
     [property: Key(2)] List<StoredDocument> Documents);
 
 /// <summary>Wire format of the tokenizer configuration used to build an index.</summary>
 [MessagePackObject(AllowPrivate = true)]
-internal sealed record StoredTokenizer(
+internal sealed partial record StoredTokenizer(
     [property: Key(0)] string TypeName,
     [property: Key(1)] bool RemoveStopWords,
     [property: Key(2)] int NGramMin,
@@ -27,7 +27,7 @@ internal sealed record StoredTokenizer(
 /// fields, which is exactly what they did not have.
 /// </remarks>
 [MessagePackObject(AllowPrivate = true)]
-internal sealed record StoredDocument(
+internal sealed partial record StoredDocument(
     [property: Key(0)] string Id,
     [property: Key(1)] string Text,
     [property: Key(2)] Dictionary<string, string>? Fields,
@@ -36,13 +36,13 @@ internal sealed record StoredDocument(
 
 /// <summary>Wire format of a persisted sparse engine (versioned).</summary>
 [MessagePackObject(AllowPrivate = true)]
-internal sealed record StoredSparseIndex(
+internal sealed partial record StoredSparseIndex(
     [property: Key(0)] int Version,
     [property: Key(1)] List<StoredSparseEntry> Entries);
 
 /// <summary>Wire format of a single sparse document: the document plus its learned weights.</summary>
 [MessagePackObject(AllowPrivate = true)]
-internal sealed record StoredSparseEntry(
+internal sealed partial record StoredSparseEntry(
     [property: Key(0)] StoredDocument Document,
     [property: Key(1)] Dictionary<string, float> Weights);
 

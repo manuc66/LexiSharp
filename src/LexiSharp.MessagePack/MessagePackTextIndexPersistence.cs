@@ -45,28 +45,23 @@ public static class MessagePackTextIndexPersistence
     /// </summary>
     /// <remarks>
     /// <para>
-    /// <c>MessagePackSerializerOptions.Standard</c> carries MessagePack's <c>TrustedData</c>
-    /// settings: hash collision resistance off, and a decompression ceiling of
-    /// <see cref="int.MaxValue"/> for an LZ4 payload. Both are wrong for this type. The payload
+    /// MessagePack 4 made these the defaults, which is part of why this moved off 3.x: the payload
     /// holds <c>Dictionary&lt;string, string&gt;</c> fields whose keys are read straight out of the
     /// file, so colliding keys are a denial of service the reader performs on itself, and the
-    /// compressed length is a number the file chooses — a small payload may declare two gigabytes
-    /// of output.
+    /// resolver now materializes hash-based collections with a flooding-resistant comparer where
+    /// 3.x needed <c>MessagePackSecurity.UntrustedData</c> to get one. That setting also capped
+    /// LZ4 decompression at 64 MB; <c>WithLz4BlockArray</c> keeps exactly that cap, and a test
+    /// pins it so a changed default cannot silently reopen the decompression bomb.
     /// </para>
     /// <para>
-    /// Nothing in the API says where a file came from, so the reading side pays for the safer
-    /// configuration: SipHash over the keys it materializes, and a 64 MB ceiling on decompressed
-    /// output. Writing is unaffected — the wire format does not change, and an index saved by an
-    /// earlier build still loads.
+    /// The envelope is still the v3 one, so a file saved by an earlier build loads unchanged.
     /// </para>
     /// <para>
     /// Internal so the tests can pin the settings rather than assert them through a side effect.
     /// </para>
     /// </remarks>
     internal static readonly MessagePackSerializerOptions SerializerOptions =
-        MessagePackSerializerOptions.Standard
-            .WithCompression(MessagePackCompression.Lz4BlockArray)
-            .WithSecurity(MessagePackSecurity.UntrustedData);
+        MessagePackSerializerOptions.Default.WithLz4BlockArray();
 
     /// <summary>Serializes the index to the stream.</summary>
     public static void Save(InMemoryTextIndex index, Stream stream)

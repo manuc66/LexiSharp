@@ -26,9 +26,25 @@ public sealed class MessagePackValidationTests
     private static byte[] Pack<T>(T value)
     {
         using var stream = new MemoryStream();
-        MessagePackSerializer.Serialize(stream, value, MessagePackTextIndexPersistence.SerializerOptions);
+        MessagePackSerializer.Serialize(stream, value, PermissiveOptions);
         return stream.ToArray();
     }
+
+    /// <summary>
+    /// Options for building malformed payloads.
+    /// </summary>
+    /// <remarks>
+    /// MessagePack 4 refuses to <em>write</em> nil into a non-nullable member with the production
+    /// options, which is the behaviour these fixtures need to bypass: the point is that a payload
+    /// from elsewhere can carry the nil, and the load side must reject it. Validation stays on for
+    /// the read, so the assertion still covers the path it names.
+    /// </remarks>
+    private static readonly MessagePackSerializerOptions PermissiveOptions =
+        new MessagePackSerializerOptions(
+            new MessagePackFormatterResolver(MessagePackFormatterFactory.Default)
+            {
+                ValidateNullableAnnotations = false,
+            }).WithLz4BlockArray();
 
     [Fact]
     public void TextIndexLoad_NilPayloadThrowsInvalidOperationException()

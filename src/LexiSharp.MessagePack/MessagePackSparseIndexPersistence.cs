@@ -35,28 +35,17 @@ public static class MessagePackSparseIndexPersistence
     /// </summary>
     /// <remarks>
     /// <para>
-    /// <c>MessagePackSerializerOptions.Standard</c> carries MessagePack's <c>TrustedData</c>
-    /// settings: hash collision resistance off, and a decompression ceiling of
-    /// <see cref="int.MaxValue"/> for an LZ4 payload. Both are wrong for this type. The payload
-    /// holds <c>Dictionary&lt;string, string&gt;</c> fields whose keys are read straight out of the
-    /// file, so colliding keys are a denial of service the reader performs on itself, and the
-    /// compressed length is a number the file chooses — a small payload may declare two gigabytes
-    /// of output.
-    /// </para>
-    /// <para>
-    /// Nothing in the API says where a file came from, so the reading side pays for the safer
-    /// configuration: SipHash over the keys it materializes, and a 64 MB ceiling on decompressed
-    /// output. Writing is unaffected — the wire format does not change, and an index saved by an
-    /// earlier build still loads.
+    /// Same contract as the text index' payload: the keys come from the file and the stream is
+    /// LZ4-compressed. MessagePack 4 is hardened by default here — a flooding-resistant comparer
+    /// for hash-based collections and a 64 MB decompression cap — so the options only have to
+    /// select the v3-compatible LZ4 envelope. A test pins the cap.
     /// </para>
     /// <para>
     /// Internal so the tests can pin the settings rather than assert them through a side effect.
     /// </para>
     /// </remarks>
     internal static readonly MessagePackSerializerOptions SerializerOptions =
-        MessagePackSerializerOptions.Standard
-            .WithCompression(MessagePackCompression.Lz4BlockArray)
-            .WithSecurity(MessagePackSecurity.UntrustedData);
+        MessagePackSerializerOptions.Default.WithLz4BlockArray();
 
     /// <summary>Serializes the engine to the stream.</summary>
     public static void Save(SparseTextSearchEngine engine, Stream stream)
