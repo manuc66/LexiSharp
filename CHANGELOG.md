@@ -1,10 +1,16 @@
-## [1.3.2] — 2026-12-11
+## [1.4.0] — 2026-12-11
 
 ### Added
 
 - **`PersistentEmbeddingCache.TryGetTextEmbedding` and `SetTextEmbedding`.** A caller can now read a
   cached vector without computing it, and store a vector computed elsewhere (for example by a batch
   encoder) so the next call returns it. Both share the existing role-aware key and write throttle.
+
+### Fixed
+
+- **Vulnerable transitive dependency in the Blazor WASM demo** (CVE-2026-136568): upgraded
+  `Microsoft.AspNetCore.Components.WebAssembly` and its dev server to 10.0.16. The 10.0.15 line pulls
+  `Microsoft.Extensions.Validation` 10.0.15, which NuGet audit rejects, so a Release build failed.
 
 ## [1.3.1] — 2026-11-30
 
