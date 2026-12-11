@@ -48,6 +48,9 @@ on:
     - cron: '23 5 * * 1'
   workflow_dispatch:
   push:
+    # Branches only: a tag push matches these paths too, and re-running a six-minute replay
+    # on the tag both wasted a runner and raced the publish gate (see publish.yml).
+    branches: [ main ]
     paths:
       - 'src/**'
       - 'bench/LexiSharp.Eval/**'

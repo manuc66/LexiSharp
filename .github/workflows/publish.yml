@@ -25,7 +25,24 @@ jobs:
           # Only the latest check run per job is considered: retried jobs keep
           # their older failed/skipped runs, which must not block the release.
           checks=$(gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/check-runs?per_page=100" --jq '.check_runs')
-          echo "$checks" | jq -e 'length > 0' > /dev/null || { echo "No CI check runs found for ${{ github.sha }}"; exit 1; }
+
+          # A tag push re-evaluates every workflow whose trigger matches, and a path filter
+          # matches a tag as readily as a branch. The workflows that did this registered new
+          # check runs on this very commit seconds after the tag landed, so the gate raced
+          # itself: the v1.4.0 publish failed with "CI checks not all green" because
+          # "Pinned reference" and "Real exports (linux-x64)" were still in progress, then
+          # both went green a minute later. Those runs re-check a commit whose CI had already
+          # passed; only the runs that could have gated the commit belong in the decision.
+          # The trigger side is fixed too (evaluation-reference.yml and onnx-compatibility.yml
+          # are now branch-only); this filter is what keeps a future trigger from reopening it.
+          #
+          # Cutting at this run's start keeps the retry rule above intact: a job retried
+          # before the tag has every one of its runs on the earlier side of that instant, so
+          # the max-id pick still finds its success.
+          run_started='${{ github.run_started_at }}'
+          checks=$(echo "$checks" | jq --arg since "$run_started" '[.[] | select(.started_at < $since)]')
+          echo "$checks" | jq -e 'length > 0' > /dev/null \
+            || { echo "No CI check runs started before $run_started for ${{ github.sha }}"; exit 1; }
           latest=$(echo "$checks" | jq 'group_by(.name) | map(max_by(.id))')
 
           # These jobs must exist and must have succeeded on the tagged commit. Keep this list in

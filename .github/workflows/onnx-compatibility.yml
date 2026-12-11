@@ -10,6 +10,10 @@ on:
     - cron: '23 4 * * 1'   # Mondays, before the pinned-reference replay
   workflow_dispatch:
   push:
+    # Branches only. Without this the path filter also matches a tag push, so a release
+    # re-ran this job on a commit whose CI had already passed, and the new in-progress
+    # check run raced the publish gate in publish.yml.
+    branches: [ main ]
     paths:
       - 'src/LexiSharp.Onnx/**'
       - 'tests/LexiSharp.Onnx.Tests/**'
