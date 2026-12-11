@@ -8,6 +8,10 @@
   in the dependency graph — `MessagePack.LZ4` brings native LZ4 binaries (x64 and arm64, no x86 and no
   WebAssembly), and a consumer that also references `MessagePack` 3.x directly is unified onto 4.x and
   must migrate its own serialization code.
+- **`OnnxInferenceScheduler` runs inference on its dedicated worker thread.** The worker awaited the
+  queue, and an await gives the `LongRunning` thread back, so every inference ran as a ThreadPool
+  continuation; when the pool was busy it started seconds late. The worker now blocks on the queue on
+  its own thread, which is what "dedicated workers" was already documented to mean. No API change.
 
 ## [1.4.0] — 2026-12-11
 

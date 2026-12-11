@@ -9,16 +9,35 @@ public sealed class OnnxInferenceSchedulerTests
     /// How long a scheduling step may take before the test calls it a hang.
     /// </summary>
     /// <remarks>
-    /// This is not a latency budget. The scheduler parks its worker on the channel with
-    /// <c>await</c>, so every item it runs is a continuation that needs a ThreadPool thread, and
-    /// on a CI runner that pool also carries the rest of this suite. A continuation queued behind
-    /// other work can wait seconds for a thread, which is why the previous form failed for load
-    /// rather than for behaviour: <c>started.Wait(5s)</c> returned false on #123 and #129, and a
-    /// cancellation lost a race against <c>Task.Delay(1s)</c> on main. The timeout here only has
-    /// to separate "eventually" from "never"; the ordering assertions below are what pin the
-    /// contract.
+    /// This is not a latency budget. The scheduler's worker is a dedicated thread, and
+    /// <see cref="WorkRunsOnTheDedicatedWorkerThreadNotTheThreadPool"/> pins that; what can still
+    /// be slow is the test's own continuation on a loaded CI runner, where the pool injects
+    /// threads at about one per second once it is saturated. The guard only has to separate
+    /// "eventually" from "never"; the ordering assertions below are what pin the contract.
     /// </remarks>
     private static readonly TimeSpan HangTimeout = TimeSpan.FromSeconds(30);
+
+    [Fact]
+    public async Task WorkRunsOnTheDedicatedWorkerThreadNotTheThreadPool()
+    {
+        // The regression this pins: an async worker loop returns its dedicated thread at the
+        // first await, so every item then runs as a ThreadPool continuation and a saturated pool
+        // delays inference by seconds - on CI it was thirty. An item buffered before the worker
+        // parks would hide that, so the assertion is on the thread, not on the timing.
+        using var scheduler = new OnnxInferenceScheduler(1, 1);
+        var observed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        Task<int> work = scheduler.EnqueueAsync(
+            () =>
+            {
+                observed.SetResult(Thread.CurrentThread.IsThreadPoolThread);
+                return 1;
+            },
+            CancellationToken.None);
+
+        Assert.False(await observed.Task.WaitAsync(HangTimeout));
+        Assert.Equal(1, await work);
+    }
 
     [Fact]
     public async Task CanceledQueuedWork_CompletesBeforeTheBusyWorkerIsReleased()

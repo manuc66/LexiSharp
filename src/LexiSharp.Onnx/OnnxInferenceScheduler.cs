@@ -23,8 +23,12 @@ internal sealed class OnnxInferenceScheduler : IDisposable
 
         _workers = new Task[workerCount];
 
+        // A blocking read on a LongRunning task, not an async loop: an async loop returns its
+        // thread at the first await and every item then runs as a ThreadPool continuation, so a
+        // busy pool (the test suite on a CI runner saturated it for over 30 seconds) delays
+        // inference by seconds. The dedicated thread the comment promises is the point.
         for (int i = 0; i < workerCount; i++)
-            _workers[i] = Task.Factory.StartNew(WorkerAsync, TaskCreationOptions.LongRunning).Unwrap();
+            _workers[i] = Task.Factory.StartNew(RunWorker, TaskCreationOptions.LongRunning);
     }
 
     public async Task<T> EnqueueAsync<T>(Func<T> work, CancellationToken cancellationToken)
@@ -84,10 +88,18 @@ internal sealed class OnnxInferenceScheduler : IDisposable
         Task.WaitAll(_workers);
     }
 
-    private async Task WorkerAsync()
+    private void RunWorker()
     {
-        await foreach (WorkItem item in _channel.Reader.ReadAllAsync().ConfigureAwait(false))
-            item.Run();
+        ChannelReader<WorkItem> reader = _channel.Reader;
+
+        // Blocking is deliberate here: this method owns a dedicated thread until the channel
+        // completes, and the item it runs is a synchronous model call that would block a pool
+        // thread for the same duration anyway.
+        while (reader.WaitToReadAsync().AsTask().GetAwaiter().GetResult())
+        {
+            while (reader.TryRead(out WorkItem item))
+                item.Run();
+        }
     }
 
     private readonly record struct WorkItem(Action Run);
