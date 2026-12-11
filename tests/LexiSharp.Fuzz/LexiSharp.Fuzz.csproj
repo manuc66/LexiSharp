@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    SharpFuzz harness: one console entry point per target, selected by the first argument. It is
+    not a test project and is never run by `dotnet test` - the workflow builds it, rewrites the
+    assembly with `sharpfuzz`, and lets afl-fuzz drive it. A crash is an input file, not a red
+    test, which is why this lives outside the suite: the segment reader parses hostile bytes and
+    an in-process property test would take the whole runner down with it.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>LexiSharp.Fuzz</RootNamespace>
+    <AssemblyName>LexiSharp.Fuzz</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="SharpFuzz" Version="2.3.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/LexiSharp/LexiSharp.csproj" />
+  </ItemGroup>
+
+</Project>
