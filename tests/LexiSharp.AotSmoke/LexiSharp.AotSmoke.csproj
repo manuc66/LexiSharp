@@ -21,10 +21,15 @@
       ILC and the runtime pack it compiles against must be the same version: the compiler's
       targets locate the framework assemblies by that number, and a mismatch fails with
       "The PrivateSdkAssemblies ItemGroup is required for _ComputeAssembliesToCompileToNative",
-      which names neither version. 10.0.14 is the version NuGet flags (NU1903, high), so both
-      move together to 10.0.15.
+      which names neither version. This pin decides two things the dependency graph reports:
+      the runtime packs (Microsoft.NETCore.App.Runtime / Microsoft.AspNetCore.App.Runtime) and
+      the ILC version. 10.0.15 carried the fixes for the earlier round, and the eight ASP.NET
+      Core and six .NET runtime advisories below 10.0.16 (CVE-2026-133284..CVE-2026-136581)
+      are what moved this to 10.0.16; a stale pin here is a stale smoke binary, not a stale
+      library. Runtime packs are not PackageReferences, so NuGet audit does not see them and
+      only Dependabot reports the gap.
     -->
-    <RuntimeFrameworkVersion>10.0.15</RuntimeFrameworkVersion>
+    <RuntimeFrameworkVersion>10.0.16</RuntimeFrameworkVersion>
   </PropertyGroup>
 
   <ItemGroup>
