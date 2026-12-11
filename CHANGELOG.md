@@ -1,3 +1,14 @@
+## [1.5.0] — 2026-12-11
+
+### Changed
+
+- **`LexiSharp.MessagePack` moves to MessagePack 4.1.1.** The wire format does not move with it: the
+  LZ4 envelope is still the v3 one, so an index or a sparse engine saved by an earlier build loads
+  unchanged, and two committed fixtures written by 1.4.0 pin that rather than assert it. The cost is
+  in the dependency graph — `MessagePack.LZ4` brings native LZ4 binaries (x64 and arm64, no x86 and no
+  WebAssembly), and a consumer that also references `MessagePack` 3.x directly is unified onto 4.x and
+  must migrate its own serialization code.
+
 ## [1.4.0] — 2026-12-11
 
 ### Added
