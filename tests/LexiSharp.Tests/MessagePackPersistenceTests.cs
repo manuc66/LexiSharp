@@ -242,15 +242,36 @@ public class MessagePackPersistenceTests
     public void Load_TreatsThePayloadAsUntrusted()
     {
         // A saved index carries dictionary keys read straight out of the file (`Fields`,
-        // `TextFields`) and arrives LZ4-compressed. MessagePack's own "trusted" configuration caps
-        // decompression at int.MaxValue and hashes with the framework comparer, which an attacker
-        // can collide on purpose; the "untrusted" one caps at 64 MB and hashes with SipHash. A file
-        // this library wrote deserves the same treatment as one it did not, because nothing in the
-        // API says where it came from.
-        var security = MessagePackTextIndexPersistence.SerializerOptions.Security;
+        // `TextFields`) and arrives LZ4-compressed. MessagePack 4 supplies both guards this needs
+        // by default — a flooding-resistant comparer and a 64 MB decompression cap — but a default
+        // is exactly what the next major is free to change, so pin both here. The cap must stay
+        // the one v3's UntrustedData used: every file already on disk was written under it, and a
+        // larger one would let a small payload declare gigabytes of output.
+        var options = MessagePackTextIndexPersistence.SerializerOptions;
+        var lz4 = Assert.IsType<Lz4BlockArrayProcessor>(options.MessageProcessor);
 
-        Assert.True(security.HashCollisionResistant);
-        Assert.Equal(64 * 1024 * 1024, security.MaximumDecompressedSize);
+        Assert.Equal(64 * 1024 * 1024, lz4.MaxDecompressedSize);
+        Assert.True(options.Resolver.HashFloodingResistant);
+    }
+
+    [Fact]
+    public void Load_ReadsAnIndexWrittenByMessagePack3()
+    {
+        // The fixture was written by 1.4.0 (MessagePack 3.1.12). v4 claims the wire format is
+        // unchanged, including the LZ4 envelope; a migration that only round-trips within one
+        // process would not show that, because both sides would use the new writer.
+        using var stream = File.OpenRead(
+            Path.Combine(AppContext.BaseDirectory, "TestData", "messagepack", "v3-text-index.bin"));
+
+        var reloaded = MessagePackTextIndexPersistence.Load(stream);
+
+        Assert.Equal(3, reloaded.Count);
+        Assert.True(reloaded.TryGetDocument("1", out var document));
+        Assert.Equal("the search engine uses BM25 to rank the results", document!.Text);
+        Assert.Equal("Engine", document.Fields!["title"]);
+        Assert.Equal("high", document.Fields["priority"]);
+        Assert.Equal("tech", document.Category);
+        Assert.Equal(9, reloaded.DocumentLength("1"));
     }
 
     [Fact]
@@ -306,7 +327,7 @@ public class MessagePackPersistenceTests
         MessagePackSerializer.Serialize(
             stream,
             stored,
-            MessagePackSerializerOptions.Standard.WithCompression(MessagePackCompression.Lz4BlockArray));
+            MessagePackSerializerOptions.Default.WithLz4BlockArray());
         stream.Position = 0;
 
         var reloaded = MessagePackTextIndexPersistence.Load(stream);
@@ -330,7 +351,7 @@ public class MessagePackPersistenceTests
         MessagePackSerializer.Serialize(
             stream,
             stored,
-            MessagePackSerializerOptions.Standard.WithCompression(MessagePackCompression.Lz4BlockArray));
+            MessagePackSerializerOptions.Default.WithLz4BlockArray());
         stream.Position = 0;
 
         Assert.Throws<NotSupportedException>(() => MessagePackTextIndexPersistence.Load(stream));

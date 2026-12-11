@@ -1,6 +1,7 @@
 using LexiSharp.Core;
 using LexiSharp.Indexing;
 using LexiSharp.MessagePack;
+using MessagePack;
 using Xunit;
 
 namespace LexiSharp.Tests;
@@ -151,11 +152,31 @@ public class MessagePackSparseIndexPersistenceTests
     public void Load_TreatsThePayloadAsUntrusted()
     {
         // Same contract as the text index' payload: keys come from the file and the stream is
-        // LZ4-compressed, so the bounded, collision-resistant configuration is the one to read with.
-        var security = MessagePackSparseIndexPersistence.SerializerOptions.Security;
+        // LZ4-compressed. MessagePack 4 enables both guards by default, and both are pinned here
+        // because that is what the next major is free to change.
+        var options = MessagePackSparseIndexPersistence.SerializerOptions;
+        var lz4 = Assert.IsType<Lz4BlockArrayProcessor>(options.MessageProcessor);
 
-        Assert.True(security.HashCollisionResistant);
-        Assert.Equal(64 * 1024 * 1024, security.MaximumDecompressedSize);
+        Assert.Equal(64 * 1024 * 1024, lz4.MaxDecompressedSize);
+        Assert.True(options.Resolver.HashFloodingResistant);
+    }
+
+    [Fact]
+    public void Load_ReadsAnEngineWrittenByMessagePack3()
+    {
+        // Written by 1.4.0 (MessagePack 3.1.12); see the text index' equivalent test for why a
+        // same-process roundtrip cannot show this.
+        using var stream = File.OpenRead(
+            Path.Combine(AppContext.BaseDirectory, "TestData", "messagepack", "v3-sparse-index.bin"));
+
+        var restored = MessagePackSparseIndexPersistence.Load(
+            stream, new StubSparseProvider(_ => new Dictionary<string, float> { ["apple"] = 1f, ["red"] = 1f }));
+
+        Assert.Equal(3, restored.Count);
+        Assert.Equal(
+            new Dictionary<string, float> { ["apple"] = 1.5f, ["red"] = 1f },
+            restored.Export().Single(entry => entry.Document.Id == "1").Weights);
+        Assert.Equal("fruit", restored.Export().Single(entry => entry.Document.Id == "1").Document.Fields!["kind"]);
     }
 
     [Fact]
