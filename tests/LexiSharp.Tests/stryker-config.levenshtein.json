@@ -1,0 +1,22 @@
+{
+  "stryker-config": {
+    "project": "LexiSharp.csproj",
+    "mutate": [
+      "**/LevenshteinDistance.cs"
+    ],
+    "test-case-filter": "FullyQualifiedName~Levenshtein",
+    "configuration": "Release",
+    "concurrency": 2,
+    "additional-timeout": 30000,
+    "reporters": [
+      "html",
+      "json",
+      "progress"
+    ],
+    "thresholds": {
+      "high": 90,
+      "low": 85,
+      "break": 80
+    }
+  }
+}
