@@ -5,29 +5,34 @@ name: Mutation testing
 # cost is per mutant and each one replays the tests that cover it. A weekly run is the honest
 # cadence until the scope has been measured to fit.
 #
-# Scope lives in tests/LexiSharp.Tests/stryker-config.json. It is Bm25Scorer.cs today, with the
-# test set narrowed to the BM25 and RankedTextSearchEngine suites - the ones that actually cover
-# the scorer. That pair was measured at 3m38s (376 mutants, 301 tests), so the hour has room to
-# grow one module at a time (Ranking, then Adaptive).
+# Two scopes, one config each, because they have different baselines and different owners:
+#   bm25        Ranking/Bm25Scorer.cs with the BM25 and RankedTextSearchEngine suites
+#   levenshtein Similarity/LevenshteinDistance.cs with the Levenshtein tests (examples + properties)
+# Both were measured at about three and a half minutes, so the matrix fits inside the hour with
+# room to grow one module at a time (Ranking, then Adaptive).
 #
-# The filtered set is also what keeps the slow and hostile tests out. The one that forced this:
-# SynchronizedTextSearchEngineTests runs 100_000 concurrent searches, and under Stryker's
+# The filtered test set is also what keeps the slow and hostile tests out. The one that forced
+# this: SynchronizedTextSearchEngineTests runs 100_000 concurrent searches, and under Stryker's
 # coverage instrumentation it does not finish - a testhost sat inside it for over twenty minutes
 # with 364 threads. Coverage analysis runs *every* selected test once before any mutant is
 # tested, so a single test like that dominates the whole run.
 #
-# Baselines, measured on 2026-12-12: official score 52.85% (100 of 376 mutants are not covered
-# by the filtered set, and Stryker counts those as undetected), 77.3% on the 216 covered mutants.
-# The break at 45 is a regression canary just under the official number, not a quality bar:
-# broadening the test set raises the official score, losing coverage here lowers it.
+# Baselines, measured on 2026-12-12:
+#   bm25        official 52.85% (100 of 376 mutants are not covered by the filtered set, and
+#               Stryker counts those as undetected), 77.3% on the 216 covered mutants.
+#               break 45.
+#   levenshtein official 88.51% (77 of 87 covered mutants killed), break 80. The survivors are
+#               boundary cases the generators rarely reach: a pair of length exactly 64, equal
+#               lengths for the swap, and loop bounds.
+# A break is a regression canary just under the official number, not a quality bar: broadening
+# the test set raises the official score, losing coverage lowers it.
 #
-# The first run's survivors were consumed rather than filed: seven tests in
+# The first BM25 run's survivors were consumed rather than filed: seven tests in
 # Bm25ScorerMutationGapsTests kill the ones that were real gaps (the idf constant, the weighted
 # multiply, the table cache key, the argument guards), and the run after them scored 52.85%.
 #
 # Read the JSON/HTML report in the artifact. A survivor is the finding, not a failure: either a
-# test is missing, or the mutant is equivalent (the four surviving string mutants are exception
-# messages no test asserts) and should be listed in ignore-mutations.
+# test is missing, or the mutant is equivalent and should be listed in ignore-mutations.
 on:
   schedule:
     - cron: '17 3 * * 0'   # Sunday, 03:17 UTC - away from the weekday CI queue
@@ -42,9 +47,17 @@ env:
 
 jobs:
   stryker:
-    name: Mutation score (scheduled)
+    name: Mutation score (${{ matrix.scope }})
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - scope: bm25
+            config: stryker-config.json
+          - scope: levenshtein
+            config: stryker-config.levenshtein.json
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -61,6 +74,7 @@ jobs:
         working-directory: tests/LexiSharp.Tests
         run: >
           dotnet stryker
+          --config-file "${{ matrix.config }}"
           --output "$RUNNER_TEMP/stryker"
           --log-to-file
 
@@ -70,7 +84,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: mutation-report
+          name: mutation-report-${{ matrix.scope }}
           path: ${{ runner.temp }}/stryker
           if-no-files-found: warn
           retention-days: 30
