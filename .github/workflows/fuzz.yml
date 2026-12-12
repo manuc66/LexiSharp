@@ -55,6 +55,17 @@ jobs:
       - name: Fuzz for five minutes
         run: ./scripts/fuzz.sh "${{ matrix.target }}" 300
 
+      # AFL names its outputs id:000000,time:0,... and upload-artifact rejects the colon, so the
+      # findings travel as one tarball. Unpacked, crashes/ is the directory to read.
+      - name: Package findings
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/findings"
+          if [ -d "artifacts/fuzz/${{ matrix.target }}" ]; then
+            tar -czf "$RUNNER_TEMP/findings/fuzz-${{ matrix.target }}.tar.gz" \
+              -C "artifacts/fuzz/${{ matrix.target }}" .
+          fi
+
       # Always: a run that crashes says so through the corpus AFL kept, and a run that finds
       # nothing still leaves the queue it explored.
       - name: Upload findings
@@ -62,6 +73,6 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fuzz-${{ matrix.target }}
-          path: artifacts/fuzz/${{ matrix.target }}
+          path: ${{ runner.temp }}/findings/fuzz-${{ matrix.target }}.tar.gz
           if-no-files-found: warn
           retention-days: 30
