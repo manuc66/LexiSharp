@@ -82,6 +82,32 @@ public class Bm25ScorerMutationGapsTests
     }
 
     [Fact]
+    public void WeightedTerm_ScalesTheScoreByItsWeight()
+    {
+        var index = Index(new SearchDocument("1", "alpha beta alpha"));
+        var plain = new Bm25Scorer();
+        var weighted = (Bm25Scorer)plain.WithTermWeights(
+            new Dictionary<string, double> { ["alpha"] = 2.0 });
+
+        // Multiplied, not divided: the unweighted case cannot tell the two apart because the weight
+        // is 1, which is why this needs a weighted scorer to pin it.
+        Assert.Equal(2 * plain.Score("1", ["alpha"], index), weighted.Score("1", ["alpha"], index), 10);
+    }
+
+    [Fact]
+    public void WithTermWeights_RejectsNegativeAndNonFiniteWeights()
+    {
+        var scorer = new Bm25Scorer();
+
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            scorer.WithTermWeights(new Dictionary<string, double> { ["alpha"] = -1.0 }));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            scorer.WithTermWeights(new Dictionary<string, double> { ["alpha"] = double.NaN }));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            scorer.WithTermWeights(new Dictionary<string, double> { ["alpha"] = double.PositiveInfinity }));
+    }
+
+    [Fact]
     public void Score_RejectsNullArguments()
     {
         var index = Index(new SearchDocument("1", "alpha"));
