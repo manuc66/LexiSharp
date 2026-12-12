@@ -1,0 +1,67 @@
+name: Fuzzing
+
+# SharpFuzz + AFL++: the tests assert what the code does with valid input; this asks what it does
+# with input it was never shown. The two targets are the untrusted entry points: the query parser
+# (text) and the segment reader (binary). Both are documented to fail in exactly one way - the
+# parser never rejects, the reader throws InvalidDataException - so anything else that escapes is
+# a finding by construction.
+#
+# Weekly rather than per pull request: a five-minute session finds new paths only until the corpus
+# has explored the input space, and both targets are stable enough that the useful signal is a
+# regression, not a first discovery. The corpus lives in tests/LexiSharp.Fuzz/Testcases and is
+# versioned: a crash that has been fixed belongs there, so the next run starts past it.
+#
+# Out of process on purpose. A mutant input that kills the runtime is a file in findings/crashes,
+# not a dead test runner; that is also why the harness is a console app and not a test project.
+on:
+  schedule:
+    - cron: '43 4 * * 6'   # Saturday, 04:43 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  DOTNET_NOLOGO: 1
+
+jobs:
+  afl:
+    name: Fuzz (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - query-parser
+          - segment-reader
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
+      # No dotnet-version here on purpose: setup-dotnet installs the version it is
+      # given *as well as* the one in global.json, so naming one leaves the float.
+
+      - name: Install AFL++ and SharpFuzz
+        # Both pinned by name/version: an evolving fuzzer would make last week's crash
+        # unreproducible, and the point of the corpus is that a finding can be replayed.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends afl++
+          dotnet tool install --global SharpFuzz.CommandLine --version 2.3.0
+          echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
+
+      - name: Fuzz for five minutes
+        run: ./scripts/fuzz.sh "${{ matrix.target }}" 300
+
+      # Always: a run that crashes says so through the corpus AFL kept, and a run that finds
+      # nothing still leaves the queue it explored.
+      - name: Upload findings
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-${{ matrix.target }}
+          path: artifacts/fuzz/${{ matrix.target }}
+          if-no-files-found: warn
+          retention-days: 30

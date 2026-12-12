@@ -59,6 +59,10 @@
          the printed label drift from the code it describes. Nothing ships from bench/, so this is
          the same trade as the two above. -->
     <InternalsVisibleTo Include="LexiSharp.Benchmarks" />
+    <!-- The fuzz harness reads a segment from arbitrary bytes, and the reader is internal: the
+         only public entry point opens a file from a directory, which an in-memory fuzzer never
+         has. Nothing ships from tests/, so this is the same trade as the entries above. -->
+    <InternalsVisibleTo Include="LexiSharp.Fuzz" />
   </ItemGroup>
 
 </Project>
