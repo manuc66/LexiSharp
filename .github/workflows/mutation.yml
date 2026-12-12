@@ -2,20 +2,28 @@ name: Mutation testing
 
 # Coverage answers "did this line run"; mutation testing answers "would the tests notice if it
 # were wrong". This job is the second question, on a schedule rather than per pull request: the
-# cost is per mutant and each one replays the tests that cover it. Bm25Scorer.cs alone has ~380
-# mutants, so a weekly run is the honest cadence until the scope has been measured to fit.
+# cost is per mutant and each one replays the tests that cover it. A weekly run is the honest
+# cadence until the scope has been measured to fit.
 #
-# Scope lives in tests/LexiSharp.Tests/stryker-config.json, in one `mutate` glob. It starts with
-# Ranking/Bm25Scorer.cs and grows module by module (Ranking, then Adaptive) only as fast as the
-# job stays inside the hour.
+# Scope lives in tests/LexiSharp.Tests/stryker-config.json. It is Bm25Scorer.cs today, with the
+# test set narrowed to the BM25 and RankedTextSearchEngine suites - the ones that actually cover
+# the scorer. That pair was measured at 3m38s (376 mutants, 301 tests), so the hour has room to
+# grow one module at a time (Ranking, then Adaptive).
 #
-# The stress test SynchronizedTextSearchEngineTests is filtered out on purpose. It runs 100_000
-# concurrent searches; under Stryker's coverage instrumentation it does not finish, and its
-# Parallel.For grows the testhost to hundreds of threads. Found the hard way: a testhost stuck
-# there for over twenty minutes was what made the first probe look hung.
+# The filtered set is also what keeps the slow and hostile tests out. The one that forced this:
+# SynchronizedTextSearchEngineTests runs 100_000 concurrent searches, and under Stryker's
+# coverage instrumentation it does not finish - a testhost sat inside it for over twenty minutes
+# with 364 threads. Coverage analysis runs *every* selected test once before any mutant is
+# tested, so a single test like that dominates the whole run.
+#
+# Baselines, measured on 2026-12-12: official score 47.47% (110 of 376 mutants are not covered
+# by the filtered set, and Stryker counts those as undetected), 72.8% on the 206 covered mutants.
+# The break at 40 is a regression canary just under the official number, not a quality bar:
+# broadening the test set raises the official score, losing coverage here lowers it.
 #
 # Read the JSON/HTML report in the artifact. A survivor is the finding, not a failure: either a
-# test is missing, or the mutant is equivalent and the line should be listed in ignore-mutations.
+# test is missing, or the mutant is equivalent (the four surviving string mutants are exception
+# messages no test asserts) and should be listed in ignore-mutations.
 on:
   schedule:
     - cron: '17 3 * * 0'   # Sunday, 03:17 UTC - away from the weekday CI queue
