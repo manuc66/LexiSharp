@@ -16,10 +16,14 @@ name: Mutation testing
 # with 364 threads. Coverage analysis runs *every* selected test once before any mutant is
 # tested, so a single test like that dominates the whole run.
 #
-# Baselines, measured on 2026-12-12: official score 47.47% (110 of 376 mutants are not covered
-# by the filtered set, and Stryker counts those as undetected), 72.8% on the 206 covered mutants.
-# The break at 40 is a regression canary just under the official number, not a quality bar:
+# Baselines, measured on 2026-12-12: official score 52.85% (100 of 376 mutants are not covered
+# by the filtered set, and Stryker counts those as undetected), 77.3% on the 216 covered mutants.
+# The break at 45 is a regression canary just under the official number, not a quality bar:
 # broadening the test set raises the official score, losing coverage here lowers it.
+#
+# The first run's survivors were consumed rather than filed: seven tests in
+# Bm25ScorerMutationGapsTests kill the ones that were real gaps (the idf constant, the weighted
+# multiply, the table cache key, the argument guards), and the run after them scored 52.85%.
 #
 # Read the JSON/HTML report in the artifact. A survivor is the finding, not a failure: either a
 # test is missing, or the mutant is equivalent (the four surviving string mutants are exception
