@@ -1,10 +1,11 @@
 name: Fuzzing
 
 # SharpFuzz + AFL++: the tests assert what the code does with valid input; this asks what it does
-# with input it was never shown. The two targets are the untrusted entry points: the query parser
-# (text) and the segment reader (binary). Both are documented to fail in exactly one way - the
-# parser never rejects, the reader throws InvalidDataException - so anything else that escapes is
-# a finding by construction.
+# with input it was never shown. The three targets are the untrusted entry points: the query parser
+# (text), the segment reader (binary) and the MessagePack index loader (binary, its own format).
+# Each is documented to fail in exactly one way - the parser never rejects, the segment reader
+# throws InvalidDataException, the loader throws InvalidOperationException or NotSupportedException
+# - so anything else that escapes is a finding by construction.
 #
 # Weekly rather than per pull request: a five-minute session finds new paths only until the corpus
 # has explored the input space, and both targets are stable enough that the useful signal is a
@@ -36,6 +37,7 @@ jobs:
         target:
           - query-parser
           - segment-reader
+          - messagepack
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
