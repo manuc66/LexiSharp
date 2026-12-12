@@ -108,6 +108,38 @@ public class Bm25ScorerMutationGapsTests
     }
 
     [Fact]
+    public void WithTermWeights_RejectsNull()
+    {
+        Assert.Throws<ArgumentNullException>(() => new Bm25Scorer().WithTermWeights(null!));
+    }
+
+    [Fact]
+    public void WithTermWeights_AcceptsAZeroWeight()
+    {
+        var index = Index(new SearchDocument("1", "alpha beta"));
+        var zeroed = (Bm25Scorer)new Bm25Scorer()
+            .WithTermWeights(new Dictionary<string, double> { ["alpha"] = 0.0 });
+
+        // Zero is a valid weight - the term is ignored, not rejected - and it zeroes the idf rather
+        // than throwing on the boundary.
+        Assert.Equal(0.0, zeroed.Score("1", ["alpha"], index));
+    }
+
+    [Fact]
+    public void Explain_ScalesTheInverseDocumentFrequencyByTheWeight()
+    {
+        var index = Index(new SearchDocument("1", "alpha beta"));
+        var plain = new Bm25Scorer();
+        var weighted = (Bm25Scorer)plain.WithTermWeights(
+            new Dictionary<string, double> { ["alpha"] = 2.0 });
+
+        double unweighted = plain.Explain("1", ["alpha"], index).Terms[0].InverseDocumentFrequency;
+        double scaled = weighted.Explain("1", ["alpha"], index).Terms[0].InverseDocumentFrequency;
+
+        Assert.Equal(2 * unweighted, scaled, 12);
+    }
+
+    [Fact]
     public void Score_RejectsNullArguments()
     {
         var index = Index(new SearchDocument("1", "alpha"));
