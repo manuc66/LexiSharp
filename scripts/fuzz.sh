@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds, instruments and fuzzes one SharpFuzz target. Usage:
-#   scripts/fuzz.sh [query-parser|segment-reader] [budget-seconds]
+#   scripts/fuzz.sh [query-parser|segment-reader|messagepack] [budget-seconds]
 #
 # Requires afl-fuzz (apt install afl++) and the SharpFuzz.CommandLine tool:
 #   dotnet tool install --global SharpFuzz.CommandLine --version 2.3.0
@@ -14,9 +14,9 @@ target="${1:-query-parser}"
 budget="${2:-300}"
 
 case "$target" in
-    query-parser | segment-reader) ;;
+    query-parser | segment-reader | messagepack) ;;
     *)
-        echo "usage: $0 [query-parser|segment-reader] [budget-seconds]" >&2
+        echo "usage: $0 [query-parser|segment-reader|messagepack] [budget-seconds]" >&2
         exit 2
         ;;
 esac
@@ -34,14 +34,17 @@ command -v sharpfuzz >/dev/null \
 
 dotnet publish "$project" -c Release -o "$output"
 
-# Instrument the library, not the harness. SharpFuzz rewrites IL so a branch calls into the
-# coverage map; the map has to follow the code under test. Instrumenting only LexiSharp.Fuzz.dll
-# tells afl-fuzz where the harness went, which is every input and no finding.
-# Exclusions mirror SharpFuzz's own fuzz.ps1: the fuzzer runtime, the harness and the BCL.
-for assembly in "$output"/*.dll; do
-    case "$(basename "$assembly")" in
-        LexiSharp.Fuzz.dll | SharpFuzz*.dll | dnlib.dll | System.*.dll) continue ;;
-    esac
+# Instrument the code under test, and only the assembly that survives it. SharpFuzz rewrites IL
+# so a branch calls into the coverage map, and the map has to follow the library.
+#
+# LexiSharp.MessagePack.dll is deliberately absent. Instrumenting it aborts the harness at startup
+# (a fork server that dies with signal 6 before the first input), which is why the messagepack
+# target sees coverage from LexiSharp's index code only. It still detects a crash in the loader -
+# any exception the loader does not document escapes and the process dies - but its branches are
+# not coverage-guided. Splitting the harness per dependency set is the way to fix that, not
+# instrumenting a third-party stack that ships ready-to-run.
+for assembly in "$output/LexiSharp.dll"; do
+    [ -f "$assembly" ] || continue
     sharpfuzz "$assembly"
 done
 
