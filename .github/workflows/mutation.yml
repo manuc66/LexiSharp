@@ -5,11 +5,12 @@ name: Mutation testing
 # cost is per mutant and each one replays the tests that cover it. A weekly run is the honest
 # cadence until the scope has been measured to fit.
 #
-# Two scopes, one config each, because they have different baselines and different owners:
+# Three scopes, one config each, because they have different baselines and different owners:
 #   bm25        Ranking/Bm25Scorer.cs with the BM25 and RankedTextSearchEngine suites
 #   levenshtein Similarity/LevenshteinDistance.cs with the Levenshtein tests (examples + properties)
-# Both were measured at about three and a half minutes, so the matrix fits inside the hour with
-# room to grow one module at a time (Ranking, then Adaptive).
+#   drift       Adaptive/DriftMonitor.cs with the drift-monitor tests
+# Each was measured at under four minutes, so the matrix fits inside the hour with room to grow
+# one module at a time (Ranking, then Adaptive).
 #
 # The filtered test set is also what keeps the slow and hostile tests out. The one that forced
 # this: SynchronizedTextSearchEngineTests runs 100_000 concurrent searches, and under Stryker's
@@ -24,6 +25,11 @@ name: Mutation testing
 #   levenshtein official 88.51% (77 of 87 covered mutants killed), break 80. The survivors are
 #               boundary cases the generators rarely reach: a pair of length exactly 64, equal
 #               lengths for the swap, and loop bounds.
+#   drift       official 100% (71 of 71 mutants killed, string mutations ignored), break 90. The
+#               first run scored 58.23%: the option contract, the inclusive boundaries of the
+#               Page-Hinkley statistic and the observations ignored after a drift were untested.
+#               DriftMonitorMutationGapsTests closes them; its only string literals are exception
+#               messages, which is why string mutations are ignored rather than asserted.
 # A break is a regression canary just under the official number, not a quality bar: broadening
 # the test set raises the official score, losing coverage lowers it.
 #
@@ -58,6 +64,8 @@ jobs:
             config: stryker-config.json
           - scope: levenshtein
             config: stryker-config.levenshtein.json
+          - scope: drift
+            config: stryker-config.drift.json
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 

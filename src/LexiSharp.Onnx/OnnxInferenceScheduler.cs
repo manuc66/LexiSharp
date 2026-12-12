@@ -10,6 +10,7 @@ namespace LexiSharp.Onnx;
 internal sealed class OnnxInferenceScheduler : IDisposable
 {
     private readonly Channel<WorkItem> _channel;
+    private readonly SemaphoreSlim _work = new(0);
     private readonly Task[] _workers;
 
     public OnnxInferenceScheduler(int workerCount, int queueCapacity)
@@ -79,13 +80,23 @@ internal sealed class OnnxInferenceScheduler : IDisposable
             throw new ObjectDisposedException(nameof(OnnxTextEncoder));
         }
 
+        // The channel's own wake-up is a task, and a task completes on the ThreadPool: a worker
+        // blocking on it would wait for a pool thread to hand it the item, which is the dependency
+        // this class exists to avoid. The semaphore wakes the dedicated thread directly.
+        _work.Release();
+
         return await completion.Task.ConfigureAwait(false);
     }
 
     public void Dispose()
     {
         _channel.Writer.TryComplete();
+
+        // Wake the worker so it can observe the completion; without it a worker parked on the
+        // semaphore would wait forever and Task.WaitAll would never return.
+        _work.Release();
         Task.WaitAll(_workers);
+        _work.Dispose();
     }
 
     private void RunWorker()
@@ -94,11 +105,17 @@ internal sealed class OnnxInferenceScheduler : IDisposable
 
         // Blocking is deliberate here: this method owns a dedicated thread until the channel
         // completes, and the item it runs is a synchronous model call that would block a pool
-        // thread for the same duration anyway.
-        while (reader.WaitToReadAsync().AsTask().GetAwaiter().GetResult())
+        // thread for the same duration anyway. The semaphore, not the channel's task, is what
+        // parks and wakes it - see the release in EnqueueAsync.
+        while (true)
         {
+            _work.Wait();
+
             while (reader.TryRead(out WorkItem item))
                 item.Run();
+
+            if (reader.Completion.IsCompleted)
+                return;
         }
     }
 
