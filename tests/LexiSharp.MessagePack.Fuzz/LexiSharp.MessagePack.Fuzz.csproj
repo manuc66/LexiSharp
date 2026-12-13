@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The MessagePack harness lives apart from the parser/segment one because the two have different
+    dependency sets, and SharpFuzz rewrites the assemblies it is pointed at: mixing them meant the
+    parser harness loaded MessagePack at startup, and instrumenting LexiSharp.MessagePack.dll
+    aborted that process before the first input. Here the loader is the only dependency.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>LexiSharp.MessagePack.Fuzz</RootNamespace>
+    <AssemblyName>LexiSharp.MessagePack.Fuzz</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="SharpFuzz" Version="2.3.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/LexiSharp/LexiSharp.csproj" />
+    <ProjectReference Include="../../src/LexiSharp.MessagePack/LexiSharp.MessagePack.csproj" />
+  </ItemGroup>
+
+</Project>

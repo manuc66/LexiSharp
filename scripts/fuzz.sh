@@ -13,19 +13,36 @@ set -euo pipefail
 target="${1:-query-parser}"
 budget="${2:-300}"
 
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+# One harness per dependency set. The parser and segment reader live in one console app; the
+# MessagePack loader has its own, because it is the only target that references MessagePack and
+# SharpFuzz rewrites the assemblies it is pointed at.
 case "$target" in
-    query-parser | segment-reader | messagepack) ;;
+    query-parser | segment-reader)
+        project="$root/tests/LexiSharp.Fuzz"
+        entry="LexiSharp.Fuzz.dll"
+        assemblies=("LexiSharp.dll")
+        ;;
+    messagepack)
+        project="$root/tests/LexiSharp.MessagePack.Fuzz"
+        entry="LexiSharp.MessagePack.Fuzz.dll"
+        # LexiSharp.MessagePack.dll is deliberately absent. Instrumenting it aborts the process
+        # before the first input even when it is alone in the harness (a fork server crash with
+        # signal 6, measured), so the loader's own branches are not coverage-guided. The target
+        # still detects a crash in the loader - an undocumented exception escapes and the process
+        # dies - and the guidance comes from LexiSharp's index code, which a valid payload runs.
+        assemblies=("LexiSharp.dll")
+        ;;
     *)
         echo "usage: $0 [query-parser|segment-reader|messagepack] [budget-seconds]" >&2
         exit 2
         ;;
 esac
 
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-project="$root/tests/LexiSharp.Fuzz"
 corpus="$project/Testcases/$target"
-findings="$root/artifacts/fuzz/$target"
 output="$project/bin/fuzz"
+findings="$root/artifacts/fuzz/$target"
 
 command -v afl-fuzz >/dev/null \
     || { echo "afl-fuzz is required: apt install afl++" >&2; exit 1; }
@@ -34,17 +51,13 @@ command -v sharpfuzz >/dev/null \
 
 dotnet publish "$project" -c Release -o "$output"
 
-# Instrument the code under test, and only the assembly that survives it. SharpFuzz rewrites IL
-# so a branch calls into the coverage map, and the map has to follow the library.
-#
-# LexiSharp.MessagePack.dll is deliberately absent. Instrumenting it aborts the harness at startup
-# (a fork server that dies with signal 6 before the first input), which is why the messagepack
-# target sees coverage from LexiSharp's index code only. It still detects a crash in the loader -
-# any exception the loader does not document escapes and the process dies - but its branches are
-# not coverage-guided. Splitting the harness per dependency set is the way to fix that, not
-# instrumenting a third-party stack that ships ready-to-run.
-for assembly in "$output/LexiSharp.dll"; do
-    [ -f "$assembly" ] || continue
+# Instrument the code under test, and only the assemblies that survive it. SharpFuzz rewrites IL so
+# a branch calls into the coverage map, and the map has to follow the library. Third-party
+# assemblies are never instrumented: they ship ready-to-run, and rewriting their IL leaves an image
+# the host refuses to start.
+for name in "${assemblies[@]}"; do
+    assembly="$output/$name"
+    [ -f "$assembly" ] || { echo "missing $assembly after publish" >&2; exit 1; }
     sharpfuzz "$assembly"
 done
 
@@ -57,7 +70,7 @@ export AFL_I_DONT_CARE_ABOUT_MISSING_CRASHES=1
 set +e
 # -t 10s because .NET startup dwarfs a native target's; -m none because the CLR reserves far more
 # address space than AFL's default limit allows.
-timeout "$budget" afl-fuzz -i "$corpus" -o "$findings" -t 10000 -m none -- dotnet "$output/LexiSharp.Fuzz.dll" "$target"
+timeout "$budget" afl-fuzz -i "$corpus" -o "$findings" -t 10000 -m none -- dotnet "$output/$entry" "$target"
 status=$?
 set -e
 

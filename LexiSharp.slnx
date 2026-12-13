@@ -20,6 +20,7 @@
   <Folder Name="/tests/">
     <Project Path="tests/LexiSharp.AotSmoke/LexiSharp.AotSmoke.csproj" />
     <Project Path="tests/LexiSharp.Fuzz/LexiSharp.Fuzz.csproj" />
+    <Project Path="tests/LexiSharp.MessagePack.Fuzz/LexiSharp.MessagePack.Fuzz.csproj" />
     <Project Path="tests/LexiSharp.Onnx.Tests/LexiSharp.Onnx.Tests.csproj" />
     <Project Path="tests/LexiSharp.Tests/LexiSharp.Tests.csproj" />
   </Folder>
