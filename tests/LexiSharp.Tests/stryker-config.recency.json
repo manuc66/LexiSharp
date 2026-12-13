@@ -1,0 +1,25 @@
+{
+  "stryker-config": {
+    "project": "LexiSharp.csproj",
+    "mutate": [
+      "**/RecencyPolicy.cs"
+    ],
+    "test-case-filter": "FullyQualifiedName~RecencyPolicy",
+    "ignore-mutations": [
+      "string"
+    ],
+    "configuration": "Release",
+    "concurrency": 2,
+    "additional-timeout": 30000,
+    "reporters": [
+      "html",
+      "json",
+      "progress"
+    ],
+    "thresholds": {
+      "high": 100,
+      "low": 95,
+      "break": 90
+    }
+  }
+}
