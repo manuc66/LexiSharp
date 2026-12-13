@@ -84,3 +84,54 @@ would have been dropped without it.
 Builds on this host need `MSBUILDDISABLENODEREUSE=1 MSBuildEnableWorkloadResolver=false`, and the
 Postgres-backed suites run only with `POSTGRES_TEST_CONNECTION` set. Both are properties of the
 environment, not of the change, so neither belongs in the changelog.
+
+## Quality gates beyond CI
+
+CI answers "does it build, and do the examples pass". Three things it cannot answer on every pull
+request run on a schedule instead, because their cost is per mutant, per input or per case:
+
+- **Mutation testing** (Stryker, weekly) asks whether a test would notice a wrong operator. Four
+  scopes, one config each, in `tests/LexiSharp.Tests/stryker-config*.json`; the workflow matrix in
+  `.github/workflows/mutation.yml` runs them all and carries their baselines.
+- **Fuzzing** (SharpFuzz + AFL++, weekly) asks what the untrusted parsers do with input they were
+  never shown. Three targets: query parser, segment reader and the MessagePack loader.
+- **Properties** (FsCheck) run with the suite on every pull request; they are cheap.
+
+### Run them locally
+
+```bash
+dotnet tool restore
+cd tests/LexiSharp.Tests && dotnet stryker --config-file stryker-config.json
+./scripts/fuzz.sh query-parser 300        # needs afl++ and SharpFuzz.CommandLine
+```
+
+The fuzz script needs `afl-fuzz` (`apt install afl++`) and the pinned SharpFuzz tool
+(`dotnet tool install --global SharpFuzz.CommandLine --version 2.3.0`).
+
+### Adding a mutation scope
+
+1. Measure before choosing a threshold: a config with `break: 0` and a `test-case-filter` naming
+   the tests that cover the file. A file whose tests are all far away from the code reports
+   `NoCoverage`, which is a filter problem, not a score.
+2. Consume the survivors. A survivor is either a missing test or an equivalent mutant: the first
+   gets a test in a `*MutationGapsTests` file, the second an entry in `ignore-mutations` with the
+   reason in the workflow comment.
+3. Set `break` just under the measured score, never above it, and record the baseline and its date
+   in `.github/workflows/mutation.yml`.
+4. Four scopes is the ceiling. Each takes about four minutes; a fifth adds wall time without
+   adding signal.
+
+### Traps that each cost a day
+
+- **Do not switch branches while Stryker runs.** It mutates sources in place, so a `git checkout`
+  mid-run measures a different tree.
+- **Instrument the library, never a dependency.** Rewriting a ready-to-run assembly leaves an image
+  the host refuses to start: a fork server that dies with signal 6 before the first input.
+- **`LexiSharp.MessagePack.dll` cannot be instrumented at all**, even alone in its own harness. The
+  `messagepack` fuzz target still detects a loader crash, but it is not coverage-guided on the
+  loader's branches.
+- **The test host raises its ThreadPool minimum** (`tests/LexiSharp.Tests/TestThreadPool.cs`). The
+  suite blocks threads, and the default one-thread-per-second injection turned correct runs into
+  30-second timeouts in tests that only waited on a completed task.
+- **A survivor on an exception message is equivalent** until a test asserts the text. Ignore string
+  mutations rather than pinning prose.
