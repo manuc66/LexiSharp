@@ -27,7 +27,12 @@ case "$target" in
     messagepack)
         project="$root/tests/LexiSharp.MessagePack.Fuzz"
         entry="LexiSharp.MessagePack.Fuzz.dll"
-        assemblies=("LexiSharp.dll" "LexiSharp.MessagePack.dll")
+        # LexiSharp.MessagePack.dll is deliberately absent. Instrumenting it aborts the process
+        # before the first input even when it is alone in the harness (a fork server crash with
+        # signal 6, measured), so the loader's own branches are not coverage-guided. The target
+        # still detects a crash in the loader - an undocumented exception escapes and the process
+        # dies - and the guidance comes from LexiSharp's index code, which a valid payload runs.
+        assemblies=("LexiSharp.dll")
         ;;
     *)
         echo "usage: $0 [query-parser|segment-reader|messagepack] [budget-seconds]" >&2
