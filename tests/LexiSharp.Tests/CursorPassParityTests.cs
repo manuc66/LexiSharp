@@ -81,6 +81,53 @@ public class CursorPassParityTests
         }
     }
 
+    /// <summary>
+    /// The traversal walks the blocks its postings occupy rather than every block of the ordinal
+    /// space, so a term sitting in distant blocks — one on each side of a block boundary, one in the
+    /// middle and one in the corpus's partial last block, with a block in between holding none — is
+    /// where a skipped or revisited block would show. Everything else in this fixture is dense enough
+    /// to touch every block. Eight documents is the accumulation floor at this size, so the fixture
+    /// reaches the pass the test forces instead of declining to the per-document loop.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Scorers))]
+    public void BothPassesAgreeWhenThePostingsSkipBlocks(string scorerKind)
+    {
+        var documents = Enumerable.Range(0, Documents)
+            .Select(i => new SearchDocument(
+                $"doc-{i:D4}",
+                i is 5 or 63 or 64 or 127 or 200 or 300 or 350 or 399 ? "common rare rare" : "common"))
+            .ToList();
+
+        var index = new InMemoryTextIndex();
+        index.Index(documents);
+
+        // The floor is the accumulator's, and the engine checks it before the pass choice; a reach
+        // below it would decline to the per-document loop and the forced pass would never run.
+        Assert.True(
+            index.DocumentFrequency("rare") >= RankedTextSearchEngine.AccumulationThreshold(index.OrdinalSpace),
+            "the fixture must reach the accumulating path for the forced cursor pass to be in play");
+
+        var accumulated = new RankedTextSearchEngine(index, Build(scorerKind));
+        var cursor = new RankedTextSearchEngine(index, Build(scorerKind)) { ForcedPass = RankedTextSearchEngine.ScoringPass.Cursor };
+
+        foreach (string query in new[] { "rare", "rare common", "common" })
+        {
+            foreach (var options in new[]
+            {
+                new SearchOptions(Limit: 10),
+                new SearchOptions(Limit: 10, Offset: 3),
+                new SearchOptions(Limit: 400),
+            })
+            {
+                AssertSamePage(
+                    accumulated.Search(query, options),
+                    cursor.Search(query, options),
+                    $"{scorerKind} / sparse blocks / '{query}' / {options.Limit}+{options.Offset}");
+            }
+        }
+    }
+
     [Theory]
     [MemberData(nameof(Scorers))]
     public void BothPassesApplyTheSameFiltersAndExclusions(string scorerKind)

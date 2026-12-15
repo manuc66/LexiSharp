@@ -1,4 +1,6 @@
 
+using System.Numerics;
+
 namespace LexiSharp.Core;
 
 /// <summary>
@@ -125,10 +127,12 @@ internal interface IWeightFunction
 /// assert it rather than infer it from a matching ranking.
 /// </para>
 /// <para>
-/// Nothing here is allocated at corpus size: the cursor array is one <c>int</c> per query term, and
-/// the only per-document state is the sum being built. The price of that is the per-document scan of
-/// the cursors, which is why the engine takes this path when the corpus is large enough for the
-/// accumulator's fixed cost to matter and leaves small corpora on the term-at-a-time pass.
+/// Nothing here is allocated at corpus size, and the walk is proportional to the postings it is
+/// given: the cursor array is one <c>int</c> per query term, the score slots are one block wide, and
+/// the traversal jumps to the next block holding a posting instead of clearing every block of the
+/// ordinal space. The price of that is the per-block scan of the cursors, which is why the engine
+/// takes this path when the corpus is large enough for the accumulator's fixed cost to matter and
+/// leaves small corpora on the term-at-a-time pass.
 /// </para>
 /// </remarks>
 internal static class DocumentAtATime
@@ -158,21 +162,50 @@ internal static class DocumentAtATime
         // documents in ascending ordinal order, exactly as the cursor merge did, while letting a
         // later SIMD pass work on the per-document score slots. The cursor positions land on the
         // same entries the merge would have reached, so the two are interchangeable.
+        // The width of a block is also the width of the presence bitmap below, one bit per slot.
         const int BlockSize = 64;
 
-        int[] cursors = new int[terms];
+        // One int per query term: on the stack for any query a person types, and on the heap only
+        // for a machine-generated one. The cursors always start at zero, and the initializer is
+        // what makes that true rather than an assumption about the caller's buffer.
+        Span<int> cursors = terms <= 64 ? stackalloc int[terms] : new int[terms];
+
+        // One slot per document of a block, and one bit per slot saying whether it holds a score.
+        // The bitmap is the whole of a block's bookkeeping: a block costs a store to start and a
+        // trailing-zero walk to emit, whatever its width, so a block holding one document pays for
+        // one document rather than for sixty-four. Nothing clears the slots — a first touch writes,
+        // and the emit step zeroes what it read — which is what keeps a sparse query's cost
+        // proportional to the postings it walks instead of to the blocks it spans.
         Span<double> scores = stackalloc double[BlockSize];
-        Span<bool> has = stackalloc bool[BlockSize];
 
         int docCount = lengths.Length;
 
-        for (int baseOrd = 0; baseOrd < docCount; baseOrd += BlockSize)
+        // The traversal visits the blocks its postings hold, not the corpus's blocks. A block is the
+        // unit of the block-at-a-time walk, so clearing one is what lets a document in it be scored
+        // — and a block no term reaches holds no document to score, which is what makes skipping it
+        // exact rather than an optimisation that could miss one. Without the skip the pass cleared
+        // the whole ordinal space 64 entries at a time, so a query reaching three documents paid
+        // for every document in the corpus: the cost the traversal exists to avoid, paid in the
+        // pass chosen for sparse queries.
+        while (true)
         {
-            int blockEnd = Math.Min(baseOrd + BlockSize, docCount);
-            int blockSize = blockEnd - baseOrd;
+            int next = int.MaxValue;
 
-            scores.Slice(0, blockSize).Clear();
-            has.Slice(0, blockSize).Clear();
+            for (int t = 0; t < terms; t++)
+            {
+                int at = cursors[t];
+
+                if (at < postings[t].Count && postings[t].Ordinals[at] < next)
+                    next = postings[t].Ordinals[at];
+            }
+
+            if (next == int.MaxValue)
+                break; // every term's postings are exhausted
+
+            int baseOrd = next - (next % BlockSize);
+            int blockEnd = Math.Min(baseOrd + BlockSize, docCount);
+
+            ulong touched = 0;
 
             for (int t = 0; t < terms; t++)
             {
@@ -180,22 +213,21 @@ internal static class DocumentAtATime
                 int[] frequencies = postings[t].Frequencies;
                 int at = cursors[t];
 
-                while (at < ordinals.Length && ordinals[at] < baseOrd)
-                    at++;
-
                 while (at < ordinals.Length && ordinals[at] < blockEnd)
                 {
                     int ord = ordinals[at];
                     int idx = ord - baseOrd;
+                    ulong bit = 1UL << idx;
 
                     double contribution = weights[t].Weight(frequencies[at], lengths[ord]);
 
                     // First touch writes, later ones add — copied from the merge so a contribution
-                    // of zero keeps the document alive in the sink, exactly as before.
-                    if (!has[idx])
+                    // of zero keeps the document alive in the sink, exactly as before. The bit is
+                    // what makes a first touch a fact rather than an inference from score == 0.
+                    if ((touched & bit) == 0)
                     {
                         scores[idx] = contribution;
-                        has[idx] = true;
+                        touched |= bit;
                     }
                     else
                     {
@@ -208,10 +240,15 @@ internal static class DocumentAtATime
                 cursors[t] = at;
             }
 
-            for (int k = 0; k < blockSize; k++)
+            // Ascending slot order, which is ascending ordinal order: the sink sees the documents
+            // in the order the block walk produced them, so the offer order matches the merge's.
+            while (touched != 0)
             {
-                if (has[k])
-                    sink.Score(baseOrd + k, scores[k]);
+                int slot = BitOperations.TrailingZeroCount(touched);
+                touched &= touched - 1;
+
+                sink.Score(baseOrd + slot, scores[slot]);
+                scores[slot] = 0;
             }
         }
     }

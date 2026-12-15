@@ -1248,6 +1248,8 @@ that a traversal's bookkeeping would have to be nearly free to pay for itself on
 the cost of building the bounds, quantized weights, and any real corpus. The ceilings are on entries,
 not on time.
 
+## Cursor lane (`cursor`): a tail query's p50, p99 and allocation
+
 The accumulating pass walks the posting lists term at a time and folds them into a buffer as long as
 the ordinal space. That buffer is rented from `ArrayPool` and its recorded-flags array is cleared
 before every search, so the search pays a cost proportional to the **corpus** before it reads a
@@ -1343,7 +1345,59 @@ below the isolated clear at every size — by 3.1× at 1,000,000, where the clea
 the whole search — which is what a search that does not clear a corpus-sized buffer looks like. The
 allocation rises by **184 B** on a one-term query and **320 B** on a three-term one: a weight per
 term, a `PostingArrays` per term, a cursor array and the sink object — O(query) bytes, against a
-corpus-sized buffer that is rented (and was cleared) before.
+corpus-sized buffer that is rented (and was cleared) before. The per-term tables and the cursor
+array have since been pooled and stack-allocated, so what the pass adds now is the sink and the
+page; see [the block walk](#the-traversal-visits-only-the-blocks-its-postings-occupy).
+
+### The traversal visits only the blocks its postings occupy
+
+The block-at-a-time walk was still a walk of the *ordinal space*: it started at ordinal 0 and stepped
+one 64-document block at a time to the end of the corpus, clearing the block's 64 score slots and 64
+presence flags before discovering that a tail query holds nothing in most of them. At 10,000
+documents that is 157 blocks for a query reaching ten; at 100,000 it is 1,563, and the cost grew with
+the corpus while the postings did not.
+
+The walk now asks its cursors where the next posting is, jumps to that posting's block, and tracks
+presence in a 64-bit word rather than a flag span. A block costs a store to start and a
+trailing-zero walk to emit, whatever its width, and the slots it does not touch are never cleared —
+which is what makes the per-query cost follow the entries it reads instead of the blocks they span.
+What the sink is offered is unchanged, document for document and in the same ascending ordinal order,
+so the summation order, the ties and the page stay the ones the parity tests assert.
+
+| Corpus | Query | df | Before `p50` | After `p50` | Before alloc | After alloc |
+|---:|---|---:|---:|---:|---:|---:|
+| 10,000 | `w3000x` | 10 | 15.54 µs | **1.94 µs** | 408 B | **264 B** |
+| 10,000 | `w1000x` | 33 | 17.40 µs | **2.65 µs** | 408 B | **264 B** |
+| 100,000 | `w20000x` | 9 | 106.64 µs | **1.64 µs** | 408 B | **264 B** |
+| 100,000 | `w10000x` | 26 | 112.45 µs | **2.49 µs** | 408 B | **264 B** |
+| 100,000 | `w3000x` | 111 | 126.54 µs | **8.30 µs** | 408 B | **264 B** |
+| 100,000 | `w1000x` | 367 | 137.00 µs | **19.67 µs** | 408 B | **264 B** |
+
+Measured 2026-12-16 on this host, alternating the two builds at a one-minute load of 1.2–2.5: the
+before column is `a8e3861`, the after column this tree, both through `SearchInto` at `Limit: 10` with
+the allocation from `GC.GetAllocatedBytesForCurrentThread` over 5,000 warmed calls and the `p50` of
+seven timed rounds (20,000 calls a round at 10,000 documents, 2,000 at 100,000). A second pass at
+load 12.3 read the same allocations and the same margins on the minima (15.94 → 2.21 µs at 10,000 /
+df 10, 113.52 → 2.94 µs at 100,000 / df 9). The df 1 and df 3 queries are left out because both
+builds take the per-document loop below the accumulation floor and read 512 B and ~1 µs either way —
+the control that what moved is the traversal, not the page. The gap widens with the corpus (8.4× at
+10,000 / df 10, 67× at 100,000 / df 9) because the walk this removes is the one that grew with it;
+the 144 B the cursor query no longer allocates are the per-term weight and posting-array tables and
+the cursor array.
+
+The lane's own `--sweep --both` labels each row with the pass the engine takes and its `df`, so the
+current build's cursor rows are the ones this table's after column measures; reproducing the before
+column means checking out `a8e3861` and alternating the two builds, which the lane cannot do by
+itself. The `DocumentAtATimeTests` cases pin the traversal itself — postings in the first block, on
+both sides of a block boundary, in a middle block and in the partial last one — so a block skipped
+past or revisited fails there rather than only in a lane.
+
+**What it does not move.** The density cap is unchanged, so at 10,000 documents the lane still
+reports `DISAGREES` at df 10–50: the forced accumulator is 12–25 % ahead there (9× ahead at df 10
+before the block walk). The cap is one density rule fitted at 25,000–1,000,000 documents, where the
+block walk makes the traversal cheaper and the cap therefore more conservative; at 10,000 the
+accumulator's clear is small enough that the crossing sits below `N/200`, and re-fitting that is a
+measurement this lane has not taken.
 
 **The host is part of the measurement.** A run of the same after build while another session's SPLADE
 encoder held about 590 % CPU (load 7.6) read **1.80 / 6.10 µs** at 100,000 with the cursor pass's

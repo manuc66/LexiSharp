@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Numerics;
 using LexiSharp.Core;
 using LexiSharp.Linguistics;
@@ -783,29 +784,45 @@ public sealed class Bm25Scorer : IScoreExplainer, ITermOverlapScorer, IQueryPlan
             if (index.Count == 0 || shape.AverageLength <= 0 || index.LengthsByOrdinal is not { } lengths)
                 return false;
 
-            var weights = new Bm25ResolvedWeight[terms.Length];
-            var postings = new PostingArrays[terms.Length];
+            // Rented rather than allocated: one entry per query term on both arrays, which is the
+            // whole of what a tail query — the case this pass exists for — used to cost before the
+            // traversal ran. Both hold references (the shape's reciprocal table, the posting
+            // arrays), so both are cleared on return.
+            var weights = ArrayPool<Bm25ResolvedWeight>.Shared.Rent(terms.Length);
+            var postings = ArrayPool<PostingArrays>.Shared.Rent(terms.Length);
 
-            for (int i = 0; i < terms.Length; i++)
+            try
             {
-                weights[i] = new Bm25ResolvedWeight(idf[i], shape);
-
-                // `Terms` collapses a repeated query term unless the scorer counts occurrences; a
-                // collapsed occurrence keeps its slot with nothing to walk, so the query's term order
-                // and the weights' alignment are unchanged.
-                if (distinct && NormalizedTerm.IsRepeated(terms, i, source))
+                for (int i = 0; i < terms.Length; i++)
                 {
-                    postings[i] = PostingArrays.Empty;
-                    continue;
+                    weights[i] = new Bm25ResolvedWeight(idf[i], shape);
+
+                    // `Terms` collapses a repeated query term unless the scorer counts occurrences; a
+                    // collapsed occurrence keeps its slot with nothing to walk, so the query's term
+                    // order and the weights' alignment are unchanged.
+                    if (distinct && NormalizedTerm.IsRepeated(terms, i, source))
+                    {
+                        postings[i] = PostingArrays.Empty;
+                        continue;
+                    }
+
+                    if (!index.TryResolvePostingArrays(terms[i].View(source), out postings[i]))
+                        postings[i] = PostingArrays.Empty;
                 }
 
-                if (!index.TryResolvePostingArrays(terms[i].View(source), out postings[i]))
-                    postings[i] = PostingArrays.Empty;
+                DocumentAtATime.Score(
+                    weights.AsSpan(0, terms.Length),
+                    postings.AsSpan(0, terms.Length),
+                    lengths,
+                    sink);
+
+                return true;
             }
-
-            DocumentAtATime.Score(weights, postings, lengths, sink);
-
-            return true;
+            finally
+            {
+                ArrayPool<Bm25ResolvedWeight>.Shared.Return(weights, clearArray: true);
+                ArrayPool<PostingArrays>.Shared.Return(postings, clearArray: true);
+            }
         }
     }
 

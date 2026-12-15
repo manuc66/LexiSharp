@@ -92,6 +92,18 @@
   `string` overload. A query that has to be embedded still becomes a string, because
   `IEmbeddingProvider` takes one; the sparse engine's slice overload keeps its 24 B for the same
   reason.
+- **The document-at-a-time cursor pass now costs what the query's postings cost, not what the corpus
+  costs.** The block walk started at ordinal 0 and stepped a block at a time to the end of the index,
+  clearing 64 score slots and 64 presence flags in each: 157 blocks for a tail query at 10,000
+  documents, 1,563 at 100,000. It now jumps to the block holding the next posting and tracks presence
+  in a 64-bit word, so what the sink is offered — the same documents, in the same ascending order,
+  summed in the same order — is unchanged while the walk follows the entries. Through `SearchInto` at
+  `Limit: 10` on the benchmark corpus's Zipf queries, `p50` drops from 15.5 to 1.9 µs at df 10 and
+  from 17.4 to 2.7 µs at df 33 over 10,000 documents, and from 106.6 to 1.6 µs at df 9 and from 137.0
+  to 19.7 µs at df 367 over 100,000. The per-term weight and posting-array tables are rented from
+  `ArrayPool` and cleared on return, and the cursor array lives on the stack up to 64 query terms,
+  which takes a cursor query from 408 B to 264 B. `DocumentAtATimeTests` pins the traversal's offer
+  order across blocks, and `CursorPassParityTests` gains a fixture whose postings skip blocks.
 
 ## [1.5.0] — 2026-12-11
 
