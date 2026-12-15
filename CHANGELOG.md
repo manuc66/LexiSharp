@@ -1,3 +1,21 @@
+## [Unreleased]
+
+### Added
+
+- **`ITextSearchEngine.SearchInto`.** Searches and writes the ranked page into a caller-owned
+  `Span<SearchResult>`, returning the number of rows written. The built-in in-process engines write
+  directly into the destination, so returning a page of ten costs 232 B instead of 496 B on the
+  benchmark corpus (680 B before the accompanying pooling pass). The interface method has a
+  default implementation that forwards to `Search` and copies, so custom engines remain
+  source-compatible.
+
+### Changed
+
+- **Search window and stop-word path allocations.** `TopRankedWindow` rents its entry buffers from
+  `ArrayPool` and returns managed references cleared; the list-returning `Search` drops from 680 B
+  to 496 B at Limit 10. Stop-word filtering uses span lookup and no longer forces a query onto the
+  materializing tokenizer path.
+
 ## [1.5.0] — 2026-12-11
 
 ### Changed

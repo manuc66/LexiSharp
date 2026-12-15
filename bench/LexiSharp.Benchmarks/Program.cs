@@ -122,6 +122,7 @@ public static class Program
             typeof(SearchBenchmarks),
             typeof(HybridTraceBenchmarks),
             typeof(QueryAllocationBreakdownBenchmarks),
+            typeof(OutputBufferBenchmarks),
             typeof(CandidateSearchBenchmarks),
             typeof(ScoringPathBenchmarks),
             typeof(RerankBenchmarks),

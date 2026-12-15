@@ -133,6 +133,10 @@ statistics (idf, collection probabilities, average length) out of the per-docume
 
 ## Where a query's bytes go (`QueryAllocationBreakdownBenchmarks`)
 
+> This table is the baseline before the caller-buffer and window-pooling pass; the current figures
+> on a different host are in [Caller-provided result buffer](#caller-provided-result-buffer-outputbufferbenchmarks)
+> below. The analysis of the components is kept as the record of where the bytes went.
+
 `SearchBenchmarks` reports one figure per scorer. This class takes that figure apart: each row
 isolates one component of a search, so a reduction attempt knows which component to aim at.
 
@@ -197,6 +201,60 @@ Reproduce:
 
 ```bash
 dotnet run --project bench/LexiSharp.Benchmarks -c Release -- --filter '*QueryAllocationBreakdown*'
+```
+
+## Caller-provided result buffer (`OutputBufferBenchmarks`)
+
+`SearchInto` writes the page into a caller-owned `Span<SearchResult>` instead of allocating a
+`SearchResult[]` per query. The window buffers (`TopRankedWindow`) are rented from `ArrayPool`
+in the same pass, and stop-word filtering stays on the span path instead of falling back to the
+string tokenizer.
+
+Host: BenchmarkDotNet v0.15.8, Linux Manjaro Linux, Intel Core i7-4790 CPU 3.60GHz (Haswell),
+1 CPU, 8 logical cores, .NET SDK 10.0.403, Runtime .NET 10.0.14, DefaultJob, `MemoryDiagnoser`.
+Same 10,000 × 50-word corpus and BM25 scorer as `QueryAllocationBreakdownBenchmarks`; query
+"search engine". Read the **Allocated** column only: the L100 timing differed by 13 % between
+two runs in the same session while its allocation did not move. The table separates the
+list-returning API before the change (same host, `QueryAllocationBreakdownBenchmarks`), the
+list-returning API after the window pooling, and `SearchInto` after both changes.
+
+| Scenario (Limit 10 unless noted) | Before `Search` | After `Search` | After `SearchInto` |
+|---|---:|---:|---:|
+| BM25 hit, Limit 1 | 320 B | 280 B | 232 B |
+| BM25 hit, Limit 10 | 680 B | 496 B | 232 B |
+| BM25 hit, Limit 100 | 4,280 B | 2,656 B | 232 B |
+| Miss, Limit 10 | 848 B | 664 B | 640 B |
+| Literal mode (`ParseQuerySyntax: false`) | 680 B | 496 B | 232 B |
+| Stop-word tokenizer, Limit 10 | — | 496 B | 232 B |
+
+**What the numbers say.**
+
+- `SearchInto` is flat across page sizes: 232 B for Limit 1, 10 and 100. A page of 100 costs
+  4,280 → 232 B (−94.6 %); the common page of ten costs 680 → 232 B (−65.9 %). The remaining
+  232 B is the fixed per-query work (the BM25 span query plan and the window object), not the
+  page; pooling those objects is the next lever if a caller needs to go lower.
+- The list-returning `Search` also improves from the window pooling alone: 680 → 496 B at Limit
+  10 and 4,280 → 2,656 B at Limit 100, because the top window no longer allocates its entry array
+  per query. Its per-row cost is now 24 B (the result array slot); the window entry is pooled.
+- Stop-word removal no longer forces the string path: `HashSet<string>.AlternateLookup<ReadOnlySpan<char>>`
+  lets the tokenizer drop stop words from slices. `SearchIntoWithStopWordsLimit10` reads the same
+  232 B as the plain query; before that change the same stop-word query measured 536 B with
+  `SearchInto` and 800 B with `Search` (same corpus, `GC.GetAllocatedBytesForCurrentThread`). A
+  query matching nothing still takes the string path and costs 640 B.
+- Phrase queries still take the per-candidate string path: 474,952 → 474,664 B on this run; the
+  window pooling saves its 288 B, but the phrase gate itself is not addressed by this pass.
+- Latency on the Limit 10 row was 147.2 µs before and 146.6–147.2 µs after (default job,
+  overlapping confidence intervals). No latency claim is made for Limit 100: the two runs read
+  285.5 µs and 322.8 µs for the same allocation, which is host variance rather than an effect.
+
+What is pinned: `QueryAllocationBreakdownTests` keeps the original budgets,
+`SearchIntoTests.SearchIntoStaysWithinItsFixedAllocationBudget` pins the 300 B fixed budget and
+that the allocation does not grow between one and ten rows, and
+`TokenizerNormalizedTests.AStopWordListFiltersNormalizedTermsWithoutMaterializingThem` pins the
+span stop-word path.
+
+```bash
+dotnet run --project bench/LexiSharp.Benchmarks -c Release -- --filter '*OutputBufferBenchmarks*'
 ```
 
 ## Index building (`IndexBenchmarks`)

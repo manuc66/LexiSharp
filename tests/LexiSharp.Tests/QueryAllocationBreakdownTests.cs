@@ -30,16 +30,17 @@ public class QueryAllocationBreakdownTests
     private const long TokenizerBudget = 512;
 
     /// <summary>
-    /// Measured: 672 B for a two-term query and 840 B for one matching nothing. It sits closer to
-    /// the measurement than the other budgets on purpose: a search that stops resolving its terms by
-    /// span costs 1,168 B and one whose page returns to reference results costs 896 B, so a budget
-    /// with the usual headroom would let both regressions pass. The two measurements above carry a
-    /// one-delegate-per-search cost whose further attribution was not attempted — it is included, not
-    /// hidden.
+    /// Originally measured at 672 B for a two-term query and 840 B for one matching nothing; after
+    /// the window-pooling pass those read 496 B and 664 B. The budget is kept at 880 B as a loose
+    /// ceiling: it still rejects a search that stops resolving its terms by span (1,168 B) and a
+    /// page that returns to reference results, without becoming a host-sensitive pin.
     /// </summary>
     private const long SearchBudget = 880;
 
-    /// <summary>Measured: 64 B — a window entry, a slot in the result array, and a SearchResult.</summary>
+    /// <summary>
+    /// Measured: 24 B after the window pooling — one slot in the result array for a value-type
+    /// SearchResult; the window entry is rented. Before pooling this was 40 B per row.
+    /// </summary>
     private const long PerRowBudget = 128;
 
     private static RankedTextSearchEngine BuildEngine()
@@ -117,7 +118,7 @@ public class QueryAllocationBreakdownTests
         var largePage = new SearchOptions(Limit: 100);
 
         // Two page sizes on the same query: the difference is what the returned page costs, and
-        // nothing else changes with the limit. Measured: 72 B a row.
+        // nothing else changes with the limit. Measured: 24 B a row after the window pooling.
         long small = BytesPerCall(() => engine.Search("needleterm body42", smallPage));
         long large = BytesPerCall(() => engine.Search("needleterm body42", largePage));
 
@@ -135,7 +136,7 @@ public class QueryAllocationBreakdownTests
         var engine = BuildEngine();
         var options = new SearchOptions(Limit: 10);
 
-        // Parses, plans, sizes the window, returns nothing. Measured: 824 B.
+        // Parses, plans, sizes the window, returns nothing. Measured: 664 B after the window pooling.
         long perSearch = BytesPerCall(() => engine.Search("quokka wombat", options));
 
         Assert.True(
