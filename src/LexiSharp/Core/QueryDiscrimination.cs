@@ -175,21 +175,49 @@ public static class QueryDiscrimination
         bool complete = false)
     {
         ArgumentNullException.ThrowIfNull(ranked);
+
+        if (ranked is SearchResult[] array)
+            return MeasureSpan(array.AsSpan(), cutoff, complete);
+
+        SearchResult[] rented = System.Buffers.ArrayPool<SearchResult>.Shared.Rent(ranked.Count);
+
+        try
+        {
+            for (int i = 0; i < ranked.Count; i++)
+                rented[i] = ranked[i];
+
+            return MeasureSpan(rented.AsSpan(0, ranked.Count), cutoff, complete);
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<SearchResult>.Shared.Return(rented, clearArray: true);
+        }
+    }
+
+    /// <summary>
+    /// The span overload used by engines that hold a page in a caller-provided buffer rather than a
+    /// materialized list.
+    /// </summary>
+    internal static DiscriminationProfile MeasureSpan(
+        ReadOnlySpan<SearchResult> ranked,
+        int cutoff,
+        bool complete = false)
+    {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(cutoff);
 
-        if (ranked.Count == 0)
+        if (ranked.Length == 0)
             return new DiscriminationProfile(
                 0, 0, 0, 0, false, false, false, 0, DiscriminationVerdict.NoResults);
 
-        int pageEnd = Math.Min(cutoff, ranked.Count);
+        int pageEnd = Math.Min(cutoff, ranked.Length);
 
         // How many documents carry each score, over the whole list. Exact double equality: the same
         // comparison the next sort would make.
-        var classSizes = new Dictionary<double, int>(ranked.Count);
+        var classSizes = new Dictionary<double, int>(ranked.Length);
         double lowest = ranked[0].Score;
         double highest = ranked[0].Score;
 
-        for (int i = 0; i < ranked.Count; i++)
+        for (int i = 0; i < ranked.Length; i++)
         {
             double score = ranked[i].Score;
             classSizes[score] = classSizes.TryGetValue(score, out int size) ? size + 1 : 1;
@@ -227,10 +255,10 @@ public static class QueryDiscrimination
 
         // A list that ends exactly at the cut cannot say whether a class continues past it, unless
         // the caller says the engine had nothing more to give.
-        bool truncatedAtCut = ranked.Count == cutoff && !complete;
+        bool truncatedAtCut = ranked.Length == cutoff && !complete;
 
         DiscriminationVerdict verdict =
-            ranked.Count == 1 ? DiscriminationVerdict.SingleResult
+            ranked.Length == 1 ? DiscriminationVerdict.SingleResult
             : classSizes.Count == 1 ? DiscriminationVerdict.NoDiscrimination
             : cutStraddled ? DiscriminationVerdict.TiedAtCut
             : pageTied ? DiscriminationVerdict.TiedWithinPage
@@ -238,7 +266,7 @@ public static class QueryDiscrimination
             : DiscriminationVerdict.Determined;
 
         return new DiscriminationProfile(
-            ranked.Count,
+            ranked.Length,
             classSizes.Count,
             largestClass,
             inPage.Count,

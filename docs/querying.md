@@ -557,6 +557,20 @@ FacetedSearchResult page = engine.SearchWithFacets(query, facetFields: ["kind"])
 ScoreExplanation? why = engine.Explain("doc-1", query);
 ```
 
+When the caller owns the result buffer, `SearchInto` writes the ranked page directly into
+it and returns the number of rows written, so the page array is not allocated per query:
+
+```csharp
+var page = new SearchResult[10];
+int count = engine.SearchInto(query, page, new SearchOptions(Limit: 10));
+foreach (var hit in page.AsSpan(0, count))
+    Console.WriteLine($"{hit.DocumentId}: {hit.Score:0.###}");
+```
+
+The returned rows are identical to `Search`; a page larger than the destination is truncated to
+its length. Built-in in-process engines write directly into the buffer, while the default
+interface implementation forwards to `Search` and copies, keeping custom engines source-compatible.
+
 Every overload is equivalent to its `string` counterpart. `Tokenizer` runs the same pipeline
 directly over the span (SIMD ASCII runs, rune decoding only on the non-ASCII path); other
 implementers fall back to the default interface method, which copies the span and forwards. A

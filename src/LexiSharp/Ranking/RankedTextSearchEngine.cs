@@ -320,7 +320,15 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
 
     /// <inheritdoc />
     public IReadOnlyList<SearchResult> Search(ReadOnlySpan<char> query, SearchOptions? options = null, CancellationToken cancellationToken = default) =>
-        RunQuery(query, options ?? SearchOptions.Default, null, cancellationToken);
+        RunQuery(query, options ?? SearchOptions.Default, null, cancellationToken, default, writeInto: false).AsList();
+
+    /// <inheritdoc />
+    public int SearchInto(
+        ReadOnlySpan<char> query,
+        Span<SearchResult> destination,
+        SearchOptions? options = null,
+        CancellationToken cancellationToken = default) =>
+        RunQuery(query, options ?? SearchOptions.Default, null, cancellationToken, destination, writeInto: true).Count;
 
     /// <inheritdoc />
     /// <remarks>
@@ -401,7 +409,7 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
         ArgumentNullException.ThrowIfNull(query);
 
         var collector = FacetCollector.Create(facetFields, numeric: null);
-        var results = RunQuery(query.AsSpan(), options ?? SearchOptions.Default, collector, cancellationToken);
+        var results = RunQuery(query.AsSpan(), options ?? SearchOptions.Default, collector, cancellationToken, default, writeInto: false).AsList();
 
         return new FacetedSearchResult(
             results,
@@ -415,7 +423,7 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
         IReadOnlyList<string>? facetFields = null)
     {
         var collector = FacetCollector.Create(facetFields, numeric: null);
-        var results = RunQuery(query, options ?? SearchOptions.Default, collector, CancellationToken.None);
+        var results = RunQuery(query, options ?? SearchOptions.Default, collector, CancellationToken.None, default, writeInto: false).AsList();
 
         return new FacetedSearchResult(
             results,
@@ -441,7 +449,7 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
         IReadOnlyList<NumericFacetRequest>? numericFacets = null)
     {
         var collector = FacetCollector.Create(facetFields, numericFacets);
-        var results = RunQuery(query, options ?? SearchOptions.Default, collector, CancellationToken.None);
+        var results = RunQuery(query, options ?? SearchOptions.Default, collector, CancellationToken.None, default, writeInto: false).AsList();
 
         return new FacetedSearchResult(
             results,
@@ -452,15 +460,45 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
     }
 
     /// <summary>
+    /// The page a query produced: either the array the list-returning API hands back, or a slice of
+    /// the caller's destination buffer. A ref struct so a span never escapes the synchronous query
+    /// path and no wrapper is allocated for it.
+    /// </summary>
+    private readonly ref struct QueryPage
+    {
+        private readonly SearchResult[]? _array;
+        private readonly Span<SearchResult> _span;
+
+        private QueryPage(SearchResult[]? array, Span<SearchResult> span)
+        {
+            _array = array;
+            _span = span;
+        }
+
+        public static QueryPage Empty => new(Array.Empty<SearchResult>(), default);
+
+        public static QueryPage Of(SearchResult[] array) => new(array, default);
+
+        public static QueryPage Of(Span<SearchResult> span) => new(null, span);
+
+        public int Count => _array is not null ? _array.Length : _span.Length;
+
+        public IReadOnlyList<SearchResult> AsList() =>
+            _array ?? Array.Empty<SearchResult>();
+    }
+
+    /// <summary>
     /// One pass over the candidate documents: parse/resolve the query once, score and gate
     /// every candidate, optionally count facet values for the documents that match
     /// (<paramref name="facets"/>), and cut the requested page from the bounded top window.
     /// </summary>
-    private IReadOnlyList<SearchResult> RunQuery(
+    private QueryPage RunQuery(
         ReadOnlySpan<char> query,
         SearchOptions options,
         FacetCollector? facets,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Span<SearchResult> destination,
+        bool writeInto)
     {
         // A search whose token is already cancelled does no work. The loops below check again every
         // 1024 candidates: one branch per search here, and one per thousand on the scoring path, so a
@@ -473,14 +511,14 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
         long started = instrumented ? RetrievalTelemetry.StartTimer() : 0;
 
         if (options.IsEmpty)
-            return Array.Empty<SearchResult>();
+            return QueryPage.Empty;
 
         if (_index.Count == 0)
         {
             if (instrumented)
                 _telemetry.Warning(EngineName, "query served an empty index: no documents indexed");
 
-            return Array.Empty<SearchResult>();
+            return QueryPage.Empty;
         }
 
         // The field vocabulary a `name:` prefix may name. Resolved only when the query contains a
@@ -498,7 +536,7 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
         // ordinals hands the window a document ordinal that is the document's position in it, which
         // is the order documents were added. That is what TieBreak.InsertionOrder compares, so the
         // order a tied page comes back in does not depend on which of the two passes ran.
-        var top = new TopRankedWindow(
+        using var top = new TopRankedWindow(
             options.WindowFor(_index.Count),
             options.TieBreak,
             _resolveOrdinal,
@@ -509,7 +547,8 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
         if (spanRun is { } span)
         {
             return CutPage(
-                options, top, span.Counts.ScoredDocuments, span.ScoreStarted, started, instrumented);
+                options, top, span.Counts.ScoredDocuments, span.ScoreStarted, started, instrumented,
+                destination, writeInto);
         }
 
         var prepared = BuildQuery(query, options, knownFields);
@@ -529,7 +568,7 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
             if (instrumented)
                 _telemetry.Warning(EngineName, "query produced no searchable term: nothing to match against the vocabulary");
 
-            return Array.Empty<SearchResult>();
+            return QueryPage.Empty;
         }
 
         // The cost sheet, read once. `Tokens` is recorded here rather than beside the scoring
@@ -654,7 +693,7 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
                     ScoreCandidate(documentId, document: null);
                 }
 
-                return CutPage(options, top, scoredDocuments, scoreStarted, started, instrumented);
+                return CutPage(options, top, scoredDocuments, scoreStarted, started, instrumented, destination, writeInto);
             }
 
             // Convention: a score of exactly 0 means "not a match".
@@ -742,7 +781,7 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
                 ? 0
                 : _scopedScorer.ScoreScoped(documentId, scopedTerms, _index);
 
-        return CutPage(options, top, scoredDocuments, scoreStarted, started, instrumented);
+        return CutPage(options, top, scoredDocuments, scoreStarted, started, instrumented, destination, writeInto);
     }
 
     /// <summary>
@@ -752,13 +791,15 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
     /// The rounding, the trace and the telemetry belong to the answer rather than to the path that
     /// produced the ranking, so both scoring paths arrive here and this is the only place they run.
     /// </remarks>
-    private IReadOnlyList<SearchResult> CutPage(
+    private QueryPage CutPage(
         SearchOptions options,
         TopRankedWindow top,
         long scoredDocuments,
         long scoreStarted,
         long started,
-        bool instrumented)
+        bool instrumented,
+        Span<SearchResult> destination,
+        bool writeInto)
     {
         // `scoredDocuments` is what relevance math was paid for — the documents that cleared the
         // filter and phrase gates on the path taken — so it is the honest ItemCount whichever arm
@@ -771,9 +812,22 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
         // The accumulated window holds at most Offset + Limit entries; skip the Offset prefix
         // of the best-first view to cut the requested page.
         int skip = Math.Min(options.Offset, top.Count);
-        int count = top.Count - skip;
-        var results = new SearchResult[count];
-        top.CopyBestTo(results, skip, count);
+        int available = top.Count - skip;
+        SearchResult[]? allocated = null;
+        Span<SearchResult> results;
+
+        if (writeInto)
+        {
+            int count = Math.Min(available, destination.Length);
+            results = destination[..count];
+        }
+        else
+        {
+            allocated = new SearchResult[available];
+            results = allocated;
+        }
+
+        top.CopyBestTo(results, skip, results.Length);
 
         // After the page is cut, and only on the page: the rounding reads the score above each one, so
         // it is a statement about the set being returned rather than about any document. Applying it
@@ -789,8 +843,9 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
 
             // A page shorter than the request means the engine had nothing more to give; one that
             // fills it may hide a tie past the cut, which the profile reports as unobserved rather
-            // than as absent.
-            trace.RecordDiscrimination(results, options.Limit, complete: count < options.Limit);
+            // than as absent. Completeness is a property of the full page, not of how much of it a
+            // too-small destination happened to accept.
+            trace.RecordDiscrimination(results, options.Limit, complete: available < options.Limit);
         }
 
         if (instrumented)
@@ -802,7 +857,7 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
                 EngineName, started, results.Length, (int)Math.Min(scoredDocuments, (long)int.MaxValue));
         }
 
-        return results;
+        return allocated is not null ? QueryPage.Of(allocated) : QueryPage.Of(results);
     }
 
     /// <summary>

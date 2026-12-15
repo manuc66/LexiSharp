@@ -122,7 +122,7 @@ public sealed class SearchTrace
 
     /// <summary>
     /// Whether the page's scores separated its documents, recorded by
-    /// <see cref="RecordDiscrimination"/>; <c>null</c> until a caller asks for it.
+    /// <see cref="RecordDiscrimination(IReadOnlyList{SearchResult}, int, bool)"/>; <c>null</c> until a caller asks for it.
     /// </summary>
     /// <remarks>
     /// A trace records what the pipeline did to each document. This records the one fact about the
@@ -144,6 +144,9 @@ public sealed class SearchTrace
     /// </param>
     public void RecordDiscrimination(IReadOnlyList<SearchResult> page, int cutoff, bool complete = false) =>
         Discrimination = QueryDiscrimination.Measure(page, cutoff, complete);
+
+    internal void RecordDiscrimination(ReadOnlySpan<SearchResult> page, int cutoff, bool complete = false) =>
+        Discrimination = QueryDiscrimination.MeasureSpan(page, cutoff, complete);
 
     /// <summary>True when steps were dropped, i.e. <see cref="Steps"/> is not the whole story.</summary>
     public bool IsTruncated => Dropped > 0;
@@ -199,6 +202,15 @@ public sealed class SearchTrace
     public void RecordScoreStage(string scorerName, IReadOnlyList<SearchResult> page)
     {
         for (int i = 0; i < page.Count; i++)
+        {
+            SearchResult result = page[i];
+            Record(new TraceStep(TraceStage.Score, result.DocumentId, result.Score, result.Score, scorerName));
+        }
+    }
+
+    internal void RecordScoreStage(string scorerName, ReadOnlySpan<SearchResult> page)
+    {
+        for (int i = 0; i < page.Length; i++)
         {
             SearchResult result = page[i];
             Record(new TraceStep(TraceStage.Score, result.DocumentId, result.Score, result.Score, scorerName));

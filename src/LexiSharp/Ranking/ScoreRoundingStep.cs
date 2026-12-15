@@ -58,6 +58,13 @@ internal static class ScoreRoundingStep
     /// </remarks>
     public static SearchResult[] Apply(SearchResult[] results)
     {
+        Apply(results.AsSpan());
+        return results;
+    }
+
+    /// <summary>Rewrites <paramref name="results"/> in place, in rank order.</summary>
+    public static void Apply(Span<SearchResult> results)
+    {
         double scale = Math.Pow(10, Decimals);
         int ties = 0;
         float previous = 0;
@@ -91,7 +98,5 @@ internal static class ScoreRoundingStep
             if ((double)score != result.Score) // NOSONAR:S1244
                 results[i] = result with { Score = score };
         }
-
-        return results;
     }
 }
