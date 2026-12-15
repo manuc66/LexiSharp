@@ -1,3 +1,4 @@
+using System.Buffers;
 using LexiSharp.Core;
 
 namespace LexiSharp.Ranking;
@@ -34,7 +35,7 @@ namespace LexiSharp.Ranking;
 /// agree among tied documents, at a given corpus size and across sizes.
 /// </para>
 /// </remarks>
-internal sealed class TopRankedWindow
+internal sealed class TopRankedWindow : IDisposable
 {
     private readonly int _limit;
     private readonly TieBreak _tieBreak;
@@ -104,10 +105,34 @@ internal sealed class TopRankedWindow
         _tieBreak = tieBreak;
         _resolve = resolve;
         _resolveId = resolveId;
-        _entries = limit <= 0 ? Array.Empty<(double, int)>() : new (double, int)[limit];
+        _entries = limit <= 0 ? Array.Empty<(double, int)>() : ArrayPool<(double, int)>.Shared.Rent(limit);
         _resolved = null;
         _byDocumentOrdinal = ordinalsAreInsertionPositions;
-        _ordinals = limit > 0 && tieBreak == TieBreak.InsertionOrder && !_byDocumentOrdinal ? new long[limit] : null;
+        _ordinals = limit > 0 && tieBreak == TieBreak.InsertionOrder && !_byDocumentOrdinal ? ArrayPool<long>.Shared.Rent(limit) : null;
+    }
+
+    /// <summary>
+    /// Returns the window's rented buffers to the pool. The window is not usable afterwards.
+    /// </summary>
+    /// <remarks>
+    /// The resolved-document slots are cleared before returning: they hold managed references, and
+    /// leaving them in a shared pool would keep the referenced documents alive. The score and
+    /// ordinal slots hold no references and are overwritten before they are read on the next lease.
+    /// </remarks>
+    public void Dispose()
+    {
+        if (_limit > 0)
+            ArrayPool<(double, int)>.Shared.Return(_entries);
+
+        if (_resolved is not null)
+        {
+            Array.Clear(_resolved, 0, _limit);
+            ArrayPool<SearchDocument?>.Shared.Return(_resolved);
+            _resolved = null;
+        }
+
+        if (_ordinals is not null)
+            ArrayPool<long>.Shared.Return(_ordinals);
     }
 
     /// <summary>Number of entries currently retained (at most the window size).</summary>
@@ -168,7 +193,14 @@ internal sealed class TopRankedWindow
     /// Writes the best-first page <c>[skip, skip + count)</c> of the window into
     /// <paramref name="destination"/>, which must be exactly <paramref name="count"/> long.
     /// </summary>
-    public void CopyBestTo(SearchResult[] destination, int skip, int count)
+    public void CopyBestTo(SearchResult[] destination, int skip, int count) =>
+        CopyBestTo(destination.AsSpan(), skip, count);
+
+    /// <summary>
+    /// Writes the best-first page <c>[skip, skip + count)</c> of the window into
+    /// <paramref name="destination"/>, which must hold at least <paramref name="count"/> rows.
+    /// </summary>
+    public void CopyBestTo(Span<SearchResult> destination, int skip, int count)
     {
         for (int i = 0; i < count; i++)
         {
@@ -195,7 +227,7 @@ internal sealed class TopRankedWindow
 
         if (resolved is not null)
         {
-            _resolved ??= new SearchDocument?[_entries.Length];
+            _resolved ??= ArrayPool<SearchDocument?>.Shared.Rent(_limit);
             _resolved[index] = resolved;
         }
 

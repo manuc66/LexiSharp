@@ -317,7 +317,7 @@ public sealed class SparseTextSearchEngine : ITextSearchEngine, IQuerySyntaxSupp
         // order the accumulator first touched them, i.e. the query's term order: two spellings of
         // the same query would then hand two different pages for a tie.
         int window = Math.Min(options.Window, scores.Count);
-        var top = new TopRankedWindow(window, options.TieBreak, DocumentAt, IdAt, ordinalsAreInsertionPositions: true);
+        using var top = new TopRankedWindow(window, options.TieBreak, DocumentAt, IdAt, ordinalsAreInsertionPositions: true);
 
         for (int i = 0; i < scores.Count; i++)
         {
