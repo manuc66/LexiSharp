@@ -313,7 +313,7 @@ public sealed class SparseTextSearchEngine : ITextSearchEngine, IQuerySyntaxSupp
             return Array.Empty<SearchResult>();
 
         // ParseQuerySyntax: false is the caller saying "literal text, do not consult the query
-        // parser" — and EnsureSupported is a parser call.
+        // parser" — and EnsureSupported is a parser call, for a query that uses the grammar.
         if (options.ParseQuerySyntax)
             QuerySyntax.EnsureSupported(query, SupportedQueryFeatures, nameof(SparseTextSearchEngine), options.KnownFields);
 

@@ -71,6 +71,30 @@ public class QuerySyntaxTests
         Accepts("-machine", QueryFeatures.ProhibitedTerms);
     }
 
+    /// <summary>
+    /// The slice overload answers exactly what the string one answers — same throw, same message —
+    /// for every feature, because it is the same check with the parse skipped for plain text.
+    /// </summary>
+    [Theory]
+    [InlineData("plain words")]
+    [InlineData("plain words with a colon-and-hyphen: here")]
+    [InlineData("\"a phrase\"")]
+    [InlineData("+machine")]
+    [InlineData("-machine")]
+    [InlineData("learn*")]
+    [InlineData("title:neural")]
+    public void TheSliceCheckAgreesWithTheStringOne(string query)
+    {
+        var fields = new HashSet<string>(["title"], StringComparer.Ordinal);
+
+        string? fromString = Record.Exception(
+            () => QuerySyntax.EnsureSupported(query, QueryFeatures.None, "FakeEngine", fields))?.Message;
+        string? fromSlice = Record.Exception(
+            () => QuerySyntax.EnsureSupported(query.AsSpan(), QueryFeatures.None, "FakeEngine", fields))?.Message;
+
+        Assert.Equal(fromString, fromSlice);
+    }
+
     [Fact]
     public void EnsureSupported_NullQuery_Throws() =>
         Assert.Throws<ArgumentNullException>(() => QuerySyntax.EnsureSupported(null!, QueryFeatures.None, "FakeEngine"));

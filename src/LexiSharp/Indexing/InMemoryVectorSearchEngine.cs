@@ -68,6 +68,14 @@ public sealed class InMemoryVectorSearchEngine : ITextSearchEngine, IQuerySyntax
     // Memoized query embeddings, invalidated on every mutation. Bounded: once full it is cleared
     // rather than evicted entry-by-entry, which keeps the hot path allocation-free.
     private readonly Dictionary<string, float[]> _queryEmbeddingCache = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// The same cache addressed by a query slice, so a plain query served from it never becomes a
+    /// string on the caller-buffer path. Ordinal comparison is what makes the alternate lookup
+    /// legal, and it is the comparison the cache already used.
+    /// </summary>
+    private readonly Dictionary<string, float[]>.AlternateLookup<ReadOnlySpan<char>> _queryEmbeddingLookup;
+
     private const int QueryEmbeddingCacheCapacity = 64;
 
     /// <summary>
@@ -126,6 +134,7 @@ public sealed class InMemoryVectorSearchEngine : ITextSearchEngine, IQuerySyntax
     {
         ArgumentNullException.ThrowIfNull(embeddings);
         _embeddings = embeddings;
+        _queryEmbeddingLookup = _queryEmbeddingCache.GetAlternateLookup<ReadOnlySpan<char>>();
         _resolveDocument = slot => _slotDocument[slot];
         Options = options ?? InMemoryVectorSearchOptions.Default;
         _quantized = Options.Quantization == VectorQuantization.Int8;
@@ -408,22 +417,30 @@ public sealed class InMemoryVectorSearchEngine : ITextSearchEngine, IQuerySyntax
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// A plain query served from the embedding cache is answered without materializing the span:
+    /// the cache is read through
+    /// <see cref="Dictionary{TKey,TValue}.AlternateLookup{TAlternateKey}"/>, and the syntax check
+    /// only parses when the text actually carries a syntax character. A query that has to be
+    /// embedded, or that uses the query language, still becomes a string — the provider and the
+    /// parser take one — so a cache miss costs the same either way.
+    /// </remarks>
     public int SearchInto(
         ReadOnlySpan<char> query,
         Span<SearchResult> destination,
         SearchOptions? options = null,
         CancellationToken cancellationToken = default) =>
-        SearchIntoCore(query.ToString(), destination, options, cancellationToken);
+        SearchIntoCore(query, destination, options, cancellationToken);
 
     private int SearchIntoCore(
-        string query,
+        ReadOnlySpan<char> query,
         Span<SearchResult> destination,
         SearchOptions? options,
         CancellationToken cancellationToken)
     {
         options ??= SearchOptions.Default;
 
-        if (options.IsEmpty || string.IsNullOrWhiteSpace(query))
+        if (options.IsEmpty || query.Trim().IsEmpty)
             return 0;
 
         if (options.ParseQuerySyntax)
@@ -434,14 +451,16 @@ public sealed class InMemoryVectorSearchEngine : ITextSearchEngine, IQuerySyntax
 
         float[] queryVectorArray;
 
-        if (_queryEmbeddingCache.TryGetValue(query, out var cachedQueryVector))
+        if (_queryEmbeddingLookup.TryGetValue(query, out var cachedQueryVector))
         {
             queryVectorArray = cachedQueryVector;
         }
         else
         {
+            string text = query.ToString();
+
             var computed = _embeddings
-                .GetTextEmbeddingAsync(query, EmbeddingUse.Query, cancellationToken)
+                .GetTextEmbeddingAsync(text, EmbeddingUse.Query, cancellationToken)
                 .GetAwaiter()
                 .GetResult();
 
@@ -450,10 +469,10 @@ public sealed class InMemoryVectorSearchEngine : ITextSearchEngine, IQuerySyntax
             if (_queryEmbeddingCache.Count >= QueryEmbeddingCacheCapacity)
                 _queryEmbeddingCache.Clear();
 
-            _queryEmbeddingCache[query] = queryVectorArray;
+            _queryEmbeddingCache[text] = queryVectorArray;
         }
 
-        float queryNorm = ValidateQueryVector(queryVectorArray, query);
+        float queryNorm = ValidateQueryVector(queryVectorArray);
         return Scan(queryVectorArray, queryNorm, options, destination, writeInto: true).Count;
     }
 
@@ -474,7 +493,7 @@ public sealed class InMemoryVectorSearchEngine : ITextSearchEngine, IQuerySyntax
             return Array.Empty<SearchResult>();
 
         // ParseQuerySyntax: false is the caller saying "literal text, do not consult the query
-        // parser" — and EnsureSupported is a parser call.
+        // parser" — and EnsureSupported is a parser call, for a query that uses the grammar.
         if (options.ParseQuerySyntax)
             QuerySyntax.EnsureSupported(query, SupportedQueryFeatures, nameof(InMemoryVectorSearchEngine), options.KnownFields);
 
@@ -501,12 +520,16 @@ public sealed class InMemoryVectorSearchEngine : ITextSearchEngine, IQuerySyntax
             _queryEmbeddingCache[query] = queryVectorArray;
         }
 
-        float queryNorm = ValidateQueryVector(queryVectorArray, query);
+        float queryNorm = ValidateQueryVector(queryVectorArray);
         return Scan(queryVectorArray, queryNorm, options, default, writeInto: false).AsList();
     }
 
-    private float ValidateQueryVector(float[] queryVectorArray, string query)
+    private float ValidateQueryVector(float[] queryVectorArray)
     {
+        // The parameter name the public overloads use, so a caller sees the failure against the
+        // argument it passed rather than against a helper.
+        const string QueryParameter = "query";
+
         if (queryVectorArray.Length != _embeddings.Dimension)
         {
             throw new InvalidOperationException(
@@ -518,7 +541,7 @@ public sealed class InMemoryVectorSearchEngine : ITextSearchEngine, IQuerySyntax
             if (!float.IsFinite(queryVectorArray[i]))
             {
                 throw new ArgumentOutOfRangeException(
-                    nameof(query),
+                    QueryParameter,
                     $"The embedding provider returned a non-finite query value ({queryVectorArray[i]}) at index {i}.");
             }
         }

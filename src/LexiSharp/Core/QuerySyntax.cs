@@ -66,6 +66,42 @@ public static class QuerySyntax
     {
         ArgumentNullException.ThrowIfNull(query);
 
+        // A query the grammar leaves alone uses no feature, so there is nothing to refuse and
+        // nothing to parse: the tokenizer and the parsed form behind Detect are the whole cost of
+        // this call, and every plain query — the common one — used to pay it to be told so.
+        if (QueryParser.IsPlain(query, fields))
+            return;
+
+        ThrowIfUnsupported(query, supported, engineName, fields);
+    }
+
+    /// <summary>
+    /// The same check on a query slice, so a caller that receives its query as a span does not
+    /// materialize it to discover that it uses no syntax.
+    /// </summary>
+    /// <remarks>
+    /// A query that does use the grammar is materialized here, because the parser takes a string.
+    /// That is the query whose answer was going to be an error anyway, and the plain one — the case
+    /// this exists for — never reaches that line.
+    /// </remarks>
+    internal static void EnsureSupported(
+        ReadOnlySpan<char> query,
+        QueryFeatures supported,
+        string engineName,
+        IReadOnlySet<string>? fields = null)
+    {
+        if (QueryParser.IsPlain(query, fields))
+            return;
+
+        ThrowIfUnsupported(query.ToString(), supported, engineName, fields);
+    }
+
+    private static void ThrowIfUnsupported(
+        string query,
+        QueryFeatures supported,
+        string engineName,
+        IReadOnlySet<string>? fields)
+    {
         var unsupported = Detect(query, fields) & ~supported;
 
         if (unsupported != QueryFeatures.None)

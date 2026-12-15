@@ -29,6 +29,21 @@
   a query matching nothing drops from 664 B to 96 B with `Search` and from 640 B to 72 B with
   `SearchInto`, and from 632–706 ns to 270–287 ns per query on the same host. The cost sheet keeps
   the query's token count and its `score` stage with zero documents scored.
+- **The query-syntax gate no longer parses a query that uses no syntax.**
+  `QuerySyntax.EnsureSupported` used to call `Detect` — tokenizer, term list, `ParsedQuery` — to
+  discover that a plain query uses none of the features it is asked about; it now returns as soon
+  as `QueryParser.IsPlain` says so. `Search` and `SearchAsync` pay that on every engine, not only
+  the caller-buffer overload: on the embedding-backed engines a plain search drops from 1,048 B to
+  736 B (sparse) and from 576 B to 192 B (dense). An internal slice overload lets an engine check a
+  span without materializing it, and the method still throws exactly what it threw before, with the
+  same message, for every query that does use the grammar.
+- **`InMemoryVectorSearchEngine.SearchInto(ReadOnlySpan<char>)` no longer materializes its query on
+  a cache hit.** The query-embedding cache is read through
+  `Dictionary<string, float[]>.AlternateLookup<ReadOnlySpan<char>>`, so a slice query answered from
+  it costs the page and the window — 72 B instead of 504 B on the benchmark corpus, the same as the
+  `string` overload. A query that has to be embedded still becomes a string, because
+  `IEmbeddingProvider` takes one; the sparse engine's slice overload keeps its 24 B for the same
+  reason.
 
 ## [1.5.0] — 2026-12-11
 

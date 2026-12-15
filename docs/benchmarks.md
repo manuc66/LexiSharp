@@ -301,6 +301,37 @@ stage) and that one known term is still enough to rank; the miss budget in
 dotnet run --project bench/LexiSharp.Benchmarks -c Release -- --filter '*QueryAllocationBreakdownBenchmarks.SearchMissLimit10*' '*OutputBufferBenchmarks.SearchIntoMissLimit10*'
 ```
 
+### The embedding-backed engines, and the syntax gate every engine pays for
+
+`InMemoryVectorSearchEngine` and `SparseTextSearchEngine` override `SearchInto` too. Their figures
+below come from `GC.GetAllocatedBytesForCurrentThread` rather than BenchmarkDotNet — warm, 1,000
+iterations, `Limit: 10`, a four-document dense corpus read from a warm query cache and a
+three-document sparse one re-embedded on every call — so read them as a comparison of shapes, not
+as a table to quote against the one above.
+
+| Engine | `Search` | `SearchInto(string)` | `SearchInto(span)` |
+|---|---:|---:|---:|
+| Dense, before | 576 B | 456 B | 504 B |
+| Dense, after | **192 B** | **72 B** | **72 B** |
+| Sparse, before | 1,048 B | 904 B | 928 B |
+| Sparse, after | **736 B** | **592 B** | **616 B** |
+
+Two changes, one cause. `QuerySyntax.EnsureSupported` used to parse the query — tokenizer, term list,
+`ParsedQuery` — to discover that a plain query uses none of the syntax it is asked about; it now
+returns as soon as `QueryParser.IsPlain` says there is nothing to find, which is the 312 B `Parse`
+row from the breakdown table above leaving every plain query on every engine, `Search` and
+`SearchAsync` included, not just the caller-buffer overload. The dense engine then reads its query
+cache through `Dictionary<string, float[]>.AlternateLookup<ReadOnlySpan<char>>`, so a slice query
+served from it is never materialized; a query that has to be embedded still becomes a string,
+because `IEmbeddingProvider` takes one. That is also why the sparse span overload stays 24 B above
+its string twin: `ISparseEmbeddingProvider` takes a `string`, so the slice is materialized on every
+call, cache or not.
+
+Reproduce with the same counters: `GC.GetAllocatedBytesForCurrentThread` around a warmed call, on
+a corpus small enough that the scan is not what is being read. `SearchIntoSparseDenseTests` pins the
+dense engine's fixed cost so a return to the parser shows up as a failed budget rather than as a
+table nobody re-measures.
+
 ## Search throughput (`throughput` lane): plain vs phrase at 1, 4 and 8 callers
 
 The allocation reduction is not only a memory figure: on a phrase query the old 475 KB per search
