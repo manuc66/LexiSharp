@@ -18,18 +18,20 @@ public class TokenizerNormalizedTests
     private static NormalizedTerm[] Buffer(string text) => new NormalizedTerm[Math.Max(1, text.Length)];
 
     [Theory]
-    [InlineData("search engine")]
-    [InlineData("Search Engine")]
-    [InlineData("café résumé")]
-    [InlineData("MIXED café 42")]
-    [InlineData("don't stop")]
-    [InlineData("environment-friendly")]
-    [InlineData("one")]
-    [InlineData("a b")]
-    [InlineData("")]
-    public void TheNormalizedTermsAreTheTokenizedTerms(string text)
+    [InlineData("search engine", false)]
+    [InlineData("Search Engine", false)]
+    [InlineData("café résumé", false)]
+    [InlineData("MIXED café 42", false)]
+    [InlineData("don't stop", false)]
+    [InlineData("environment-friendly", false)]
+    [InlineData("one", false)]
+    [InlineData("a b", false)]
+    [InlineData("", false)]
+    [InlineData("the search engine", true)]
+    [InlineData("The search engine and café", true)]
+    public void TheNormalizedTermsAreTheTokenizedTerms(string text, bool removeStopWords)
     {
-        var tokenizer = new Tokenizer();
+        var tokenizer = new Tokenizer(new TokenizerOptions { RemoveStopWords = removeStopWords });
         var expected = tokenizer.Tokenize(text);
 
         var destination = Buffer(text);
@@ -94,18 +96,34 @@ public class TokenizerNormalizedTests
     {
         const string Text = "running quickly";
 
-        // A stemmer replaces the term, a stop-word list is asked a question a span cannot answer, an
-        // n-gram pass renumbers the terms, and the possessive trim shortens one. Each of those
-        // materializes, so each declines rather than handing back a slice that is not the term.
+        // A stemmer replaces the term, an n-gram pass renumbers the terms, and the possessive trim
+        // shortens one. Each of those materializes, so each declines rather than handing back a slice
+        // that is not the term. A stop-word list is different: it only drops terms, and its lookup
+        // works on spans, so it stays on this path and returns the surviving slices.
         var stemmed = new Tokenizer(new TokenizerOptions { Stemmer = new PorterStemmer() });
-        var filtered = new Tokenizer(new TokenizerOptions { RemoveStopWords = true });
         var ngrams = new Tokenizer(new TokenizerOptions { NGramMax = 2 });
         var possessives = new Tokenizer(new TokenizerOptions { StripPossessives = true });
 
         Assert.Equal(-1, stemmed.TokenizeNormalized(Text, Buffer(Text)));
-        Assert.Equal(-1, filtered.TokenizeNormalized(Text, Buffer(Text)));
         Assert.Equal(-1, ngrams.TokenizeNormalized(Text, Buffer(Text)));
         Assert.Equal(-1, possessives.TokenizeNormalized("don's", Buffer("don's")));
+    }
+
+    [Fact]
+    public void AStopWordListFiltersNormalizedTermsWithoutMaterializingThem()
+    {
+        const string Text = "the search engine and café";
+        var tokenizer = new Tokenizer(new TokenizerOptions { RemoveStopWords = true });
+        var destination = Buffer(Text);
+
+        int count = tokenizer.TokenizeNormalized(Text, destination);
+
+        Assert.Equal(3, count);
+        Assert.Equal(new[] { "search", "engine", "cafe" },
+            Enumerable.Range(0, count).Select(i => destination[i].View(Text).ToString()));
+        Assert.Null(destination[0].Materialized);
+        Assert.Null(destination[1].Materialized);
+        Assert.Equal("cafe", destination[2].Materialized);
     }
 
     [Fact]

@@ -31,7 +31,8 @@ public sealed class Tokenizer : ISpanTokenizer
         SearchValues.Create("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ");
 
     private readonly TokenizerOptions _options;
-    private readonly IReadOnlySet<string>? _stopWords;
+    private readonly HashSet<string>? _stopWords;
+    private readonly HashSet<string>.AlternateLookup<ReadOnlySpan<char>> _stopWordLookup;
 
     /// <summary>
     /// Whether a trailing possessive is trimmed before the stop word list is consulted. Read once here
@@ -77,10 +78,9 @@ public sealed class Tokenizer : ISpanTokenizer
     {
         _options = (options ?? TokenizerOptions.Default).Sanitize();
         _stopWords = _options.RemoveStopWords
-            ? _options.StopWords is null
-                ? _options.GetStopWords()
-                : new HashSet<string>(_options.StopWords, StringComparer.OrdinalIgnoreCase)
+            ? new HashSet<string>(_options.GetStopWords(), StringComparer.OrdinalIgnoreCase)
             : null;
+        _stopWordLookup = _stopWords is null ? default : _stopWords.GetAlternateLookup<ReadOnlySpan<char>>();
         _stripPossessives = _options.StripPossessives;
 
         if (_options.WordJoiners is { Length: > 0 } joiners)
@@ -164,12 +164,12 @@ public sealed class Tokenizer : ISpanTokenizer
             return 0;
 
         // A term is its own source slice only where nothing in the pipeline replaces it. An n-gram
-        // pass renumbers the terms, a stop-word list is asked a question a span cannot answer, and a
-        // stemmer or the possessive trim builds a new term outright; the joining scans and standalone
-        // symbols emit through paths that do not fill this buffer. Each of those materializes, so the
-        // caller is told to take the string path rather than handed a term it cannot resolve.
+        // pass renumbers the terms, and a stemmer or the possessive trim builds a new term outright;
+        // the joining scans and standalone symbols emit through paths that do not fill this buffer.
+        // Stop-word removal is handled here by span lookup, so a stop-word list no longer forces the
+        // whole query onto the materializing path. Anything that would replace a term says so here,
+        // and the caller takes the string path rather than receiving a term it cannot resolve.
         if (_useNgrams ||
-            _stopWords is not null ||
             _options.Stemmer is not null ||
             _stripPossessives ||
             _asciiJoiners is not null ||
@@ -1188,6 +1188,9 @@ public sealed class Tokenizer : ISpanTokenizer
             // an ASCII slice with no uppercase character is what folding leaves alone.
             if (IsNormalizedLiteral(source))
             {
+                if (_stopWords is not null && _stopWordLookup.Contains(source))
+                    return;
+
                 normalized.Add(new NormalizedTerm(start, length, null));
                 return;
             }
