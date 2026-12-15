@@ -1633,6 +1633,12 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
     /// </summary>
     private bool MatchesPhrase(string documentId, IReadOnlyList<string> phrase, string? field = null)
     {
+        if (field is null && _index is ITermPositionMemoryIndex positionIndex)
+        {
+            if (TryMatchesPhraseFromMemory(positionIndex, documentId, phrase) is { } fromMemory)
+                return fromMemory;
+        }
+
         var anchors = Positions(documentId, phrase[0], field);
 
         if (phrase.Count == 1)
@@ -1684,6 +1690,84 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
     }
 
     /// <summary>
+    /// Phrase membership over positions lent as memory slices, avoiding the boxed
+    /// <see cref="ArraySegment{T}"/> the list contract would allocate per candidate and term.
+    /// Returns <c>null</c> when the index declines this form, so the caller falls back to the
+    /// list path.
+    /// </summary>
+    private static bool? TryMatchesPhraseFromMemory(
+        ITermPositionMemoryIndex positionIndex,
+        string documentId,
+        IReadOnlyList<string> phrase)
+    {
+        int count = phrase.Count;
+
+        if (count == 1)
+        {
+            return positionIndex.TryGetTermPositions(documentId, phrase[0], out ReadOnlyMemory<int> only)
+                ? !only.Span.IsEmpty
+                : null;
+        }
+
+        if (count == 2)
+        {
+            if (!positionIndex.TryGetTermPositions(documentId, phrase[0], out ReadOnlyMemory<int> first) ||
+                !positionIndex.TryGetTermPositions(documentId, phrase[1], out ReadOnlyMemory<int> second))
+            {
+                return null;
+            }
+
+            ReadOnlySpan<int> anchors = first.Span;
+            ReadOnlySpan<int> followers = second.Span;
+
+            for (int a = 0; a < anchors.Length; a++)
+            {
+                if (ContainsPosition(followers, anchors[a] + 1))
+                    return true;
+            }
+
+            return false;
+        }
+
+        ReadOnlyMemory<int>[] termPositions = ArrayPool<ReadOnlyMemory<int>>.Shared.Rent(count);
+
+        try
+        {
+            for (int i = 0; i < count; i++)
+            {
+                if (!positionIndex.TryGetTermPositions(documentId, phrase[i], out termPositions[i]))
+                    return null;
+            }
+
+            ReadOnlySpan<int> anchors = termPositions[0].Span;
+
+            for (int a = 0; a < anchors.Length; a++)
+            {
+                int start = anchors[a];
+                bool consecutive = true;
+
+                for (int i = 1; i < count; i++)
+                {
+                    if (!ContainsPosition(termPositions[i].Span, start + i))
+                    {
+                        consecutive = false;
+                        break;
+                    }
+                }
+
+                if (consecutive)
+                    return true;
+            }
+
+            return false;
+        }
+        finally
+        {
+            ArrayPool<ReadOnlyMemory<int>>.Shared.Return(termPositions, clearArray: true);
+        }
+    }
+
+    /// <summary>
     /// One term's positions: the whole document's when <paramref name="field"/> is <c>null</c>,
     /// the field's own run otherwise.
     /// </summary>
@@ -1702,6 +1786,21 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
 
             if (positions[i] > position)
                 return false; // ascending: no later entry can match
+        }
+
+        return false;
+    }
+
+    /// <summary>Membership test over an ascending position span.</summary>
+    private static bool ContainsPosition(ReadOnlySpan<int> positions, int position)
+    {
+        for (int i = 0; i < positions.Length; i++)
+        {
+            if (positions[i] == position)
+                return true;
+
+            if (positions[i] > position)
+                return false;
         }
 
         return false;

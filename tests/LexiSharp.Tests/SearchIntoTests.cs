@@ -67,6 +67,22 @@ public class SearchIntoTests
         Assert.Equal(expected, destination.AsSpan(0, written).ToArray());
     }
 
+    [Theory]
+    [InlineData("\"needle search\"", true)]
+    [InlineData("\"needle search\"", false)]
+    public void SearchIntoMatchesSearchForPhraseQueries(string query, bool parseSyntax)
+    {
+        var engine = BuildEngine();
+        var options = new SearchOptions(Limit: 10, ParseQuerySyntax: parseSyntax);
+        SearchResult[] expected = ToArray(engine, query, options);
+        var destination = new SearchResult[10];
+
+        int written = engine.SearchInto(query, destination, options);
+
+        Assert.Equal(expected.Length, written);
+        Assert.Equal(expected, destination.AsSpan(0, written).ToArray());
+    }
+
     [Fact]
     public void SearchIntoTruncatesToTheDestinationAndReportsWrittenRows()
     {

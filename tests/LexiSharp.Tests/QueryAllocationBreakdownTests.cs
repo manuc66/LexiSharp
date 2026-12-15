@@ -130,6 +130,25 @@ public class QueryAllocationBreakdownTests
             $"({large} bytes for 100 rows against {small} for one)");
     }
 
+
+    /// <summary>
+    /// The phrase gate used to box one <see cref="ArraySegment{T}"/> per candidate and term (about
+    /// 475 KB on this corpus); the memory-slice lookup brings it to a fixed few kilobytes. The pin
+    /// is deliberately well below the old figure and above the current one.
+    /// </summary>
+    [Fact]
+    public void APhraseQueryStaysWithinItsBudget()
+    {
+        var engine = BuildEngine();
+        var options = new SearchOptions(Limit: 10);
+
+        long perSearch = BytesPerCall(() => engine.Search("\"body0 body1\"", options), warmup: 10, iterations: 50);
+
+        Assert.True(
+            perSearch <= 8 * 1024,
+            $"a phrase query allocated {perSearch} bytes per query, over the 8 KB budget");
+    }
+
     [Fact]
     public void AQueryMatchingNothingStaysWithinItsBudget()
     {

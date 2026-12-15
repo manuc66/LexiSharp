@@ -225,6 +225,7 @@ list-returning API after the window pooling, and `SearchInto` after both changes
 | BM25 hit, Limit 100 | 4,280 B | 2,656 B | 232 B |
 | Miss, Limit 10 | 848 B | 664 B | 640 B |
 | Literal mode (`ParseQuerySyntax: false`) | 680 B | 496 B | 232 B |
+| Phrase (`"search engine"`) | 474,952 B | 1,608 B | 1,344 B |
 | Stop-word tokenizer, Limit 10 | — | 496 B | 232 B |
 
 **What the numbers say.**
@@ -241,8 +242,15 @@ list-returning API after the window pooling, and `SearchInto` after both changes
   232 B as the plain query; before that change the same stop-word query measured 536 B with
   `SearchInto` and 800 B with `Search` (same corpus, `GC.GetAllocatedBytesForCurrentThread`). A
   query matching nothing still takes the string path and costs 640 B.
-- Phrase queries still take the per-candidate string path: 474,952 → 474,664 B on this run; the
-  window pooling saves its 288 B, but the phrase gate itself is not addressed by this pass.
+- Phrase queries no longer box a position list per candidate and term: 474,952 → 1,608 B with
+  `Search`, and 1,344 B with `SearchInto` (−99.7 %). The phrase gate used to call
+  `GetTermPositions`, which returned an `ArraySegment<int>` through `IReadOnlyList<int>` — one
+  32-byte box per candidate term hit — or materialized `placed.ToArray()` when no flat posting had
+  been built yet. `InMemoryTextIndex` now lends the flat position slice as `ReadOnlyMemory<int>`
+  through an internal capability, and the phrase matcher reads it without an allocation per
+  document. The remaining ~1.3 KB is the string query-parser pipeline, not the phrase gate. The
+  phrase query itself dropped from 2.61 ms to 2.11 ms in the same run, but that is not a timing
+  claim for the same reason as above.
 - Latency on the Limit 10 row was 147.2 µs before and 146.6–147.2 µs after (default job,
   overlapping confidence intervals). No latency claim is made for Limit 100: the two runs read
   285.5 µs and 322.8 µs for the same allocation, which is host variance rather than an effect.

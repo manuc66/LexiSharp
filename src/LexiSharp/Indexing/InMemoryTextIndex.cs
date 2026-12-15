@@ -14,7 +14,7 @@ namespace LexiSharp.Indexing;
 /// single thread (or synchronize externally). Read-only queries hold no shared mutable state and
 /// may run concurrently with one another.
 /// </remarks>
-public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IVocabularyIndex, IVocabularyPrefixIndex, IVocabularyFuzzyIndex, IAccumulatingIndex, ISpanAccumulatingIndex, IFieldStatisticsIndex, ISpanPostingArrayIndex
+public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IVocabularyIndex, IVocabularyPrefixIndex, IVocabularyFuzzyIndex, IAccumulatingIndex, ISpanAccumulatingIndex, IFieldStatisticsIndex, ISpanPostingArrayIndex, ITermPositionMemoryIndex
 {
     private readonly ITokenizer _tokenizer;
     private readonly bool _storePositions;
@@ -1277,6 +1277,32 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
         _tokens.TryGetValue(documentId, out var terms)
             ? terms.ToList()
             : Array.Empty<string>();
+
+    /// <inheritdoc />
+    bool ITermPositionMemoryIndex.TryGetTermPositions(
+        string documentId, string term, out ReadOnlyMemory<int> positions)
+    {
+        positions = default;
+
+        // Lazy positions are derived from the token list and have no flat array to lend.
+        if (!_storePositions)
+            return false;
+
+        if (!_postings.TryGetValue(term, out var posting))
+            return true;
+
+        var flat = FlatFor(posting);
+
+        if (!_documents.TryGetValue(documentId, out int ordinal))
+            return true;
+
+        int idx = Array.BinarySearch(flat.Ordinals, ordinal);
+        if (idx < 0)
+            return true;
+
+        positions = flat.Positions.AsMemory(flat.PositionOffsets[idx], flat.Frequencies[idx]);
+        return true;
+    }
 
     /// <inheritdoc />
     public IReadOnlyList<int> GetTermPositions(string documentId, string term)

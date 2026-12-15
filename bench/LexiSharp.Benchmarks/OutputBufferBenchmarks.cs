@@ -23,6 +23,7 @@ public class OutputBufferBenchmarks
 
     private const string Hit = "search engine";
     private const string Miss = "quokka wombat";
+    private const string Phrase = "\"search engine\"";
 
     private RankedTextSearchEngine _bm25 = null!;
     private RankedTextSearchEngine _bm25WithStopWords = null!;
@@ -59,6 +60,7 @@ public class OutputBufferBenchmarks
             _bm25.SearchInto(Hit, _destination.AsSpan(0, 10), _limit10);
             _bm25.SearchInto(Hit, _destination.AsSpan(0, 100), _limit100);
             _bm25.SearchInto(Miss, _destination.AsSpan(0, 10), _limit10);
+            _bm25.SearchInto(Phrase, _destination.AsSpan(0, 10), _limit10);
             _bm25WithStopWords.SearchInto("the " + Hit, _destination.AsSpan(0, 10), _limit10);
         }
     }
@@ -86,6 +88,14 @@ public class OutputBufferBenchmarks
     /// <summary>The literal mode, which bypasses the query parser.</summary>
     [Benchmark]
     public int SearchIntoLiteralLimit10() => _bm25.SearchInto(Hit, _destination.AsSpan(0, 10), _literalLimit10);
+
+    /// <summary>The phrase gate reads positions from the index's flat arrays, with no box per candidate.</summary>
+    [Benchmark]
+    public IReadOnlyList<SearchResult> SearchPhraseLimit10() => _bm25.Search(Phrase, _limit10);
+
+    /// <summary>The same phrase query with a caller-provided result buffer.</summary>
+    [Benchmark]
+    public int SearchIntoPhraseLimit10() => _bm25.SearchInto(Phrase, _destination.AsSpan(0, 10), _limit10);
 
     /// <summary>Stop-word removal now stays on the span query path: a realistic analysis configuration.</summary>
     [Benchmark]
