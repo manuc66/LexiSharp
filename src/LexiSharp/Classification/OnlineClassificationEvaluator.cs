@@ -523,65 +523,10 @@ public static class OnlineClassificationEvaluator
             intervals.MacroF1);
     }
 
-    private static double PointMacroF1(List<Outcome> outcomes)
-    {
-        if (outcomes.Count == 0)
-            return 0;
-
-        string[] categories = outcomes
-            .Select(outcome => outcome.Actual)
-            .Distinct(StringComparer.Ordinal)
-            .OrderBy(category => category, StringComparer.Ordinal)
-            .ToArray();
-
-        double sum = 0;
-        int present = 0;
-
-        foreach (string category in categories)
-        {
-            double? f1 = CategoryF1(outcomes, category);
-
-            if (f1 is null)
-                continue;
-
-            present++;
-            sum += f1.Value;
-        }
-
-        return present == 0 ? 0 : sum / present;
-    }
-
-    private static double? CategoryF1(List<Outcome> outcomes, string category)
-    {
-        int truePositive = 0;
-        int falsePositive = 0;
-        int falseNegative = 0;
-
-        foreach (Outcome outcome in outcomes)
-        {
-            bool isActual = string.Equals(outcome.Actual, category, StringComparison.Ordinal);
-            bool isPredicted = string.Equals(outcome.Predicted, category, StringComparison.Ordinal);
-
-            if (isActual && isPredicted)
-                truePositive++;
-            else if (!isActual && isPredicted)
-                falsePositive++;
-            else if (isActual && !isPredicted)
-                falseNegative++;
-        }
-
-        if (truePositive + falsePositive + falseNegative == 0)
-            return null;
-
-        double precision = truePositive + falsePositive == 0
-            ? 0
-            : (double)truePositive / (truePositive + falsePositive);
-        double recall = truePositive + falseNegative == 0
-            ? 0
-            : (double)truePositive / (truePositive + falseNegative);
-
-        return precision + recall == 0 ? 0 : 2 * precision * recall / (precision + recall);
-    }
+    private static double PointMacroF1(List<Outcome> outcomes) =>
+        ClassificationMetrics.MacroF1(
+            outcomes.Select(outcome => outcome.Actual).ToArray(),
+            outcomes.Select(outcome => outcome.Predicted).ToArray());
 
     private static (IReadOnlyList<OnlineCoveragePoint> Points, OnlineCoveragePoint Recommended) BuildCoverage(
         List<Outcome> outcomes,
