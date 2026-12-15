@@ -248,6 +248,11 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `CorpusDividerOptions` | record | — | Tunable knobs for CorpusDivider; the defaults keep the tree shallow enough to read and bound the vocabulary the split search compares. |
 | `CorpusDivision` | class | — | The tree and terminal clusters produced by CorpusDivider. |
 | `CorrectingTextClassifier` | class | `ITextClassifier` | ITextClassifier decorator that corrects selected unknown terms before classifying, predicting on both the original and the corrected text and keeping the… |
+| `CrossValidationFold` | record | — | One fold of a cross-validation split. |
+| `CrossValidationFoldResult` | record | — | The score of one fold. |
+| `CrossValidationOptions` | record | — | Options for Evaluate. |
+| `CrossValidationReport` | record | — | The outcome of a cross-validation run. |
+| `CrossValidator` | class | — | k-fold cross-validation over a labelled corpus: split, train once per fold, score the held-out fold. |
 | `DecisionBranch` | record | `DecisionTreeNode` | An internal node: a question, the two subtrees it selects between, and the score the split earned when the tree was built. |
 | `DecisionExplanation` | record | — | The path an item took through a tree, and the leaf it reached. |
 | `DecisionLeaf` | record | `DecisionTreeNode` | A leaf: the category the tree predicts and the smoothed class distribution behind it. |
@@ -289,6 +294,10 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `OnlineEvaluationExample` | record | — | One labelled document in the stream, with the block (day, period, ...) it belongs to and an optional request context for a contextual classifier. |
 | `OnlineEvaluationOptions` | record | — | Options for Evaluate. |
 | `OnlineReport` | record | — | The outcome of one predict-then-learn run. |
+| `PermutationImportance` | class | — | Measures how much a trained text classifier relies on each term, by permuting the term's presence across the corpus and watching the score fall. |
+| `PermutationImportanceOptions` | record | — | Options for Compute. |
+| `PermutationImportanceReport` | record | — | The outcome of one permutation-importance pass. |
+| `PermutationMetric` | enum | — | The score a permutation-importance pass measures. |
 | `PredictionScope` | record | — | Restricts a prediction to an explicit candidate set. |
 | `PriorLane` | record | — | One source of log-prior bonuses on categories a model already holds. |
 | `PriorValidationSample` | record struct | — | One validation observation for tuning prior weights: the text and the category that was right. |
@@ -304,6 +313,7 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `SynonymTextClassifier` | class | `ITextClassifier` | ITextClassifier decorator that canonicalizes terms in both training and query text using a SynonymTokenizer, so a wrapped classifier sees one form per synonym… |
 | `TemperatureCalibrator` | class | — | A one-parameter post-hoc calibrator: it divides the log-probabilities by a temperature fitted on a validation set to minimize log-loss. |
 | `TemporalPrior` | class | `ITemporalPriorSource`, `ITextPriorSource` | A temporal prior built from past assignments: how often each category was accepted at a given weekday and block of the day, with Dirichlet smoothing for rare… |
+| `TermImportance` | record | — | How much one term's presence contributes to a classifier's score. |
 | `TextClassifierLane` | record | — | One trained classifier and the weight its distribution carries in the blend. |
 | `TextFeatureSource` | class | `IFeatureSource` | The text feature space: the normalized terms of Text. |
 | `TimeOfDayPrior` | class | `TemporalPrior` | Alias for TemporalPrior. |
@@ -543,6 +553,9 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `LanguageAwareTokenizer` | class | `ITokenizer` | ITokenizer decorator that picks a tokenizer per document based on a crude language guess, so mixed-language corpora can use a French stemmer on French text and… |
 | `NormalizedTerm` | record struct | — | One normalized term of a tokenized text: a slice of the text that produced it, or the string it had to be materialized into. |
 | `PorterStemmer` | class | `IStemmer` | English stemmer implementing Porter's suffix-stripping algorithm: an IStemmer that folds inflected English forms onto a common stem (caresses → caress, motoring… |
+| `SentenceSpan` | record struct | — | A sentence located in a source text, as the half-open character range [Start, Start + Length). |
+| `SentenceSplitter` | class | — | Splits text into sentences and reports where each one sits in the source. |
+| `SentenceSplitterOptions` | record | — | Configuration for the SentenceSplitter. |
 | `StopWords` | class | — | Built-in sets of low-information words that can be removed during tokenization. |
 | `SynonymMap` | class | — | Raw synonym edges: one-way rewrites (Add) and bidirectional equivalence groups (AddEquivalent). Entries are plain text; the search engine tokenizes them with… |
 | `SynonymTokenizer` | class | `ITokenizer` | ITokenizer decorator that canonicalizes terms using a SynonymMap: every member of an equivalence group (and the source of a one-way edge) is rewritten to a… |

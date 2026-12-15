@@ -590,6 +590,80 @@ is better (**p = 1.29e-12**, 318 documents KNN fixes against 525 it breaks). The
 `reference/classification-20news-subject-knn.json`, so the loss is reproducible rather than
 hidden. The dense path needs an E5 export and is not measured here.
 
+## Measuring what a model relies on
+
+A coefficient list says what a model **is**. `PermutationImportance` says what it **uses**: it
+moves one term's presence to another set of documents — keeping the document frequency — and
+measures how far the score falls. That works on every classifier here, including the ones with no
+per-term weight at all (a forest, a blend). On a dense model the term is measured through the
+embedding, so the number describes the pair rather than the vector space.
+
+```csharp
+using LexiSharp.Classification;
+
+var report = PermutationImportance.Compute(
+    classifier,                       // already trained
+    labelledCorpus,
+    new PermutationImportanceOptions
+    {
+        Tokenizer = tokenizer,        // the one the model was trained with
+        MaxTerms = 20,                // automatic selection: most frequent first
+        Repeats = 5,                  // permutations per term
+        Metric = PermutationMetric.Accuracy,
+    });
+
+foreach (var term in report.Terms.Take(5))
+    Console.WriteLine($"{term.Term}: {term.Importance:0.###} (df {term.DocumentFrequency})");
+```
+
+It is a permutation, not a deletion: deleting a term also changes the corpus's vocabulary and
+length statistics, and the drop would then mix importance with corpus size. A permuted document is
+rebuilt from its token stream with the term removed or appended, so the model sees exactly the
+intended tokens — punctuation is not preserved, and a tokenizer whose normalization is not
+idempotent is measured together with the model.
+
+Four things to read carefully:
+
+- **A term carried by every document (or by none) cannot be permuted.** Its importance is exactly
+  `0`, which means *this pass could not test it*, not *the model ignores it*. The automatic
+  selection skips those terms; an explicit `Terms` list reports them.
+- **The tokenizer is the caller's.** A model does not expose its tokenizer, so a pass run with a
+  different one measures a different model.
+- **Cost** is `terms × repeats` full prediction passes over the corpus, plus one baseline. Only the
+  documents whose presence actually changed are rebuilt and re-predicted.
+- **No interval.** The mean over repeats is a point estimate; repeats are not independent draws
+  from a sampling distribution. Use it to rank terms, not to claim a significance.
+
+## Cross-validation
+
+`CrossValidator` is the k-fold loop the evaluation harness runs, available to a caller: a fresh
+model per fold, trained on the fold's training set and scored on the held-out one.
+
+```csharp
+var report = CrossValidator.Evaluate(
+    () => new NaiveBayesClassifier(),   // called once per fold; must return an untrained model
+    labelledCorpus,
+    new CrossValidationOptions { Folds = 5, Stratified = true, Seed = 7 });
+
+Console.WriteLine($"{report.MeanAccuracy:P1} ± {report.AccuracyStandardDeviation:P1}");
+```
+
+The split is deterministic for a seed and stratified by default: each category is dealt across the
+folds one item at a time, so every fold keeps the corpus proportions and a rare category does not
+land entirely in one test set. `Split` is public on its own when you want the folds without the
+scoring.
+
+Two limits, both structural:
+
+- **The standard deviation is not a confidence interval.** The folds share training documents, so
+  their errors are correlated and the spread understates the uncertainty of the mean. A paired
+  comparison of two models belongs on the same folds — `SignificanceTests` already ships McNemar
+  and a paired bootstrap for that.
+- **A category missing from a fold's training set cannot be predicted there.** Those rows are
+  scored as errors, not dropped: that is what a held-out fold actually did. Stratification keeps it
+  rare, and it is the reason a rare category in a small corpus can only be measured honestly on
+  several folds' worth of data.
+
 ## Question trees: classification and corpus division
 
 `NaiveBayesClassifier` is a linear model over terms. Two question-tree builders sit beside it, and

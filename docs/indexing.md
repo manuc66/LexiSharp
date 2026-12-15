@@ -296,6 +296,44 @@ Both are opt-in for the same reason `PorterStemmer` is: a default stemmer would 
 terms for every corpus that never asked for one, and an index can only be reloaded with the
 stemmer that produced it.
 
+### Sentences
+
+`SentenceSplitter` reports where each sentence sits in a text, as a `SentenceSpan` with
+`Start`/`Length`/`End` and a `Slice` that returns the source characters:
+
+```csharp
+using LexiSharp.Linguistics;
+
+foreach (SentenceSpan sentence in SentenceSplitter.Default.Split(abstractText))
+    Console.WriteLine(sentence.Slice(abstractText));
+```
+
+Spans rather than strings, because the three callers that need sentences also need to know where
+they are: a highlight that marks the matching sentence, a snippet that shows the sentence around a
+match, and an extractive summary that keeps the source offsets. A string-returning splitter makes
+all three search the text again for what they already had.
+
+The rules are conservative in one direction. A terminator (`. ! ? … 。 ！ ？ ؟ । ॥`) followed by
+whitespace or the end of the text closes a sentence, and the terminator plus any closing quote or
+bracket belongs to it. A period that does not — an abbreviation (`Dr.`, `etc.`), a single-letter
+initial (`J. Smith`), a dotted initialism (`U.S.`), a decimal (`3.14`) or a domain name
+(`example.com`) — does not split. When two readings are plausible the splitter **does not split**:
+an under-split sentence is a coarser snippet, an over-split one is a fragment that reads as broken
+text.
+
+The built-in abbreviation list is English and French and is a starting point, not a lexicon;
+`SentenceSplitterOptions.Abbreviations` replaces it. Two behaviours follow from the same choice and
+are worth knowing before relying on it:
+
+- **A single line break is whitespace, not a boundary.** Hard-wrapped prose and line-oriented logs
+  both exist and the two readings conflict; a caller with one sentence per line splits the lines
+  first. A blank line is a boundary.
+- **A list marker is a sentence end.** `1.` followed by a capital splits; no rule distinguishes it
+  from a sentence ending on a number without a lexicon.
+
+The splitter is immutable and safe for concurrent use. It allocates the result list and nothing per
+character — the sentences are slices of the caller's text.
+
 ## Index persistence (`LexiSharp.MessagePack`)
 
 Save and reload an `InMemoryTextIndex` as compact, LZ4-compressed MessagePack binary —

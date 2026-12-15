@@ -2,6 +2,42 @@
 
 ### Added
 
+- **`SentenceSplitter`.** Splits text into sentences and returns `SentenceSpan` values
+  (`Start`/`Length`/`End`, `Slice`) instead of strings, so a highlight, a snippet and an extractive
+  summary share the same source offsets. The terminator and any closing quote or bracket belong to
+  the sentence; spans never include surrounding whitespace. Splitting is conservative by design:
+  an abbreviation, a single-letter initial, a dotted initialism, a decimal and a domain name do not
+  end a sentence, and when two readings are plausible the splitter does not split. The built-in
+  abbreviation list is English and French and is replaced through
+  `SentenceSplitterOptions.Abbreviations`; a single line break is whitespace rather than a boundary
+  (a blank line is), and a list marker such as `1.` is read as a sentence end. The splitter is
+  immutable, safe for concurrent use, and allocates the result list only — sentences are slices of
+  the caller's text.
+- **`PermutationImportance`.** Measures how much a trained classifier relies on each term by
+  permuting that term's presence across the corpus — keeping its document frequency — and reading
+  the score drop. It is model-agnostic on purpose, so the same pass covers Naive Bayes, the linear
+  model, a tree, a forest and a blend, including the models that have no per-term weight to
+  inspect. On a dense model the term is measured through the embedding, so the number describes the
+  pair rather than the vector space. `PermutationImportanceOptions` selects the tokenizer the model
+  was trained with (a model does not expose it), the terms (`Terms`, or the `MaxTerms` most frequent,
+  default `20`), the permutations per term (`Repeats`, default `5`), a fixed `Seed` (default `7`,
+  so a report is reproducible) and the metric (`Accuracy` by default, or `MacroF1`). A permuted
+  document is rebuilt from its token stream with the term removed or appended, so punctuation is
+  not preserved and a tokenizer that is not idempotent is measured together with the model. A term
+  carried by every document or by none cannot be permuted: its importance is `0`, which means the
+  pass could not test it, and the automatic selection skips those terms. Cost is
+  `terms × repeats` prediction passes over the corpus. The mean over repeats is a point estimate,
+  not a confidence interval.
+- **`CrossValidator`.** k-fold cross-validation over a labelled corpus: `Split` returns the folds
+  and `Evaluate` trains a fresh model per fold and scores the held-out one. The split is
+  deterministic for a `Seed` (default `7`) and stratified by default — each category is dealt
+  across the folds so every fold keeps the corpus proportions and fold sizes stay balanced.
+  `CrossValidationReport` carries per-fold accuracy and macro-F1, their mean and sample standard
+  deviation, and the method name. The standard deviation is the spread of the fold scores, not a
+  confidence interval: the folds share training documents, so their errors are correlated; a paired
+  comparison belongs on the same folds, with `SignificanceTests`' McNemar or paired bootstrap. A
+  category absent from a fold's training set cannot be predicted there, and those rows are scored
+  as errors rather than dropped.
 - **`ITextSearchEngine.SearchInto`.** Searches and writes the ranked page into a caller-owned
   `Span<SearchResult>`, returning the number of rows written. The built-in in-process engines write
   directly into the destination, so returning a page of ten costs 232 B instead of 496 B on the
