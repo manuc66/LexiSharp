@@ -38,6 +38,18 @@
   comparison belongs on the same folds, with `SignificanceTests`' McNemar or paired bootstrap. A
   category absent from a fold's training set cannot be predicted there, and those rows are scored
   as errors rather than dropped.
+- **Standalone BM25 reranker over any shortlist.** `Bm25Reranker` implements `IReranker` and
+  `IRerankerExplainer` over `SearchResult`s without requiring a LexiSharp index — built for
+  shortlists coming from a vector store, EF Core, a remote search API or a language model — and
+  ranks raw strings through `RankTopK`/`RankTopKAsync`, returning each match's original zero-based
+  index, original text and score. It uses the same distinct-query-term, double-precision BM25
+  arithmetic as a default `Bm25Scorer`, drops unmatched and non-finite scores, honors
+  `limit`/`minimumScore`, keeps incoming order on ties, and explains itself with one
+  `bm25:<term>` signal per matched query term. `Bm25CorpusStatistics` (sync and async creation)
+  snapshots full-corpus document frequencies, token count and average length for reuse across
+  arbitrary shortlists; omitting it treats each shortlist as its own corpus so the reranker needs
+  no upfront corpus pass. `Bm25RankedText` carries the raw-text result. All types are BCL-only,
+  net10.0, and safe for concurrent queries.
 - **`ITextSearchEngine.SearchInto`.** Searches and writes the ranked page into a caller-owned
   `Span<SearchResult>`, returning the number of rows written. The built-in in-process engines write
   directly into the destination, so returning a page of ten costs 232 B instead of 496 B on the

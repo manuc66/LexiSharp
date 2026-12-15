@@ -67,6 +67,28 @@ var pipeline = new CascadeRerankPipeline(
     new CascadeRerankOptions(StageLimit: 20, FinalLimit: 5, MinimumScore: 0.01));
 ```
 
+**Standalone BM25** re-ranks a shortlist whose candidates come from anywhere, with or without
+an index behind them. `Bm25Reranker` implements `IReranker` over `SearchResult`s, and also
+ranks raw `IEnumerable<string>`/`IAsyncEnumerable<string>` shortlists through
+`RankTopK`/`RankTopKAsync`, returning original indices and scores:
+
+```csharp
+using LexiSharp.Ranking;
+
+IReranker lexical = new Bm25Reranker(
+    tokenizer: tokenizer,
+    statistics: Bm25CorpusStatistics.Create(corpusTexts, tokenizer), // optional: full-corpus df/avgdl
+    limit: 5);
+
+var top = lexical.RankTopK("query", candidateTexts, topK: 5); // Index, Text, Score
+```
+
+Without `statistics` the candidates themselves form the corpus, so the reranker needs no index
+at all; with a snapshot, every shortlist is scored against the same corpus-wide document
+frequencies and average length. Candidates without a matching query term are omitted, ties keep
+incoming order, and the input is never mutated. See
+[ranking](ranking.md#standalone-bm25-reranking-over-any-shortlist) for the full contract.
+
 **Cross-encoder** re-scores the shortlist with a pairwise model — a precision stage for cases
 where whole-corpus scoring would be too expensive (ColBERT-style late interaction, an LLM
 judge, ...). The model itself is a consumer-provided seam (`ICrossEncoderScorer`, same
@@ -116,6 +138,8 @@ a `RerankExplanation` decomposing the rerank decision into per-signal contributi
 - **MaxSim** (ColBERT) — one signal per query token: the best-matching document token and
   its cosine.
 - **Cross-encoder** — the model's raw score plus the rank change (before → after).
+- **BM25** — one `bm25:<term>` signal per matched query term with its idf-weighted contribution
+  plus the rank change (before → after).
 - **Cascade** — one signal per stage: the score at each stage of the pipeline.
 
 The explanation is computed lazily (only when `ExplainRerank` is called), so the hot path of

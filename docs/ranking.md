@@ -14,6 +14,9 @@ engine does everything else. Swap the scorer, keep the index.
 
 - **`Bm25Scorer`** — Okapi BM25, with ready-made `Bm25Parameters` profiles (`Balanced`,
   `Aggressive`, `Conservative`).
+- **`Bm25Reranker`** — standalone BM25 over any shortlist of texts or `SearchResult`s, with
+  no index required; optional `Bm25CorpusStatistics` reuse, raw-string `RankTopK`, async
+  overloads and per-term `IRerankerExplainer` signals.
 - **`TfIdfScorer`** — TF-IDF.
 - **`QueryLikelihoodScorer`** — probabilistic language model (Jelinek-Mercer smoothing).
 - **`BooleanScorer`** — exact AND/OR filter.
@@ -1002,6 +1005,51 @@ one global strength applied after the fact.
 So: **do not assume proximity helps.** It ships because the arithmetic is specified, tested, and
 cheap to evaluate on your own corpus — `--configs bm25,bm25-proximity,bm25-proximity-boost`. It is
 the right tool when a spread-out match really is a weaker match, which is a property of your data.
+
+## Standalone BM25 reranking over any shortlist
+
+`Bm25Reranker` brings the same BM25 arithmetic and per-term explanation to shortlists that
+never went through a LexiSharp index — candidates from EF Core, a vector store, a remote
+search API or a language model. It is both an `IReranker` over `SearchResult`s and a raw-text
+ranker returning each match's original index:
+
+```csharp
+using LexiSharp.Ranking;
+
+// A reranker can be dropped straight into a pipeline over SearchResults.
+IReranker reranker = new Bm25Reranker();
+
+// Or rank arbitrary strings, with or without wrapping them in a SearchResult.
+var ranked = reranker.RankTopK("refresh token rotation", candidates, topK: 5);
+// ranked[i].Index -> original position in `candidates`
+// ranked[i].Text  -> original text
+// ranked[i].Score -> BM25 score
+
+var asyncRanked = await reranker.RankTopKAsync("refresh token rotation", candidateStream, topK: 5);
+```
+
+**Where the statistics come from matters.** With no `Bm25CorpusStatistics` argument the
+candidate list is treated as its own corpus: document frequencies and average length describe
+the shortlist, which is self-contained and can be useful for arbitrary standalone texts, but
+makes IDF depend on which candidates happen to be present. When the shortlist is a slice of a
+larger collection, build one snapshot from the full corpus and pass it to the constructor:
+
+```csharp
+var statistics = await Bm25CorpusStatistics.CreateAsync(
+    corpusTexts, tokenizer, cancellationToken);
+var reranker = new Bm25Reranker(statistics: statistics, tokenizer: tokenizer);
+```
+
+Use the same tokenizer for the snapshot and the reranker, or the terms will not line up. The
+snapshot counts every document (including empty ones) and divides the token total by that
+count, matching the index defaults. Query terms are deduplicated; candidates with no matching
+query term score `0` and are omitted, non-finite scores are dropped, `minimumScore` filters and
+the incoming order settles ties. Only `SearchDocument.Text` is scored for `SearchResult`
+candidates; `TextFields` are ignored, so this is single-field BM25 rather than BM25F. The
+scores match a default `Bm25Scorer` over the same corpus statistics.
+
+`Bm25Reranker` also implements `IRerankerExplainer`: an explanation decomposes the score into
+one signal per matched query term (`bm25:<term>`) and reports the rank before and after.
 
 ## Query-term reweighting
 

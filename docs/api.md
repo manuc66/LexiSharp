@@ -569,6 +569,7 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | Type | Kind | Contracts | What it is |
 | --- | --- | --- | --- |
 | `Bm25Arithmetic` | enum | — | The precision BM25's arithmetic is carried out in. |
+| `Bm25CorpusStatistics` | class | — | An immutable snapshot of the corpus-level statistics Okapi BM25 needs: document count, average document length and document frequency per term. |
 | `Bm25FGridPoint` | record | — | One evaluated BM25F configuration and the quality it achieved. |
 | `Bm25FParameterTuner` | class | — | Finds the BM25F parameters (k1, b, and a weight per named field) that best satisfy a set of labeled validation queries, by brute-force grid search in two… |
 | `Bm25FParameters` | record | — | BM25F tuning knobs: term-frequency saturation (k1), document-length normalization (b), and how much each field counts for. |
@@ -585,6 +586,8 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `Bm25PlusParameterTuner` | class | — | Finds the BM25+ parameters (k1, b and the lower bound delta) that best satisfy a set of labeled validation queries, by brute-force grid search. |
 | `Bm25PlusScorer` | class | `IQueryTermStatistics`, `IScoreBoundScorer`, `IScoreExplainer`, `ITermOverlapScorer`, `ITextScorer` | BM25+ relevance: Okapi BM25 with the hard term-presence cut replaced by a lower-bounded one, so a document that matches more distinct query terms is rewarded… |
 | `Bm25PlusTuningResult` | record | — | The outcome of a Tune run: the best configuration found, the quality it achieved, and the full evaluation grid for inspection. |
+| `Bm25RankedText` | record struct | — | One ranked text produced by RankTopK: its original zero-based index in the input shortlist, its original text and its BM25 score. |
+| `Bm25Reranker` | class | `IReranker`, `IRerankerExplainer` | Standalone Okapi BM25 reranker: scores any shortlist of texts or SearchResult candidates without requiring a LexiSharp index, using the same BM25 arithmetic and… |
 | `Bm25Scorer` | class | `IQueryTermStatistics`, `IScoreBoundScorer`, `IScoreExplainer`, `ITermOverlapScorer`, `ITextScorer`, `IWeightedQueryScorer` | Okapi BM25 relevance — the standard non-semantic ranking model for full-text search. It blends term saturation (k1) with document-length normalization (b). |
 | `Bm25Tuner` | class | — | Auto-tunes the BM25 parameters (k1, b) of a corpus by grid search on a validation set of (query, graded-relevance) pairs, and reports the best configuration… |
 | `Bm25TuningResult` | record | — | The outcome of a Tune run: the best parameter pair found, the quality it achieved and the full evaluation grid for inspection. |
