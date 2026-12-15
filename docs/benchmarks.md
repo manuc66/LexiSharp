@@ -241,7 +241,8 @@ list-returning API after the window pooling, and `SearchInto` after both changes
   lets the tokenizer drop stop words from slices. `SearchIntoWithStopWordsLimit10` reads the same
   232 B as the plain query; before that change the same stop-word query measured 536 B with
   `SearchInto` and 800 B with `Search` (same corpus, `GC.GetAllocatedBytesForCurrentThread`). A
-  query matching nothing still takes the string path and costs 640 B.
+  query matching nothing used to take the string path as well; see
+  [the absent-term shortcut](#then-the-absent-term-shortcut) below for where it stands now.
 - Phrase queries no longer box a position list per candidate and term: 474,952 → 1,656 B with
   `Search`, and 1,392 B with `SearchInto` (−99.7 %). The phrase gate used to call
   `GetTermPositions`, which returned an `ArraySegment<int>` through `IReadOnlyList<int>` — one
@@ -265,6 +266,39 @@ span stop-word path.
 
 ```bash
 dotnet run --project bench/LexiSharp.Benchmarks -c Release -- --filter '*OutputBufferBenchmarks*'
+```
+
+### Then the absent-term shortcut
+
+A query none of whose terms the vocabulary holds cannot match a document, yet it used to be the
+*most* expensive shape in the table: too rare to reach the accumulation floor, the span pass
+declined, and the string pipeline ran — tokenizer, `ParsedQuery`, materialized term strings — to
+fold postings that do not exist. The span pass now answers it from the document frequencies it has
+already read, before the plan is built and before the parser is consulted. It is still a query: the
+cost sheet keeps its token count and its `score` stage, with zero documents scored.
+
+Host: Intel Core i7-4790, .NET SDK 10.0.403, Runtime .NET 10.0.14, BenchmarkDotNet DefaultJob,
+`MemoryDiagnoser`; same 10,000 × 50-word corpus and BM25 scorer, query `quokka wombat`. The
+`Before` figures are the rows above, measured on the same corpus.
+
+| Row | Before | After |
+|---|---:|---:|
+| `QueryAllocationBreakdownBenchmarks.SearchMissLimit10` | 664 B | **96 B** |
+| `OutputBufferBenchmarks.SearchIntoMissLimit10` | 640 B | **72 B** |
+
+The remaining 72 B with `SearchInto` is the `TopRankedWindow` object — the last per-query
+allocation on the plain path — and the 24 B that separates it from `Search` is the page array. The
+latency of the shortcut is measurable where the allocation figure alone would not say whether the
+work was skipped: same host, `SearchInto` on the miss, warm, minimum of seven 50,000-iteration
+rounds in three interleaved processes a side — **632–706 ns → 270–287 ns** per miss, ranges that do
+not overlap.
+
+`AbsentTermQueryTests` pins the answer (an empty page, the query's tokens and one empty `score`
+stage) and that one known term is still enough to rank; the miss budget in
+`QueryAllocationBreakdownTests` drops from the shared 880 B to 160 B.
+
+```bash
+dotnet run --project bench/LexiSharp.Benchmarks -c Release -- --filter '*QueryAllocationBreakdownBenchmarks.SearchMissLimit10*' '*OutputBufferBenchmarks.SearchIntoMissLimit10*'
 ```
 
 ## Search throughput (`throughput` lane): plain vs phrase at 1, 4 and 8 callers

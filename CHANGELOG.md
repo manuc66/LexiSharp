@@ -23,6 +23,12 @@
   candidate intersection through `IPhraseCandidateIndex` then enumerates only the matching
   documents and raises phrase throughput another 2.6–3× at 1–8 callers. Stop-word filtering uses
   span lookup and no longer forces a query onto the materializing tokenizer path.
+- **A query no term of which is in the vocabulary no longer runs the string pipeline.** The span
+  pass reads the document frequencies it needs anyway and, when every term is absent, returns the
+  empty page on the spot instead of parsing, planning and folding nothing. On the benchmark corpus
+  a query matching nothing drops from 664 B to 96 B with `Search` and from 640 B to 72 B with
+  `SearchInto`, and from 632–706 ns to 270–287 ns per query on the same host. The cost sheet keeps
+  the query's token count and its `score` stage with zero documents scored.
 
 ## [1.5.0] — 2026-12-11
 

@@ -1044,6 +1044,21 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
                     reachable += spanIndex.SpanDocumentFrequency(terms[i].View(query));
             }
 
+            // A query none of whose terms the vocabulary holds matches nothing: no document carries
+            // one, every score is zero, and zero is this engine's « not a match ». Answering that
+            // here is the same page the string path would cut, without building the parsed form,
+            // materializing the terms and folding postings that do not exist — which is the whole of
+            // a miss's cost on that path. The threshold below declines for a different reason (too
+            // few entries to amortize the fold), so the two are checked in this order.
+            if (reachable == 0)
+            {
+                // The token count is recorded here for the same reason the string path records it:
+                // the query was tokenized, and a cost sheet that reads zero tokens for a query that
+                // ran would be lying about the work rather than reporting a shortcut.
+                options.Costs?.AddTokens(terms.Length);
+                return (default(AccumulatedCounts), options.Costs is not null ? RetrievalTelemetry.StartTimer() : 0);
+            }
+
             if (reachable < AccumulationThreshold(spanIndex.OrdinalSpace))
                 return null;
 

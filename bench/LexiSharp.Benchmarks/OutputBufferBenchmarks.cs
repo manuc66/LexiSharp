@@ -81,7 +81,10 @@ public class OutputBufferBenchmarks
     [Benchmark]
     public int SearchIntoHitLimit100() => _bm25.SearchInto(Hit, _destination.AsSpan(0, 100), _limit100);
 
-    /// <summary>A miss still parses and plans; it simply returns zero rows.</summary>
+    /// <summary>
+    /// A miss costs the window object and nothing else: the span pass answers a query whose every
+    /// term is absent from the vocabulary before the parser, the plan or the fold run.
+    /// </summary>
     [Benchmark]
     public int SearchIntoMissLimit10() => _bm25.SearchInto(Miss, _destination.AsSpan(0, 10), _limit10);
 

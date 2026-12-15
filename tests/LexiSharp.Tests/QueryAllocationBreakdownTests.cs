@@ -155,11 +155,17 @@ public class QueryAllocationBreakdownTests
         var engine = BuildEngine();
         var options = new SearchOptions(Limit: 10);
 
-        // Parses, plans, sizes the window, returns nothing. Measured: 664 B after the window pooling.
+        // The span pass answers a query whose every term is absent from the vocabulary before the
+        // string pipeline runs. Measured: 96 B — the window object and the empty page — against the
+        // 664 B the parse, the materialized terms and the empty fold cost. The pin sits well below
+        // that figure so a return to the string path on a miss fails it, and above the current one
+        // so it does not become a host-sensitive pin.
+        const long MissBudget = 160;
+
         long perSearch = BytesPerCall(() => engine.Search("quokka wombat", options));
 
         Assert.True(
-            perSearch <= SearchBudget,
-            $"a query matching nothing allocated {perSearch} bytes per query, over the {SearchBudget}-byte budget");
+            perSearch <= MissBudget,
+            $"a query matching nothing allocated {perSearch} bytes per query, over the {MissBudget}-byte budget");
     }
 }
