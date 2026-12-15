@@ -135,6 +135,35 @@ public class SearchIntoTests
             written);
     }
 
+
+    [Fact]
+    public void SynchronizedWrapperForwardsSearchIntoWithoutAllocatingAPage()
+    {
+        var inner = BuildEngine();
+        using var synchronized = new SynchronizedTextSearchEngine(inner);
+        var options = new SearchOptions(Limit: 10);
+        var direct = new SearchResult[10];
+        var through = new SearchResult[10];
+
+        int expected = inner.SearchInto("needle search", direct, options);
+        int written = synchronized.SearchInto("needle search", through, options);
+
+        Assert.Equal(expected, written);
+        Assert.Equal(direct.AsSpan(0, written).ToArray(), through.AsSpan(0, written).ToArray());
+
+        for (int i = 0; i < 100; i++)
+            synchronized.SearchInto("needle search", through, options);
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 500; i++)
+            synchronized.SearchInto("needle search", through, options);
+        long allocated = (GC.GetAllocatedBytesForCurrentThread() - before) / 500;
+
+        Assert.True(
+            allocated <= 300,
+            $"a synchronized SearchInto allocated {allocated} bytes per query, over the 300-byte budget");
+    }
+
     [Fact]
     public void SearchIntoStaysWithinItsFixedAllocationBudget()
     {

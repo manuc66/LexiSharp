@@ -165,6 +165,25 @@ public sealed class SynchronizedTextSearchEngine
     }
 
     /// <inheritdoc />
+    public int SearchInto(
+        ReadOnlySpan<char> query,
+        Span<SearchResult> destination,
+        SearchOptions? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        _lock.EnterReadLock();
+
+        try
+        {
+            return _inner.SearchInto(query, destination, options, cancellationToken);
+        }
+        finally
+        {
+            _lock.ExitReadLock();
+        }
+    }
+
+    /// <inheritdoc />
     /// <exception cref="NotSupportedException">The wrapped engine does not implement <see cref="IFacetedSearchEngine"/>.</exception>
     public FacetedSearchResult SearchWithFacets(
         string query,

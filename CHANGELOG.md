@@ -7,7 +7,8 @@
   directly into the destination, so returning a page of ten costs 232 B instead of 496 B on the
   benchmark corpus (680 B before the accompanying pooling pass). The interface method has a
   default implementation that forwards to `Search` and copies, so custom engines remain
-  source-compatible.
+  source-compatible; `SynchronizedTextSearchEngine` forwards the call under its read lock without
+  materializing an inner page.
 
 ### Changed
 
