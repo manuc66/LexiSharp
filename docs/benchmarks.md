@@ -225,7 +225,7 @@ list-returning API after the window pooling, and `SearchInto` after both changes
 | BM25 hit, Limit 100 | 4,280 B | 2,656 B | 232 B |
 | Miss, Limit 10 | 848 B | 664 B | 640 B |
 | Literal mode (`ParseQuerySyntax: false`) | 680 B | 496 B | 232 B |
-| Phrase (`"search engine"`) | 474,952 B | 1,608 B | 1,344 B |
+| Phrase (`"search engine"`) | 474,952 B | 1,656 B | 1,392 B |
 | Stop-word tokenizer, Limit 10 | — | 496 B | 232 B |
 
 **What the numbers say.**
@@ -242,15 +242,17 @@ list-returning API after the window pooling, and `SearchInto` after both changes
   232 B as the plain query; before that change the same stop-word query measured 536 B with
   `SearchInto` and 800 B with `Search` (same corpus, `GC.GetAllocatedBytesForCurrentThread`). A
   query matching nothing still takes the string path and costs 640 B.
-- Phrase queries no longer box a position list per candidate and term: 474,952 → 1,608 B with
-  `Search`, and 1,344 B with `SearchInto` (−99.7 %). The phrase gate used to call
+- Phrase queries no longer box a position list per candidate and term: 474,952 → 1,656 B with
+  `Search`, and 1,392 B with `SearchInto` (−99.7 %). The phrase gate used to call
   `GetTermPositions`, which returned an `ArraySegment<int>` through `IReadOnlyList<int>` — one
   32-byte box per candidate term hit — or materialized `placed.ToArray()` when no flat posting had
   been built yet. `InMemoryTextIndex` now lends the flat position slice as `ReadOnlyMemory<int>`
   through an internal capability, and the phrase matcher reads it without an allocation per
-  document. The remaining ~1.3 KB is the string query-parser pipeline, not the phrase gate. The
-  phrase query itself dropped from 2.61 ms to 2.11 ms in the same run, but that is not a timing
-  claim for the same reason as above.
+  document. Then `IPhraseCandidateIndex` intersects the phrase terms' flat postings directly
+  (anchor on the rarest term, check consecutive positions) and yields only the phrase matches as
+  candidates; the remaining gates and scoring are unchanged. That adds 48 B per query for the
+  query-local posting array and iterator, and cuts the phrase query mean from 2.11 ms to 0.98 ms.
+  The remaining ~1.3 KB is the string query-parser pipeline, not the phrase gate.
 - Latency on the Limit 10 row was 147.2 µs before and 146.6–147.2 µs after (default job,
   overlapping confidence intervals). No latency claim is made for Limit 100: the two runs read
   285.5 µs and 322.8 µs for the same allocation, which is host variance rather than an effect.
@@ -284,10 +286,27 @@ Host: Intel Core i7-4790, 8 logical processors, Manjaro Linux, .NET 10.0.14.
 
 **What it says.** Plain queries are CPU-bound at this scale — the 184 B/search saved by window
 pooling is below the noise of the throughput columns. Phrase queries gain **+23 % at one caller,
-+25 % at four and +29 % at eight**: the old allocation rate at eight callers was roughly 0.8 GB/s,
-which the reduction to 1.6 KB removes. The throughput loop is a stopwatch, not a BenchmarkDotNet
-report; read the medians with the per-run ranges from the lane output, and read allocation as the
-deterministic column.
++25 % at four and +29 % at eight** from the allocation fix alone: the old allocation rate at eight
+callers was roughly 0.8 GB/s, which the reduction to 1.6 KB removes. The throughput loop is a
+stopwatch, not a BenchmarkDotNet report; read the medians with the per-run ranges from the lane
+output, and read allocation as the deterministic column.
+
+### Then the phrase candidate intersection
+
+On top of that fix, `IPhraseCandidateIndex` intersects the phrase postings and enumerates only the
+matching documents; the remaining gates and scoring still run unchanged. Interleaved runs of the
+same lane against `a1408bf` (the allocation fix alone) on the same host:
+
+| Build | Query allocation | Callers | Before (`a1408bf`) | After | Ratio |
+|---|---:|---:|---:|---:|---:|
+| after | 1,608 → 1,656 B | 1 | 325–350 /s | 986–1,059 /s | ≈ 3.0× |
+| after | 1,608 → 1,656 B | 4 | 1,495–1,618 /s | 3,938–4,109 /s | ≈ 2.6× |
+| after | 1,608 → 1,656 B | 8 | 1,824–1,890 /s | 5,391–5,419 /s | ≈ 2.9× |
+
+Measured end to end against `849ec27`: phrase throughput moves from 384 / 1,271 / 1,654 /s to
+roughly 1,022 / 4,023 / 5,405 /s at 1 / 4 / 8 callers, about 2.7–3.3×. The 48 B allocation rise is
+the query-local flat-posting array and iterator; it is not a throughput cost and is far below the
+page the caller can avoid with `SearchInto`.
 
 Reproduce:
 

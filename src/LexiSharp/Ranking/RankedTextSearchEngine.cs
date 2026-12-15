@@ -649,6 +649,26 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
         }
         else
         {
+            // A positive unscoped phrase can narrow the candidate set before the per-document gate:
+            // an index with flat position postings yields only the documents where the phrase
+            // actually occurs, and the generic gate still applies to every survivor.
+            if (SinglePositivePhrase(parsed) is { } phrase &&
+                _index is IPhraseCandidateIndex phraseIndex &&
+                phraseIndex.TryGetPhraseCandidates(phrase, out IEnumerable<SearchDocument> phraseDocuments))
+            {
+                int checkedPhrase = 0;
+
+                foreach (SearchDocument document in phraseDocuments)
+                {
+                    if ((checkedPhrase++ & 0x3FF) == 0)
+                        cancellationToken.ThrowIfCancellationRequested();
+
+                    ScoreCandidate(document.Id, document);
+                }
+
+                return CutPage(options, top, scoredDocuments, scoreStarted, started, instrumented, destination, writeInto);
+            }
+
             // A candidate's document is read only by a metadata filter and by a facet counter. Scoring
             // needs its id, the window needs its ordinal, and TopRankedWindow resolves the page's
             // documents at the cut — so when neither of those readers is in play the engine takes ids
@@ -1389,6 +1409,22 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
             total += index.DocumentFrequency(term);
 
         return total > int.MaxValue ? int.MaxValue : (int)total;
+    }
+
+    /// <summary>
+    /// The first positive unscoped phrase a query carries, when the index can use it to narrow
+    /// candidates. Any document matching the whole query must contain this phrase, so enumerating
+    /// its matches is a safe superset filter; the remaining gates still run on every survivor.
+    /// </summary>
+    private static IReadOnlyList<string>? SinglePositivePhrase(ParsedQuery? parsed)
+    {
+        if (parsed is null)
+            return null;
+
+        if (parsed.Phrases.Count > 0)
+            return parsed.Phrases[0];
+
+        return parsed.RequiredPhrases.Count > 0 ? parsed.RequiredPhrases[0] : null;
     }
 
     /// <summary>

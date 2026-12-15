@@ -14,7 +14,7 @@ namespace LexiSharp.Indexing;
 /// single thread (or synchronize externally). Read-only queries hold no shared mutable state and
 /// may run concurrently with one another.
 /// </remarks>
-public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IVocabularyIndex, IVocabularyPrefixIndex, IVocabularyFuzzyIndex, IAccumulatingIndex, ISpanAccumulatingIndex, IFieldStatisticsIndex, ISpanPostingArrayIndex, ITermPositionMemoryIndex
+public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IVocabularyIndex, IVocabularyPrefixIndex, IVocabularyFuzzyIndex, IAccumulatingIndex, ISpanAccumulatingIndex, IFieldStatisticsIndex, ISpanPostingArrayIndex, ITermPositionMemoryIndex, IPhraseCandidateIndex
 {
     private readonly ITokenizer _tokenizer;
     private readonly bool _storePositions;
@@ -1302,6 +1302,106 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
 
         positions = flat.Positions.AsMemory(flat.PositionOffsets[idx], flat.Frequencies[idx]);
         return true;
+    }
+
+    /// <inheritdoc />
+    bool IPhraseCandidateIndex.TryGetPhraseCandidates(
+        IReadOnlyList<string> phrase, out IEnumerable<SearchDocument> documents)
+    {
+        documents = Array.Empty<SearchDocument>();
+
+        if (!_storePositions)
+            return false;
+
+        if (phrase.Count == 0)
+            return true;
+
+        var flats = new FlatPosting[phrase.Count];
+
+        for (int i = 0; i < phrase.Count; i++)
+        {
+            if (!_postings.TryGetValue(phrase[i], out var posting))
+                return true;
+
+            flats[i] = FlatFor(posting);
+        }
+
+        documents = EnumeratePhraseMatches(flats);
+        return true;
+    }
+
+    private IEnumerable<SearchDocument> EnumeratePhraseMatches(FlatPosting[] flats)
+    {
+        int anchorIndex = 0;
+
+        for (int i = 1; i < flats.Length; i++)
+        {
+            if (flats[i].Count < flats[anchorIndex].Count)
+                anchorIndex = i;
+        }
+
+        var anchor = flats[anchorIndex];
+        var slots = _byOrdinal;
+
+        for (int entry = 0; entry < anchor.Count; entry++)
+        {
+            int ordinal = anchor.Ordinals[entry];
+            int positionsStart = anchor.PositionOffsets[entry];
+            int positionsEnd = anchor.PositionOffsets[entry + 1];
+            bool matched = false;
+
+            for (int p = positionsStart; p < positionsEnd && !matched; p++)
+            {
+                int start = anchor.Positions[p] - anchorIndex;
+                bool consecutive = true;
+
+                for (int term = 0; term < flats.Length; term++)
+                {
+                    if (term == anchorIndex)
+                        continue;
+
+                    var posting = flats[term];
+
+                    if (!TryFindOrdinal(posting.Ordinals, ordinal, out int postingEntry) ||
+                        !ContainsPosition(posting, postingEntry, start + term))
+                    {
+                        consecutive = false;
+                        break;
+                    }
+                }
+
+                if (consecutive)
+                    matched = true;
+            }
+
+            if (matched && slots[ordinal] is { } document)
+                yield return document;
+        }
+    }
+
+    private static bool TryFindOrdinal(int[] ordinals, int ordinal, out int index)
+    {
+        index = Array.BinarySearch(ordinals, ordinal);
+        return index >= 0;
+    }
+
+    private static bool ContainsPosition(FlatPosting posting, int entry, int position)
+    {
+        int start = posting.PositionOffsets[entry];
+        int end = posting.PositionOffsets[entry + 1];
+
+        for (int i = start; i < end; i++)
+        {
+            int candidate = posting.Positions[i];
+
+            if (candidate == position)
+                return true;
+
+            if (candidate > position)
+                return false;
+        }
+
+        return false;
     }
 
     /// <inheritdoc />
