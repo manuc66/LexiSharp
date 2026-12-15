@@ -265,6 +265,36 @@ span stop-word path.
 dotnet run --project bench/LexiSharp.Benchmarks -c Release -- --filter '*OutputBufferBenchmarks*'
 ```
 
+## Search throughput (`throughput` lane): plain vs phrase at 1, 4 and 8 callers
+
+The allocation reduction is not only a memory figure: on a phrase query the old 475 KB per search
+dominated the GC under concurrent load. `SearchThroughputLane` issues one shared
+`RankedTextSearchEngine` from 1, 4 and 8 dedicated threads (barrier between a 700 ms warm-up and a
+1,500 ms measurement; 2 runs per row; 10,000 × 50 corpus, BM25, `Limit: 10`) for `"search engine"`
+and for `"\"search engine\""`. Both builds run the same lane on the same host.
+
+Host: Intel Core i7-4790, 8 logical processors, Manjaro Linux, .NET 10.0.14.
+
+| Build | Query | Allocation/search | 1 caller | 4 callers | 8 callers |
+|---|---|---:|---:|---:|---:|
+| `849ec27` (before) | plain | 680 B | 6,775 /s | 24,672 /s | 26,720 /s |
+| after | plain | 496 B | 6,771 /s | 24,762 /s | 26,005 /s |
+| `849ec27` (before) | phrase | 474,952 B | 384 /s | 1,271 /s | 1,654 /s |
+| after | phrase | 1,608 B | 473 /s | 1,587 /s | 2,130 /s |
+
+**What it says.** Plain queries are CPU-bound at this scale — the 184 B/search saved by window
+pooling is below the noise of the throughput columns. Phrase queries gain **+23 % at one caller,
++25 % at four and +29 % at eight**: the old allocation rate at eight callers was roughly 0.8 GB/s,
+which the reduction to 1.6 KB removes. The throughput loop is a stopwatch, not a BenchmarkDotNet
+report; read the medians with the per-run ranges from the lane output, and read allocation as the
+deterministic column.
+
+Reproduce:
+
+```bash
+dotnet run --project bench/LexiSharp.Benchmarks -c Release -- throughput --runs 2
+```
+
 ## Index building (`IndexBenchmarks`)
 
 Building an `InMemoryTextIndex` from scratch, 50 words per document. Gen0/Gen1/Gen2 columns

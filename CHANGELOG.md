@@ -16,8 +16,8 @@
   from 680 B to 496 B at Limit 10. Phrase matching reads position slices from
   `InMemoryTextIndex` through an internal memory contract instead of boxing an `ArraySegment<int>`
   or materializing `int[]` per candidate term: a phrase query drops from 475 KB to 1.6 KB (1.3 KB
-  with `SearchInto`). Stop-word filtering uses span lookup and no longer forces a query onto the
-  materializing tokenizer path.
+  with `SearchInto`) and gains 23–29 % throughput at 1–8 callers on the benchmark corpus. Stop-word
+  filtering uses span lookup and no longer forces a query onto the materializing tokenizer path.
 
 ## [1.5.0] — 2026-12-11
 

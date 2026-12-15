@@ -101,6 +101,13 @@ public static class Program
             return;
         }
 
+        // Plain and phrase search throughput under 1, 4 and 8 callers. See SearchThroughputLane.
+        if (args.Length > 0 && args[0] == "throughput")
+        {
+            SearchThroughputLane.Run(args[1..]);
+            return;
+        }
+
         // What a server-side prepared statement buys on the stock-PostgreSQL text engine. See PrepareLane.
         if (args.Length > 0 && args[0] == "prepare")
         {
