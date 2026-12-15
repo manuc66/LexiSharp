@@ -246,6 +246,57 @@ public sealed class SparseTextSearchEngine : ITextSearchEngine, IQuerySyntaxSupp
     }
 
     /// <summary>
+    /// Writes the ranked sparse page into a caller-owned buffer, returning the number of rows
+    /// written.
+    /// </summary>
+    /// <param name="query">Raw query text.</param>
+    /// <param name="destination">Buffer that receives the ranked page, best first.</param>
+    /// <param name="options">Optional search options.</param>
+    /// <param name="cancellationToken">Token to cancel the search.</param>
+    public int SearchInto(
+        string query,
+        Span<SearchResult> destination,
+        SearchOptions? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        return SearchIntoCore(query, destination, options, cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public int SearchInto(
+        ReadOnlySpan<char> query,
+        Span<SearchResult> destination,
+        SearchOptions? options = null,
+        CancellationToken cancellationToken = default) =>
+        SearchIntoCore(query.ToString(), destination, options, cancellationToken);
+
+    private int SearchIntoCore(
+        string query,
+        Span<SearchResult> destination,
+        SearchOptions? options,
+        CancellationToken cancellationToken)
+    {
+        options ??= SearchOptions.Default;
+
+        if (options.IsEmpty || string.IsNullOrWhiteSpace(query))
+            return 0;
+
+        if (options.ParseQuerySyntax)
+            QuerySyntax.EnsureSupported(query, SupportedQueryFeatures, nameof(SparseTextSearchEngine), options.KnownFields);
+
+        if (_documents.Count == 0)
+            return 0;
+
+        var queryVector = _embeddings
+            .GetSparseEmbeddingAsync(query, EmbeddingUse.Query, cancellationToken)
+            .GetAwaiter()
+            .GetResult();
+
+        return Rank(queryVector, options, destination, writeInto: true).Count;
+    }
+
+    /// <summary>
     /// Embeds the query and returns the documents ranked by sparse dot product. Prefer this over
     /// the blocking <see cref="Search"/>.
     /// </summary>
@@ -273,8 +324,17 @@ public sealed class SparseTextSearchEngine : ITextSearchEngine, IQuerySyntaxSupp
             .GetSparseEmbeddingAsync(query, EmbeddingUse.Query, cancellationToken)
             .ConfigureAwait(false);
 
+        return Rank(queryVector, options, default, writeInto: false).AsList();
+    }
+
+    private ResultPage Rank(
+        IReadOnlyDictionary<string, float>? queryVector,
+        SearchOptions options,
+        Span<SearchResult> destination,
+        bool writeInto)
+    {
         if (queryVector is null || queryVector.Count == 0)
-            return Array.Empty<SearchResult>();
+            return ResultPage.Empty;
 
         // Accumulate dot products over the inverted index: only the terms the query actually
         // activated (and the documents posting to them) ever get visited. The accumulator is the
@@ -337,15 +397,47 @@ public sealed class SparseTextSearchEngine : ITextSearchEngine, IQuerySyntaxSupp
         }
 
         int skip = Math.Min(options.Offset, top.Count);
-        int count = Math.Min(options.Limit, top.Count - skip);
-        var page = new SearchResult[count];
+        int available = Math.Min(options.Limit, top.Count - skip);
+        SearchResult[]? allocated = null;
+        Span<SearchResult> page;
 
-        top.CopyBestTo(page, skip, count);
+        if (writeInto)
+            page = destination[..Math.Min(available, destination.Length)];
+        else
+        {
+            allocated = new SearchResult[available];
+            page = allocated;
+        }
+
+        top.CopyBestTo(page, skip, page.Length);
 
         // Recorded on the cut page, not per scored term.
-        options.Trace?.RecordScoreStage("Sparse", page);
+        if (options.Trace is { } trace)
+            trace.RecordScoreStage("Sparse", page);
 
-        return page;
+        return allocated is not null ? ResultPage.Of(allocated) : ResultPage.Of(page);
+    }
+
+    private readonly ref struct ResultPage
+    {
+        private readonly SearchResult[]? _array;
+        private readonly Span<SearchResult> _span;
+
+        private ResultPage(SearchResult[]? array, Span<SearchResult> span)
+        {
+            _array = array;
+            _span = span;
+        }
+
+        public static ResultPage Empty => new(Array.Empty<SearchResult>(), default);
+
+        public static ResultPage Of(SearchResult[] array) => new(array, default);
+
+        public static ResultPage Of(Span<SearchResult> span) => new(null, span);
+
+        public int Count => _array is not null ? _array.Length : _span.Length;
+
+        public IReadOnlyList<SearchResult> AsList() => _array ?? Array.Empty<SearchResult>();
     }
 
     private void AddVector(SearchDocument document, IReadOnlyDictionary<string, float>? vector)

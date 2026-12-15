@@ -390,7 +390,75 @@ public sealed class InMemoryVectorSearchEngine : ITextSearchEngine, IQuerySyntax
     }
 
     /// <summary>
-    /// Embeds the query and returns the documents ranked by cosine similarity. Prefer this over
+    /// Writes the ranked dense page into a caller-owned buffer, returning the number of rows
+    /// written. A string overload avoids materializing the query again on the cache-hit path.
+    /// </summary>
+    /// <param name="query">Raw query text.</param>
+    /// <param name="destination">Buffer that receives the ranked page, best first.</param>
+    /// <param name="options">Optional search options.</param>
+    /// <param name="cancellationToken">Token to cancel the search.</param>
+    public int SearchInto(
+        string query,
+        Span<SearchResult> destination,
+        SearchOptions? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        return SearchIntoCore(query, destination, options, cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public int SearchInto(
+        ReadOnlySpan<char> query,
+        Span<SearchResult> destination,
+        SearchOptions? options = null,
+        CancellationToken cancellationToken = default) =>
+        SearchIntoCore(query.ToString(), destination, options, cancellationToken);
+
+    private int SearchIntoCore(
+        string query,
+        Span<SearchResult> destination,
+        SearchOptions? options,
+        CancellationToken cancellationToken)
+    {
+        options ??= SearchOptions.Default;
+
+        if (options.IsEmpty || string.IsNullOrWhiteSpace(query))
+            return 0;
+
+        if (options.ParseQuerySyntax)
+            QuerySyntax.EnsureSupported(query, SupportedQueryFeatures, nameof(InMemoryVectorSearchEngine), options.KnownFields);
+
+        if (_documents.Count == 0)
+            return 0;
+
+        float[] queryVectorArray;
+
+        if (_queryEmbeddingCache.TryGetValue(query, out var cachedQueryVector))
+        {
+            queryVectorArray = cachedQueryVector;
+        }
+        else
+        {
+            var computed = _embeddings
+                .GetTextEmbeddingAsync(query, EmbeddingUse.Query, cancellationToken)
+                .GetAwaiter()
+                .GetResult();
+
+            queryVectorArray = computed.ToArray();
+
+            if (_queryEmbeddingCache.Count >= QueryEmbeddingCacheCapacity)
+                _queryEmbeddingCache.Clear();
+
+            _queryEmbeddingCache[query] = queryVectorArray;
+        }
+
+        float queryNorm = ValidateQueryVector(queryVectorArray, query);
+        return Scan(queryVectorArray, queryNorm, options, destination, writeInto: true).Count;
+    }
+
+    /// <summary>
+    /// Embedds the query and returns the documents ranked by cosine similarity. Prefer this over
     /// the blocking <see cref="Search"/>.
     /// </summary>
     public async Task<IReadOnlyList<SearchResult>> SearchAsync(
@@ -433,32 +501,44 @@ public sealed class InMemoryVectorSearchEngine : ITextSearchEngine, IQuerySyntax
             _queryEmbeddingCache[query] = queryVectorArray;
         }
 
-        var queryVector = new ReadOnlyMemory<float>(queryVectorArray);
+        float queryNorm = ValidateQueryVector(queryVectorArray, query);
+        return Scan(queryVectorArray, queryNorm, options, default, writeInto: false).AsList();
+    }
 
-        if (queryVector.Length != _embeddings.Dimension)
+    private float ValidateQueryVector(float[] queryVectorArray, string query)
+    {
+        if (queryVectorArray.Length != _embeddings.Dimension)
         {
             throw new InvalidOperationException(
-                $"The embedding provider returned a {queryVector.Length}-dimension query vector but declares Dimension={_embeddings.Dimension}.");
+                $"The embedding provider returned a {queryVectorArray.Length}-dimension query vector but declares Dimension={_embeddings.Dimension}.");
         }
 
-        var querySpan = queryVector.Span;
-
-        for (int i = 0; i < querySpan.Length; i++)
+        for (int i = 0; i < queryVectorArray.Length; i++)
         {
-            if (!float.IsFinite(querySpan[i]))
+            if (!float.IsFinite(queryVectorArray[i]))
             {
                 throw new ArgumentOutOfRangeException(
                     nameof(query),
-                    $"The embedding provider returned a non-finite query value ({querySpan[i]}) at index {i}.");
+                    $"The embedding provider returned a non-finite query value ({queryVectorArray[i]}) at index {i}.");
             }
         }
 
+        return VectorSimilarity.Norm(queryVectorArray);
+    }
+
+    private ResultPage Scan(
+        float[] queryVectorArray,
+        float queryNorm,
+        SearchOptions options,
+        Span<SearchResult> destination,
+        bool writeInto)
+    {
         // A zero query vector is orthogonal to everything: every document would score 0, which is
         // the « not a match » convention, so there is nothing to rank.
-        float queryNorm = VectorSimilarity.Norm(querySpan);
-
         if (queryNorm == 0 || _documents.Count == 0)
-            return Array.Empty<SearchResult>();
+            return ResultPage.Empty;
+
+        var querySpan = queryVectorArray.AsSpan();
 
         // Bounded window rather than materializing and sorting every document that scores above
         // zero: a dense scan routinely matches most of the corpus, and the page is `Window` rows.
@@ -514,15 +594,48 @@ public sealed class InMemoryVectorSearchEngine : ITextSearchEngine, IQuerySyntax
         }
 
         int skip = Math.Min(options.Offset, top.Count);
-        int count = top.Count - skip;
-        var results = new SearchResult[count];
-        top.CopyBestTo(results, skip, count);
+        int available = top.Count - skip;
+        SearchResult[]? allocated = null;
+        Span<SearchResult> results;
+
+        if (writeInto)
+            results = destination[..Math.Min(available, destination.Length)];
+        else
+        {
+            allocated = new SearchResult[available];
+            results = allocated;
+        }
+
+        top.CopyBestTo(results, skip, results.Length);
 
         // Recorded on the cut page, not per scanned document: a dense scan touches the whole
         // corpus, so tracing the scan itself would grow with the index.
-        options.Trace?.RecordScoreStage("Dense", results);
+        if (options.Trace is { } trace)
+            trace.RecordScoreStage("Dense", results);
 
-        return results;
+        return allocated is not null ? ResultPage.Of(allocated) : ResultPage.Of(results);
+    }
+
+    private readonly ref struct ResultPage
+    {
+        private readonly SearchResult[]? _array;
+        private readonly Span<SearchResult> _span;
+
+        private ResultPage(SearchResult[]? array, Span<SearchResult> span)
+        {
+            _array = array;
+            _span = span;
+        }
+
+        public static ResultPage Empty => new(Array.Empty<SearchResult>(), default);
+
+        public static ResultPage Of(SearchResult[] array) => new(array, default);
+
+        public static ResultPage Of(Span<SearchResult> span) => new(null, span);
+
+        public int Count => _array is not null ? _array.Length : _span.Length;
+
+        public IReadOnlyList<SearchResult> AsList() => _array ?? Array.Empty<SearchResult>();
     }
 
     /// <summary>
