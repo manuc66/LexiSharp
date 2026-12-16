@@ -361,6 +361,7 @@ internal static class ApiSurface
         "LexiSharp.Adaptive" => "adaptive-feedback.md",
         "LexiSharp.Benchmarking" => "benchmarks.md",
         "LexiSharp.Classification" => TextAnalysisGuide,
+        "LexiSharp.Compression" => "pipelines.md",
         "LexiSharp.Core" => "reference.md",
         "LexiSharp.Embeddings" => "embeddings.md",
         "LexiSharp.Expansion" => "embeddings.md",

@@ -50,6 +50,7 @@ are listed first.
 | `IColumnAwareBatchEmbeddingProvider` | `IBatchEmbeddingProvider`, `IEmbeddingProvider` | A batch provider that also knows which column the texts belong to — the pair of capabilities a PostgreSQL engine with EmbeddingColumns needs to batch one column… | [guide](reference.md) |
 | `ICompressingSearchEngine` | `ITextSearchEngine` | Optional capability of an ITextSearchEngine that can return, alongside the ranked page, each document compressed to its query-relevant content — the surface a… | [guide](reference.md) |
 | `IContextCompressor` | — | Reduces a document's text to the content a query actually cares about — the token-reduction seam between a ranked page and a generation model. LexiSharp never… | [guide](reference.md) |
+| `IContextPacker` | — | Packs an already-ranked page of hits into the bounded context handed to a generation model — the stage after retrieval and reranking, complementing… | [guide](reference.md) |
 | `IContextualEvidenceScorer` | — | Scores whether a candidate passage is necessary evidence for answering a question, conditioned on the evidence already retrieved — the seam for a contextual… | [guide](reference.md) |
 | `IContextualSearchEngine<TPayload>` | `ITextSearchEngine` | An ITextSearchEngine that accepts a caller-supplied payload alongside a query, for the cases a query alone does not carry: who is asking, what time it is, which… | [guide](reference.md) |
 | `ICrossEncoderScorer` | — | Scores a (query, document) pair as a single relevance value — the job of a cross-encoder (concatenate query and document into one input) or, more generally, of… | [guide](reference.md) |
@@ -89,6 +90,7 @@ are listed first.
 | `ITermCorrector` | — | Corrects a single query term — the query-side seam for spell correction, typo tolerance and keyboard-aware matching. The vocabulary is a construction concern of… | [guide](reference.md) |
 | `ITermOverlapScorer` | `ITextScorer` | Capability for a scorer whose score is exactly 0 for every document sharing no query term with the query, which lets the search engine skip such documents… | [guide](reference.md) |
 | `ITermWeightedClassifier` | `ITextClassifier` | Optional capability of an ITextClassifier that can report the weight of a single term for a category, used for term-level explainability. | [guide](reference.md) |
+| `ITextChunker` | — | Cuts a document's text into TextChunks — the seam between whole documents and the pieces a RAG pipeline indexes, retrieves and cites. LexiSharp owns the seam… | [guide](reference.md) |
 | `ITextClassifier` | — | Supervised text classifier trained on labelled documents. | [guide](reference.md) |
 | `ITextIndex` | `IReadOnlyTextIndex` | A write-capable index: the read surface of IReadOnlyTextIndex plus the mutations a caller that owns the corpus performs (Index/Add/Remove/Clear). | [guide](reference.md) |
 | `ITextPriorSource` | — | Produces additive log-prior evidence for categories a trained model already holds. | [guide](reference.md) |
@@ -331,6 +333,7 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | Type | Kind | Contracts | What it is |
 | --- | --- | --- | --- |
 | `CompressingTextSearchEngine` | class | `ICompressingSearchEngine`, `ITextSearchEngine` | A decorator that adds the ICompressingSearchEngine surface to any engine: searching and writing are forwarded unchanged, and SearchCompressed returns each hit's… |
+| `ContextPacker` | class | `IContextPacker` | The reference IContextPacker: walks the ranked hits best-first and keeps each one whole while the budget lasts — the cross-hit counterpart of… |
 | `QueryWindowCompressor` | class | `IContextCompressor` | The model-free IContextCompressor: keeps the windows of words around each occurrence of a query term and drops everything else — the deterministic, offline… |
 
 #### `LexiSharp.Core`
@@ -346,6 +349,7 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `ClassificationExplanation` | record | — | A transparent breakdown of a classification prediction. |
 | `ClassificationResult` | record | — | A category predicted for a piece of text, with its estimated probability. |
 | `CompressedHit` | record | — | One compressed hit of SearchCompressed: the ranked document's id and score, its text reduced to the query-relevant content, and how much of the source that… |
+| `ContextPackOptions` | record | — | Knobs for an IContextPacker: how much context, measured how. |
 | `ContextualBoost<TPayload>` | delegate | — | A boost that depends on the search as a whole, not only on the candidate in hand: it sees the query, the pre-boost ranking, and the caller's payload. |
 | `Counterfactual` | record | — | The effect of removing one term from a text on the predicted category. |
 | `DamerauLevenshteinTermCorrector` | class | `ITermCorrector` | A corrector based on Damerau-Levenshtein distance (insertion, deletion, substitution and adjacent transposition), walked over the vocabulary. Distance 1 and 2… |
@@ -389,6 +393,8 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `NumericFacetBucket` | record | — | The numeric facet counts for one requested field: its ranges, in requested order, plus the values that could not be read as numbers. |
 | `NumericFacetRange` | record | — | One numeric bucket: how many counted documents fall between From and To — in [From, To), or in [From, To] when UpperInclusive is set. |
 | `NumericFacetRequest` | record | — | One numeric facet over Fields: either explicit boundaries, or a bucket count whose boundaries are derived from the match set — a histogram. |
+| `PackedContext` | record | — | The result of packing a ranked page under a budget (IContextPacker): Text is the context to hand a generation model, Items says which hits it was packed from,… |
+| `PackedContextItem` | record | — | One hit included in a PackedContext: the citation for one passage of the packed text. A caller rendering citations for a generation model reads the chunk's id… |
 | `ParsedQuery` | record | — | The structured form of a raw query: free terms, quoted phrase constraints, expansion atoms, and the combined literal term list a scorer starts from. |
 | `PassthroughTermCorrector` | class | `ITermCorrector` | A corrector that returns the term unchanged — the safe default that never alters a query. |
 | `PredictionSet` | record | — | A set of categories produced by a conformal (or otherwise calibrated) classifier: the smallest set of labels whose combined confidence reaches the requested… |
@@ -439,6 +445,7 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `TermContribution` | record | — | The contribution of a single query term to a document's score, as broken down by an IScoreExplainer. |
 | `TermFrequencyBound` | record struct | — | The two posting statistics an upper bound on a term's score is built from: the largest term frequency any document carrying the term has, and the smallest token… |
 | `TermScoreBound` | record struct | — | One query term's contribution to a scorer's theoretical upper bound: the corpus figures the bound was read from, and the bound itself. |
+| `TextChunk` | record | — | One piece of a document, cut by an ITextChunker — the unit a RAG pipeline indexes and later cites. A chunk carries its text and, when it is a verbatim slice of… |
 | `TextEvidence` | record | — | A category with an unnormalized weight, produced by a source that is not a trained classifier. |
 | `TextFields` | class | — | Field naming rules shared by the index and the field-aware scorers. |
 | `TextIndexStatistics` | record | — | A read-only snapshot of the corpus statistics of an ITextIndex — useful for observability, dashboards and corpus introspection. |
@@ -647,11 +654,13 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 
 | Type | Kind | Contracts | What it is |
 | --- | --- | --- | --- |
+| `DocumentChunking` | class | — | Applies an ITextChunker to loaded documents: the folder-to-chunks path (MarkdownLoader.LoadDirectory(...) then chunking) without the loaders themselves growing… |
 | `JsonDocumentLoadOptions` | record | — | Knobs for JsonDocumentsLoader: which object property holds what. |
 | `JsonDocumentsLoader` | class | — | Loads documents from a JSON array of objects, e.g. [{"id": "1", "text": "hello"}]. |
 | `LoadedDocument` | record | — | A document loaded from an external source (a markdown file, a JSON record, a text file) and ready to be indexed — the bridge between your data and the search… |
 | `MarkdownLoadOptions` | record | — | Knobs for MarkdownLoader. |
 | `MarkdownLoader` | class | — | Loads markdown documents: the optional YAML front matter (----delimited block at the top of the file) is parsed into structured fields, and the rest of the file… |
+| `SentenceTextChunker` | class | `ITextChunker` | The reference ITextChunker LexiSharp owns: groups consecutive sentences — as SentenceSplitter reports them — into chunks of at most maxCharacters, each chunk a… |
 | `TextFileLoadOptions` | record | — | Knobs for TextFileLoader. |
 | `TextFileLoader` | class | — | Loads plain text files from a directory, whole file content becoming the indexed text. |
 

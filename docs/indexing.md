@@ -20,6 +20,9 @@ tokenizer, and binary persistence.
   frequency. The **flat** statistics stay the union of every field, so a plain BM25 query
   still finds a term that only occurs in a title, and a single-field document is
   unaffected. See [Multi-field documents](#multi-field-documents).
+- **Chunking** — `ITextChunker` cuts loaded documents into citable chunks (your chunker, or the
+  shipped sentence-grouping reference), with source spans stamped on each chunk document. See
+  [Chunking loaded documents](#chunking-loaded-documents).
 - **Configurable tokenizer** — Unicode NFKD normalization and diacritics removal,
   lowercasing, optional stop-word removal, optional n-grams, and a pluggable `IStemmer`
   seam, with `PorterStemmer` (English) and `FrenchStemmer` (French) shipped in the core,
@@ -183,8 +186,10 @@ var index = new LexiSharpIndex<Product>(o =>
 });
 ```
 
-**What this is not.** It does not chunk: a `SearchDocument` is the unit of indexed text, and the
-enricher rewrites each unit rather than splitting it. It does not change what is displayed: the
+**What this is not.** The enricher itself does not chunk: a `SearchDocument` is the unit of
+indexed text, and the enricher rewrites each unit rather than splitting it — chunking is the
+separate upstream stage in [Chunking loaded documents](#chunking-loaded-documents), and the two
+compose (chunk first, then enrich each chunk). It does not change what is displayed: the
 raw document is what highlighting runs over, so a term that exists only in the enriched text is
 searchable but not highlighted. And it does not reach the embedding-backed engines
 (`PostgresVectorSearchEngine`, the in-memory dense engine), which read `SearchDocument` directly
@@ -382,6 +387,61 @@ permutation coefficients come from a SplitMix64 generator seeded by `MinHashOpti
 signatures are reproducible across runtimes; pass the same `ITokenizer` the documents were
 indexed or trained with, because signatures are only comparable within one term space
 (`MinHashOptions.Tokenizer`).
+
+## Chunking loaded documents
+
+Retrieval over passages needs the passages first. `ITextChunker` is the seam — the caller cuts,
+LexiSharp indexes what it is given — and `DocumentChunking` applies any chunker to loaded
+documents, which is the whole folder path in one stage:
+
+```csharp
+using LexiSharp.Core;
+using LexiSharp.Sources;
+
+ITextChunker chunker = new SentenceTextChunker(maxCharacters: 1200);   // or your own
+
+var chunks = DocumentChunking.ToSearchDocuments(
+    MarkdownLoader.LoadDirectory("./notes/"), chunker);   // same for TextFileLoader / JsonDocumentsLoader
+
+engine.Index(chunks);   // chunk ids: "notes/a.md#0", "notes/a.md#1", ...
+```
+
+Each chunk document carries the source's fields, category and text fields, plus the provenance
+that makes a hit citable: `source` (the source document id), `chunk_index`, and `chunk_start` /
+`chunk_length` — the chunk's span in the source text, in the same UTF-16 convention as
+`SentenceSpan`. A hit therefore answers "which passage, from which file, at which offset" without
+a second lookup. Chunking is deliberately a stage over `LoadedDocument` rather than an overload
+on each loader, so one helper serves every loader; a caller who already has chunks skips it and
+indexes their own documents directly.
+
+**Which implementation LexiSharp takes on its own shoulders.** `SentenceTextChunker` groups the
+consecutive sentences `SentenceSplitter` reports into chunks of at most `maxCharacters`
+characters, each chunk a verbatim slice of the source. That is the whole owned behaviour, chosen
+because the alternatives each import an owner LexiSharp does not have: a token-aware chunker
+would need a tokenizer (whose model's?), a semantic one embeddings, a structure-aware one a
+markdown or PDF parser. Two consequences follow and are worth knowing before relying on it:
+
+- **A sentence longer than the budget becomes a chunk of its own, over budget.** Splitting it
+  mid-sentence would manufacture exactly the broken fragments the sentence splitter refuses to
+  produce, so the budget yields at sentence boundaries.
+- **There is no overlap between chunks.** Overlapping chunks duplicate text that a context packer
+  would then have to merge back apart — a second behaviour to own. A caller who wants overlap
+  writes their chunker (below); the default stays a partition.
+
+Markdown structure is not special to it either: run over a markdown loader's body, a heading line
+joins the first sentence after it rather than anchoring its own chunk. The 1200-character default
+is an unmeasured starting point, not a recommendation — nothing in this repository's evaluation
+was measured against it, so tune it on your own corpus, in characters or in your model's tokens.
+
+**Bringing your own chunks.** Implement `ITextChunker` — three lines for a paragraph splitter —
+and `DocumentChunking` honours it as-is (ids, spans and text all yours; synthesize text instead
+of slicing and set `Start = -1` to say so). The helper enforces the contract it documents: a
+chunker returning null, a chunk for the wrong document, or a duplicated index is rejected by
+name rather than indexed into colliding chunk ids. A caller whose chunks come from another
+pipeline entirely (a PDF extractor, a fixed-window producer) needs no chunker at all: index the
+chunks as documents, stamp the same `source`/`chunk_*` fields if citations should carry spans,
+and packing works on the hits either way
+([Packing ranked hits into a context budget](pipelines.md#packing-ranked-hits-into-a-context-budget)).
 
 ## Index persistence (`LexiSharp.MessagePack`)
 

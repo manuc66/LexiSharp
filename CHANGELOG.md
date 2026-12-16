@@ -2,6 +2,32 @@
 
 ### Added
 
+- **Chunking seam with a sentence-grouping reference.** `ITextChunker` cuts a document's text
+  into `TextChunk`s (text, reading-order index, and — for verbatim slices — the
+  `Start`/`Length` span in the source; `Start = -1` marks synthesized text), and
+  `DocumentChunking` applies any chunker to `LoadedDocument`s: the folder path
+  (`MarkdownLoader.LoadDirectory(...)` then chunking) in one stage, whichever loader produced
+  the documents, with each chunk document carrying the source's fields/category/text fields plus
+  `source`, `chunk_index`, `chunk_start` and `chunk_length` provenance fields and a
+  `"<document>#<index>"` id. The one implementation LexiSharp owns, `SentenceTextChunker`,
+  groups the sentences `SentenceSplitter` already reports into chunks of at most a character
+  budget, each chunk a verbatim source slice — chosen because token-aware, semantic and
+  structure-aware chunkers each import an owner (a model's tokenizer, embeddings, a parser)
+  the core does not have, so those remain caller implementations of the seam, and a caller who
+  already has chunks indexes them directly without a chunker at all. An over-budget sentence is
+  kept whole rather than split mid-sentence, chunks do not overlap, and the 1200-character
+  default is an unmeasured starting point. A chunker that returns null, a chunk for the wrong
+  document or a duplicated index is rejected by name instead of being indexed.
+- **Context packer under a caller-measured budget.** `IContextPacker` packs an already-ranked
+  page into the bounded context handed to a generation model, complementing `IContextCompressor`
+  (which shrinks each hit alone) with a budget across hits; `ContextPacker` is the reference
+  implementation. It keeps the caller's rank order and never re-ranks or truncates: a hit that
+  does not fit whole is skipped and the scan continues so a smaller later hit can still fill the
+  budget, duplicate ids/texts keep their first occurrence, and zero/non-finite scores and blank
+  texts carry no evidence. The budget's unit is the caller's `Measure` (characters by default),
+  so no model tokenizer is owned. `PackedContext` carries the joined text plus one
+  `PackedContextItem` per included hit — id, score, source document id and source span read from
+  the chunk fields when stamped — as the citation surface for the packed passages.
 - **`SentenceSplitter`.** Splits text into sentences and returns `SentenceSpan` values
   (`Start`/`Length`/`End`, `Slice`) instead of strings, so a highlight, a snippet and an extractive
   summary share the same source offsets. The terminator and any closing quote or bracket belong to
@@ -83,7 +109,6 @@
   SplitMix64 generator seeded by `MinHashOptions.Seed` (default 7), so signatures are identical
   across runtimes; `MinHashOptions.Tokenizer` selects the term space (default
   `Tokenizer.Default`), without which signatures from different tokenizers are not comparable.
-
 
 ### Changed
 

@@ -497,8 +497,9 @@ resolve those ids to documents through the ledger you supplied, omitting any the
 produce. Descendants go the other way (`sec-3` → `chunk-17`), breadth-first in declared order,
 for an "overview to precise nodes" drill-down.
 
-The hierarchy is app-declared over the units you already index — the library neither chunks
-documents nor imposes a shape. An id the hierarchy does not know behaves like a root. Building a
+The hierarchy is app-declared over the units you already index — chunking (see
+[Chunking loaded documents](indexing.md#chunking-loaded-documents)) is an opt-in stage that
+produces those units, and the tree imposes no shape of its own. An id the hierarchy does not know behaves like a root. Building a
 hierarchy validates it and names the defect: self-parenting, a node with two parents, or a cycle
 are each refused at construction.
 
@@ -568,10 +569,58 @@ contains none of the query terms compresses to nothing, which is the honest read
 query-relevant content". A learned compressor (perplexity-based, LLM rewrite) is a consumer
 implementation of the same seam, exactly like the model-free one.
 
+## Packing ranked hits into a context budget
+
+Compression shrinks each hit on its own; it does not decide how much room the whole page may
+take. `IContextPacker` is that decision — a seam with one reference implementation,
+`ContextPacker` — and it complements the compressor rather than replacing it: compress first if
+you must shrink passages, then pack what remains under the generation model's budget:
+
+```csharp
+using LexiSharp.Compression;
+using LexiSharp.Core;
+
+IContextPacker packer = new ContextPacker();
+
+PackedContext context = packer.Pack(hits, new ContextPackOptions(
+    Budget: 4000,                                   // characters by default...
+    Measure: text => myTokenCounter.Count(text)));  // ...or your model's token count
+
+string promptContext = context.Text;   // the passages to hand the model, best-first
+foreach (PackedContextItem item in context.Items)
+    Console.WriteLine($"{item.DocumentId} <- {item.SourceDocumentId} [{item.Start}, {item.Start + item.Length})");
+```
+
+The packer walks the hits in the order given — **it never re-ranks**: diversify or re-score
+before packing (MMR, a cross-encoder), because a packer that re-ordered would silently undo a
+stage the caller composed on purpose. It keeps each hit whole while the budget lasts: a hit that
+does not fit entire is skipped and the scan continues, so a smaller later hit can still fill the
+space, and no passage is ever truncated — a partial chunk's span would cite text that is not in
+the context. Duplicate document ids and duplicate texts keep only their first occurrence, and
+hits carrying no evidence (`Score` exactly `0` or non-finite, blank text) are skipped. Separators
+joining the passages are not charged to the budget; `TotalCost` is the sum of the included texts
+alone, in the budget's unit.
+
+Provenance is the citation surface: each `PackedContextItem` carries the hit's id and score
+unchanged, its source document id and its `Start`/`Length` span in that source when the hit
+carries the chunk fields the chunking helper stamps (`source`, `chunk_start`, `chunk_length` —
+see [Chunking loaded documents](indexing.md#chunking-loaded-documents)); a hit without them
+cites itself and reports no span. The budget's unit is the caller's measure, defaulting to
+characters: LexiSharp owns no model's tokenizer, so a token budget is a counter the caller
+passes, not a number the library guesses.
+
+What it deliberately does not own: merging overlapping chunks from one source (the packer sees
+chunk texts, not the source they were cut from — a chunker that overlaps owns that join), and
+re-ranking. A caller with a different packing policy — interleave sources, reserve room for a
+summary passage — implements `IContextPacker`; the return type is the same citation-carrying
+`PackedContext`.
+
 ## Putting the stages together
 
 The reranking stage composes with all of it: wrap the hybrid in a
 `RerankedTextSearchEngine` (core decorator) and pass a `CascadeRerankPipeline`, a
 `MaximalMarginalRelevanceReranker`, a `CrossEncoderReranker` or a `MaxSimReranker` to add a
 precision or diversity pass on top of the fused ranking — the same two-stage
-retrieve-then-rerank shape, one line of composition.
+retrieve-then-rerank shape, one line of composition. The last step before generation is packing:
+`ContextPacker` turns the ranked page into a budgeted `PackedContext` whose items cite their
+source documents and spans.

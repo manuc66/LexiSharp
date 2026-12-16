@@ -121,6 +121,11 @@ var records = JsonDocumentsLoader.Parse(json, new JsonDocumentLoadOptions
 - **`JsonDocumentsLoader`** — parses a JSON array of objects; scalars become fields, scalar
   arrays are flattened to a comma-separated string; the id/text/category property names are
   configurable.
+- **`DocumentChunking`** — cuts loaded documents into indexable chunks (the folder-load path
+  for retrieval over passages rather than whole files); see
+  [Chunking loaded documents](indexing.md#chunking-loaded-documents). Callers with their own
+  chunks keep them — chunking is a stage over `LoadedDocument`, via your `ITextChunker` or the
+  shipped sentence-grouping reference, never a loader behaviour you inherit.
 
 ## ASP.NET Core search endpoint (`LexiSharp.AspNetCore`)
 
