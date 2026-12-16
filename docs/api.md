@@ -381,7 +381,11 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `LaneContribution` | record | — | The contribution of one underlying lane (classifier) to a blended prediction. |
 | `MetadataFilter` | record | — | A declarative, single-field predicate over Fields — the raw material of structured filtering (e.g. category = article, year &gt; 2023, tags containing nlp). |
 | `MetadataFilterOperator` | enum | — | Comparison applied by a MetadataFilter. |
+| `MinHashOptions` | record | — | Configuration for a NearDuplicateDetector. |
+| `MinHashSignature` | class | — | A MinHash signature: one minimum per hash function over a document's shingle set. Two signatures estimate the Jaccard similarity of their shingle sets by the… |
 | `MoreLikeThis` | class | — | Builds a query from one already-indexed document and re-runs it through an engine, so the caller gets the documents most like it — the classic "more like this"… |
+| `NearDuplicateDetector` | class | — | Finds near-duplicate documents with MinHash signatures over token shingles and LSH banding. |
+| `NearDuplicateGroup` | record | — | A set of documents whose shingle sets are pairwise chained at or above a threshold. |
 | `NumericFacetBucket` | record | — | The numeric facet counts for one requested field: its ranges, in requested order, plus the values that could not be read as numbers. |
 | `NumericFacetRange` | record | — | One numeric bucket: how many counted documents fall between From and To — in [From, To), or in [From, To] when UpperInclusive is set. |
 | `NumericFacetRequest` | record | — | One numeric facet over Fields: either explicit boundaries, or a bucket count whose boundaries are derived from the match set — a histogram. |
@@ -549,6 +553,8 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 
 | Type | Kind | Contracts | What it is |
 | --- | --- | --- | --- |
+| `CharNGramTokenizer` | class | `ITokenizer` | ITokenizer decorator that expands every term produced by the wrapped tokenizer into the term itself (when so configured) plus its character n-grams, in the… |
+| `CharNGramTokenizerOptions` | record | — | Configuration for a CharNGramTokenizer. |
 | `FrenchStemmer` | class | `IStemmer` | French stemmer implementing the Snowball French algorithm: an IStemmer that folds inflected French forms onto a common stem (continuer → continu, contractait →… |
 | `LanguageAwareTokenizer` | class | `ITokenizer` | ITokenizer decorator that picks a tokenizer per document based on a crude language guess, so mixed-language corpora can use a French stemmer on French text and… |
 | `NormalizedTerm` | record struct | — | One normalized term of a tokenized text: a slice of the text that produced it, or the string it had to be materialized into. |

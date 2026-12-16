@@ -334,6 +334,55 @@ are worth knowing before relying on it:
 The splitter is immutable and safe for concurrent use. It allocates the result list and nothing per
 character — the sentences are slices of the caller's text.
 
+### Character n-grams
+
+`CharNGramTokenizer` is a decorator for counting models: it expands every term the wrapped
+tokenizer emits into the term itself plus its character n-grams (3–5 by default, each term padded
+with a space on both sides so word-edge grams are distinct), so a misspelling still shares most of
+its features with the trained form instead of falling out of vocabulary:
+
+```csharp
+using LexiSharp.Classification;
+using LexiSharp.Linguistics;
+
+var classifier = new NaiveBayesClassifier(new CharNGramTokenizer());
+```
+
+Tune it through `CharNGramTokenizerOptions` (`NGramMin`/`NGramMax`, `IncludeOriginalTerm`,
+`PadWords`). Two limits are structural. It implements `ITokenizer` and deliberately not
+`ISpanTokenizer`: a gram is not a slice of the source at a word position, and overlapping grams
+fed to highlighting or phrase matching would corrupt both, so index and search with the unwrapped
+tokenizer and wrap only what a classifier counts. And the benefit is model-dependent, measured
+rather than assumed: on a 5,000/2,000 split of 20 Newsgroups (subject and body) the wrapping
+moved Naive Bayes from 0.680 to 0.707 accuracy clean (124 documents fixed against 69 broken,
+McNemar χ² = 15.7) and held it under synthetic typos, while the same wrapping moved the linear
+classifier from 0.748 down to 0.720. It also costs several times the tokens, and training and
+prediction cost follows. Measure it on your corpus either way.
+
+### Near-duplicate documents
+
+`NearDuplicateDetector` groups documents whose token shingles are near-identical, before they
+distort an index's document frequencies or leak across a train/test split:
+
+```csharp
+using LexiSharp.Core;
+
+var detector = new NearDuplicateDetector();   // 128 hashes, 3-token shingles, seed 7
+IReadOnlyList<NearDuplicateGroup> groups = detector.FindGroups(documents, threshold: 0.8);
+```
+
+Each document becomes a set of hashed shingles of consecutive tokens; its MinHash signature keeps
+the minimum of 128 seeded hash functions over that set, and `MinHashSignature.EstimateJaccard`
+reads the similarity estimate from the agreeing fraction (standard error about
+`sqrt(J(1−J)/128)`). `FindGroups` uses LSH bands only to generate candidate pairs and confirms
+each one with the **exact** Jaccard similarity of the shingle sets, so the estimate decides
+nothing. Groups are transitive — A matching B and B matching C is one group even if A and C do
+not match — documents with no tokens never group, and ids must be non-empty and unique. The
+permutation coefficients come from a SplitMix64 generator seeded by `MinHashOptions.Seed`, so
+signatures are reproducible across runtimes; pass the same `ITokenizer` the documents were
+indexed or trained with, because signatures are only comparable within one term space
+(`MinHashOptions.Tokenizer`).
+
 ## Index persistence (`LexiSharp.MessagePack`)
 
 Save and reload an `InMemoryTextIndex` as compact, LZ4-compressed MessagePack binary —

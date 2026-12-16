@@ -59,6 +59,31 @@
   in-memory vector and sparse engines also override it, so the three built-in in-process engines
   write the page directly into the caller's buffer; string overloads avoid materializing a query
   that is already a string.
+- **`CharNGramTokenizer`.** An `ITokenizer` decorator that expands every term of the wrapped
+  tokenizer into the term itself plus its character n-grams (`CharNGramTokenizerOptions`:
+  `NGramMin`/`NGramMax` default 3–5, one space of word-boundary padding per side by default,
+  `IncludeOriginalTerm`), so a misspelled or morphologically varied word still shares most of its
+  features with the trained form instead of falling out of vocabulary. It deliberately does not
+  implement `ISpanTokenizer`: a gram is not a source slice at a word position, and overlapping
+  grams would corrupt highlighting and phrase matching, so it wraps what a classifier counts, not
+  what an index stores. Measured on a 5,000/2,000 subject-and-body split of 20 Newsgroups:
+  wrapping Naive Bayes moved accuracy 0.680 → 0.707 clean (124 fixed against 69 broken, McNemar
+  χ² = 15.7) and held it at 0.711 / 0.714 with synthetic typos in 10% / 20% of test words, where
+  the unwrapped model scored 0.689 / 0.687; the same wrapping moved the linear classifier
+  0.748 → 0.720. The token count multiplies several-fold and training and prediction cost follows
+  it, so it is an opt-in for count-based models, to be measured on the caller's corpus.
+- **`NearDuplicateDetector`.** Groups near-duplicate documents by MinHash signatures over token
+  shingles (default: 3-token shingles, 128 hash functions). `ComputeSignature` signs one text or
+  document; `MinHashSignature.EstimateJaccard` reads the similarity estimate from the agreeing
+  fraction (standard error about `sqrt(J(1−J)/128)`). `FindGroups` generates candidate pairs by
+  LSH banding (default 32 bands × 4 rows) and confirms each pair with the exact Jaccard
+  similarity of the shingle sets against the threshold (default 0.8), so the estimate
+  accelerates the search without deciding it. Grouping is transitive, documents with no tokens
+  never group, and ids must be non-empty and unique. The permutation coefficients come from a
+  SplitMix64 generator seeded by `MinHashOptions.Seed` (default 7), so signatures are identical
+  across runtimes; `MinHashOptions.Tokenizer` selects the term space (default
+  `Tokenizer.Default`), without which signatures from different tokenizers are not comparable.
+
 
 ### Changed
 
