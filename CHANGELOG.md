@@ -149,6 +149,13 @@
   corpus, a miss drops from 72 B to 0 B, and the list-returning `Search` drops from 496 B to
   264 B (the page array). `QueryAllocationBreakdownTests` pins the caller-buffer hit at 64 B. The
   dense and sparse engines rent the window the same way.
+- **The query-rewriting decorators forward `SearchInto` to their inner engine.**
+  `FuzzyTextSearchEngine`, `CorrectingTextSearchEngine` and `ReweightingTextSearchEngine` build
+  the rewritten (or reweighted) query exactly as their `Search` does and hand it to the inner
+  engine's caller-buffer search, so the returned page is written into the caller's buffer instead
+  of a fresh array; `DecoratorSearchIntoTests` pins the page against `Search`, truncation
+  included. The decorators that fuse or re-rank candidate lists internally keep the default
+  forwarding implementation.
 
 ## [1.5.0] — 2026-12-11
 

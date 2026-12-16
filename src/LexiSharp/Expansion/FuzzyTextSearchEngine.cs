@@ -79,6 +79,19 @@ public sealed class FuzzyTextSearchEngine : ITextSearchEngine, IQueryCostProbe
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// The widened query is built exactly as <see cref="Search(string, SearchOptions?, CancellationToken)"/>
+    /// builds it and handed to the inner engine's caller-buffer search, so the page is the one
+    /// <c>Search</c> returns, written into the caller's buffer instead of a fresh page array.
+    /// </remarks>
+    public int SearchInto(
+        ReadOnlySpan<char> query,
+        Span<SearchResult> destination,
+        SearchOptions? options = null,
+        CancellationToken cancellationToken = default) =>
+        _inner.SearchInto(BuildFuzzyQuery(query.ToString()), destination, options, cancellationToken);
+
+    /// <inheritdoc />
     /// <inheritdoc />
     public long EstimateCandidateCount(ReadOnlySpan<char> query, SearchOptions options)
     {

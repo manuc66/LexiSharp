@@ -102,6 +102,20 @@ public sealed class ReweightingTextSearchEngine : ITextSearchEngine
         return engine.Search(query, options, cancellationToken);
     }
 
+    /// <inheritdoc />
+    /// <remarks>
+    /// The scorer is chosen exactly as <see cref="Search(string, SearchOptions?, CancellationToken)"/>
+    /// chooses it, and the raw query span reaches that engine's caller-buffer search unchanged,
+    /// so the page is the one <c>Search</c> returns. The weighting still parses the query text,
+    /// as it does on the <c>Search</c> path; only the page stops being allocated.
+    /// </remarks>
+    public int SearchInto(
+        ReadOnlySpan<char> query,
+        Span<SearchResult> destination,
+        SearchOptions? options = null,
+        CancellationToken cancellationToken = default) =>
+        Engine(ScorerFor(query.ToString())).SearchInto(query, destination, options, cancellationToken);
+
     /// <summary>
     /// The prototype, or a weighted copy when the query can be tokenized and weighted. A query
     /// carrying search syntax keeps the prototype: its terms are not the tokenizer's terms.

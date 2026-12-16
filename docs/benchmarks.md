@@ -277,7 +277,13 @@ a miss through `SearchInto` reads 0 B (72 B before — the window object was its
 `QueryAllocationBreakdownTests.ACallerBufferSearchAllocatesNothingInSteadyState` pins the hit at
 64 B so a return to per-query engine objects fails as a budget rather than as a table nobody
 re-measures. The dense and sparse engines rent the window the same way, so their fixed costs fall
-with it.
+with it. The query-rewriting decorators (`FuzzyTextSearchEngine`, `CorrectingTextSearchEngine`,
+`ReweightingTextSearchEngine`) forward to their inner engine's caller-buffer search with the
+rewritten query, so their page is not allocated either; the decorators that fuse or re-rank
+candidate lists internally (`TransformingTextSearchEngine`, `ReformulatingTextSearchEngine`,
+`FeedbackAwareTextSearchEngine`, `BoostedTextSearchEngine`, `RerankedTextSearchEngine`,
+`HybridTextSearchEngine`) keep the default implementation, because their pipelines materialize
+candidate lists regardless and a caller-buffer page would save only the final array.
 
 ```bash
 dotnet run --project bench/LexiSharp.Benchmarks -c Release -- --filter '*OutputBufferBenchmarks*'
