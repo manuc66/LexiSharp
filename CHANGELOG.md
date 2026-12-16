@@ -136,6 +136,23 @@
   SplitMix64 generator seeded by `MinHashOptions.Seed` (default 7), so signatures are identical
   across runtimes; `MinHashOptions.Tokenizer` selects the term space (default
   `Tokenizer.Default`), without which signatures from different tokenizers are not comparable.
+- **`FeatureSelector`.** Selects the terms worth training on by chi-square association with a
+  category and filters corpora and prediction texts down to them. A term's score is the maximum
+  over categories of the chi-square statistic of its document-presence table (present or absent ×
+  in the category or not), ties broken by ordinal term order; `FeatureSelectionOptions` caps the
+  vocabulary (`MaxTerms`, default 5000), floors document frequency (`MinDocumentFrequency`,
+  default 1) and selects the tokenizer (default `Tokenizer.Default`).
+  `FeatureSelector.FilterDocuments` rebuilds each document from its surviving tokens — ids,
+  categories and metadata preserved, punctuation dropped — and `FilterText` does the same for one
+  prediction text. The selection is model-agnostic, so it serves classifiers with no vocabulary
+  control of their own. Measured on a 5,000/2,000 subject-and-body split of 20 Newsgroups:
+  keeping the top 5,000 of 74,646 terms moved Naive Bayes 0.680 → 0.735 (McNemar χ² = 39.1) and
+  the linear classifier 0.748 → 0.766 (χ² = 4.4). Mutual information matched chi-square on Naive
+  Bayes but moved the linear model backwards (0.731), and document-frequency pruning reached
+  only 0.722 / 0.704, so chi-square is the shipped metric. The count is that split's answer, not
+  a constant — choose it by cross-validation — and the selection must be computed on the
+  training corpus only, or the scored documents' labels leak into the vocabulary.
+
 
 ### Changed
 

@@ -271,6 +271,9 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `FeatureKind` | enum | — | What a feature's value means: a binary presence, a term count, or a numeric measurement. |
 | `FeaturePresenceQuestion` | record | `FeatureQuestion` | True when the item carries a given feature — the only question the built-in builders ask. |
 | `FeatureQuestion` | record | — | A yes/no question asked of an item's features — the unit a question tree is built from. |
+| `FeatureSelection` | record | — | The terms a FeatureSelector kept, with the score that kept each one. |
+| `FeatureSelectionOptions` | record | — | Options for Select. |
+| `FeatureSelector` | class | — | Selects the terms worth training on, by chi-square association with the categories, and filters corpora and texts down to them. |
 | `FeatureSet` | class | `IFeatureSet` | The default IFeatureSet: a set of names with ordinal comparison, optionally with a numeric value attached to some of them. |
 | `FeatureState` | enum | — | What a feature set knows about one feature: it is present, it is known to be absent, or the source could not determine it. A binary question answers no for both… |
 | `FusedTextClassifier` | class | `IIncrementalTextClassifier`, `ITextClassifier` | Blends two text classifiers by probability: (1 - w) · P(first) + w · P(second). |

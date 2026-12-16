@@ -664,6 +664,43 @@ Two limits, both structural:
   rare, and it is the reason a rare category in a small corpus can only be measured honestly on
   several folds' worth of data.
 
+## Selecting terms before training
+
+`FeatureSelector` keeps the terms worth training on, ranked by chi-square association with a
+category, and filters a corpus — and later, prediction texts — down to them. It is
+model-agnostic, so it serves the classifiers that have no vocabulary control of their own, and
+it produces a smaller model either way:
+
+```csharp
+using LexiSharp.Classification;
+
+FeatureSelection selection = FeatureSelector.Select(
+    trainCorpus,
+    new FeatureSelectionOptions { MaxTerms = 5000 });
+
+var model = new NaiveBayesClassifier();
+model.Train(FeatureSelector.FilterDocuments(selection, trainCorpus));
+
+string prediction = model.PredictBest(FeatureSelector.FilterText(selection, rawText))!;
+```
+
+A term's score is the maximum over categories of the chi-square statistic of its
+document-presence table, so it earns its place by concentrating in *some* category rather than by
+being frequent; ties break by ordinal term order. `MinDocumentFrequency` excludes hapax terms
+before scoring. Filtering rebuilds a text from its surviving tokens joined by spaces, so
+punctuation is not preserved, and the tokenizer matters: pass the same one to `Select`, to
+`FilterDocuments` and to `FilterText`, because a selection is a vocabulary in one term space.
+
+Measured on a 5,000-training / 2,000-test split of 20 Newsgroups (subject and body, default
+tokenizer), keeping the top 5,000 of 74,646 terms moved Naive Bayes from 0.680 to 0.735 accuracy
+(McNemar χ² = 39.1) and the linear classifier from 0.748 to 0.766 (χ² = 4.4) — the same direction
+for both models, from a vocabulary fifteen times smaller. Two alternatives measured worse and are
+not shipped: mutual information matched chi-square on Naive Bayes (0.734) but moved the linear
+model backwards (0.731), and pruning by document frequency reached only 0.722 / 0.704. The 5,000
+is that split's answer, not a constant: choose the count by cross-validation on your corpus, and
+compute the selection on the training corpus only — selecting on documents you later score leaks
+their labels into the vocabulary.
+
 ## Question trees: classification and corpus division
 
 `NaiveBayesClassifier` is a linear model over terms. Two question-tree builders sit beside it, and
