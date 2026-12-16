@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [1.6.0] — 2026-12-16
+
 ### Added
 
 - **Chunking seam with a sentence-grouping reference.** `ITextChunker` cuts a document's text
@@ -152,7 +154,6 @@
   only 0.722 / 0.704, so chi-square is the shipped metric. The count is that split's answer, not
   a constant — choose it by cross-validation — and the selection must be computed on the
   training corpus only, or the scored documents' labels leak into the vocabulary.
-
 
 ### Changed
 
