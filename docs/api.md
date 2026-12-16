@@ -334,6 +334,7 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | --- | --- | --- | --- |
 | `CompressingTextSearchEngine` | class | `ICompressingSearchEngine`, `ITextSearchEngine` | A decorator that adds the ICompressingSearchEngine surface to any engine: searching and writing are forwarded unchanged, and SearchCompressed returns each hit's… |
 | `ContextPacker` | class | `IContextPacker` | The reference IContextPacker: walks the ranked hits best-first and keeps each one whole while the budget lasts — the cross-hit counterpart of… |
+| `ParentExpandingContextPacker` | class | `IContextPacker` | Retrieve-small, pack-big: an IContextPacker decorator that replaces each chunk hit with its parent document's full text before packing, so the context a… |
 | `QueryWindowCompressor` | class | `IContextCompressor` | The model-free IContextCompressor: keeps the windows of words around each occurrence of a query term and drops everything else — the deterministic, offline… |
 
 #### `LexiSharp.Core`
@@ -660,7 +661,7 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `LoadedDocument` | record | — | A document loaded from an external source (a markdown file, a JSON record, a text file) and ready to be indexed — the bridge between your data and the search… |
 | `MarkdownLoadOptions` | record | — | Knobs for MarkdownLoader. |
 | `MarkdownLoader` | class | — | Loads markdown documents: the optional YAML front matter (----delimited block at the top of the file) is parsed into structured fields, and the rest of the file… |
-| `SentenceTextChunker` | class | `ITextChunker` | The reference ITextChunker LexiSharp owns: groups consecutive sentences — as SentenceSplitter reports them — into chunks of at most maxCharacters, each chunk a… |
+| `SentenceTextChunker` | class | `ITextChunker` | The reference ITextChunker LexiSharp owns: groups consecutive sentences — as SentenceSplitter reports them — into chunks within a budget, each chunk a verbatim… |
 | `TextFileLoadOptions` | record | — | Knobs for TextFileLoader. |
 | `TextFileLoader` | class | — | Loads plain text files from a directory, whole file content becoming the indexed text. |
 

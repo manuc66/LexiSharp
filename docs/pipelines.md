@@ -615,6 +615,33 @@ re-ranking. A caller with a different packing policy — interleave sources, res
 summary passage — implements `IContextPacker`; the return type is the same citation-carrying
 `PackedContext`.
 
+### Retrieve small, pack big
+
+A chunk hit is precise but narrow — it may not carry the surroundings that make it readable, and
+the evidence for an answer can straddle a chunk boundary. `ParentExpandingContextPacker` is the
+decorator for that shape: it replaces each chunk hit with its parent document's full text before
+the inner packer applies the budget, so the model sees the context the chunk was cut from and
+two hits from one parent become a single passage at the better hit's rank. The parent text comes
+from your ledger — LexiSharp keeps no document store — keyed by the `source` id the chunking
+helper stamps:
+
+```csharp
+using LexiSharp.Compression;
+using LexiSharp.Core;
+
+IContextPacker packer = new ParentExpandingContextPacker(
+    new ContextPacker(),
+    sourceId => ledger.GetValueOrDefault(sourceId));   // your document store; null = keep the chunk
+```
+
+A source the resolver cannot produce keeps its chunks unchanged, spans included; the resolver is
+consulted once per distinct source per pack, and a resolver exception propagates rather than
+packing around a broken ledger silently. The trade is the citation: an expanded passage cites
+its parent document and reports no span (the chunk's span no longer describes the parent text),
+where the plain packer cites the chunk at character precision. Which granularity “parent” means
+is also the caller's — key the ledger by section and stamp it as `source` to expand to sections
+instead of whole documents.
+
 ## Putting the stages together
 
 The reranking stage composes with all of it: wrap the hybrid in a

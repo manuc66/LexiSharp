@@ -68,7 +68,7 @@ public class TextChunkerTests
     public void SentenceTextChunker_GroupsConsecutiveSentencesUntilTheBudget()
     {
         const string text = "One two. Three four. Five six.";
-        var chunker = new SentenceTextChunker(maxCharacters: 20);
+        var chunker = new SentenceTextChunker(budget: 20);
 
         var chunks = chunker.Chunk("doc", text);
 
@@ -86,7 +86,7 @@ public class TextChunkerTests
     public void EveryChunk_IsAVerbatimSliceOfItsSource()
     {
         const string text = "Dr. Smith went home early.\n\nThe pumps failed twice. Repairs took a week!";
-        var chunker = new SentenceTextChunker(maxCharacters: 30);
+        var chunker = new SentenceTextChunker(budget: 30);
 
         foreach (var chunk in chunker.Chunk("doc", text))
             Assert.Equal(text.Substring(chunk.Start, chunk.Length), chunk.Text);
@@ -96,7 +96,7 @@ public class TextChunkerTests
     public void ASentenceLongerThanTheBudget_IsKeptWholeRatherThanSplitMidSentence()
     {
         const string text = "A very long sentence without any terminator at all here";
-        var chunker = new SentenceTextChunker(maxCharacters: 10);
+        var chunker = new SentenceTextChunker(budget: 10);
 
         var chunk = Assert.Single(chunker.Chunk("doc", text));
 
@@ -110,7 +110,7 @@ public class TextChunkerTests
     {
         // The chunker groups the sentences SentenceSplitter reports, so "Dr." is not a boundary.
         const string text = "Dr. Smith went home. He rested there.";
-        var chunker = new SentenceTextChunker(maxCharacters: 20);
+        var chunker = new SentenceTextChunker(budget: 20);
 
         var chunks = chunker.Chunk("doc", text);
 
@@ -130,8 +130,8 @@ public class TextChunkerTests
     [Fact]
     public void SentenceTextChunker_ValidatesItsBudgetAndNamesIt()
     {
-        Assert.Equal("sentence-chunks(42)", new SentenceTextChunker(maxCharacters: 42).Name);
-        Assert.Throws<ArgumentOutOfRangeException>(() => new SentenceTextChunker(maxCharacters: 0));
+        Assert.Equal("sentence-chunks(42)", new SentenceTextChunker(budget: 42).Name);
+        Assert.Throws<ArgumentOutOfRangeException>(() => new SentenceTextChunker(budget: 0));
         Assert.Throws<ArgumentNullException>(() => new SentenceTextChunker().Chunk(null!, "text"));
         Assert.Throws<ArgumentNullException>(() => new SentenceTextChunker().Chunk("doc", null!));
     }
@@ -147,7 +147,7 @@ public class TextChunkerTests
             Category: "docs",
             TextFields: new Dictionary<string, string> { ["title"] = "Notes" });
 
-        var chunks = DocumentChunking.ToSearchDocuments(document, new SentenceTextChunker(maxCharacters: 20));
+        var chunks = DocumentChunking.ToSearchDocuments(document, new SentenceTextChunker(budget: 20));
 
         Assert.Equal(2, chunks.Count);
         Assert.Equal("doc#0", chunks[0].Id);
@@ -170,7 +170,7 @@ public class TextChunkerTests
         dir.Write("b.md", "---\ntitle: B\n---\nGamma turbines hum loudly.");
 
         var documents = MarkdownLoader.LoadDirectory(dir.Path);
-        var chunks = DocumentChunking.ToSearchDocuments(documents, new SentenceTextChunker(maxCharacters: 24));
+        var chunks = DocumentChunking.ToSearchDocuments(documents, new SentenceTextChunker(budget: 24));
 
         Assert.Equal(["a.md#0", "a.md#1", "b.md#0"], chunks.Select(c => c.Id).ToArray());
 
@@ -230,6 +230,51 @@ public class TextChunkerTests
         Assert.Equal(2, chunks.Count);
         Assert.Equal("doc", chunks[1].DocumentId);
         Assert.Equal(document.Text.Substring(chunks[1].Start, chunks[1].Length), chunks[1].Text);
+    }
+
+    [Fact]
+    public void ABudgetMeasure_CountsInTheCallersUnit()
+    {
+        // The default budget unit is characters; a caller with a token budget passes its own
+        // counter (here, words) and the budget is read in that unit.
+        const string text = "One two three. Four five six. Seven eight.";
+        var chunker = new SentenceTextChunker(
+            budget: 4,
+            measure: t => t.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length);
+
+        var chunks = chunker.Chunk("doc", text);
+
+        Assert.Equal(
+            ["One two three.", "Four five six.", "Seven eight."],
+            chunks.Select(c => c.Text).ToArray());
+    }
+
+    [Fact]
+    public void ABudgetMeasure_SeesTheWholeCandidateSlice()
+    {
+        // A measure need not be additive (a tokenizer is not): it receives the candidate chunk.
+        const string text = "One two. Three four. Five six.";
+        var seen = new List<string>();
+        var chunker = new SentenceTextChunker(budget: 4, measure: t =>
+        {
+            seen.Add(t);
+            return t.Length > 10 ? 5 : 1;
+        });
+
+        var chunks = chunker.Chunk("doc", text);
+
+        Assert.Equal(3, chunks.Count);
+        Assert.Contains("One two. Three four.", seen);
+    }
+
+    [Fact]
+    public void ABudgetMeasureReturningANegativeCost_IsRejected()
+    {
+        var chunker = new SentenceTextChunker(budget: 10, measure: _ => -1);
+
+        var exception = Assert.Throws<InvalidOperationException>(() => chunker.Chunk("doc", "One two. Three four."));
+
+        Assert.Contains("negative", exception.Message);
     }
 
     [Fact]

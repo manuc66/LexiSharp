@@ -10,9 +10,11 @@
   the documents, with each chunk document carrying the source's fields/category/text fields plus
   `source`, `chunk_index`, `chunk_start` and `chunk_length` provenance fields and a
   `"<document>#<index>"` id. The one implementation LexiSharp owns, `SentenceTextChunker`,
-  groups the sentences `SentenceSplitter` already reports into chunks of at most a character
-  budget, each chunk a verbatim source slice — chosen because token-aware, semantic and
-  structure-aware chunkers each import an owner (a model's tokenizer, embeddings, a parser)
+  groups the sentences `SentenceSplitter` already reports into chunks within a budget —
+  characters by default, or a caller-supplied `measure` (e.g. a model token count; the measure
+  sees each candidate slice whole) — each chunk a verbatim source slice — chosen because
+  token-aware, semantic and structure-aware chunkers each import an owner (a model's tokenizer,
+  embeddings, a parser)
   the core does not have, so those remain caller implementations of the seam, and a caller who
   already has chunks indexes them directly without a chunker at all. An over-budget sentence is
   kept whole rather than split mid-sentence, chunks do not overlap, and the 1200-character
@@ -28,6 +30,15 @@
   so no model tokenizer is owned. `PackedContext` carries the joined text plus one
   `PackedContextItem` per included hit — id, score, source document id and source span read from
   the chunk fields when stamped — as the citation surface for the packed passages.
+- **Parent expansion for packing (retrieve small, pack big).** `ParentExpandingContextPacker`
+  decorates any `IContextPacker`: it replaces each chunk hit with its parent document's full
+  text, resolved by the caller from their own ledger by `source` id (consulted once per distinct
+  source per pack; exceptions propagate), before the inner packer applies the budget — so the
+  packed context carries the surroundings a chunk loses at its boundaries, and two hits of one
+  parent become one passage at the better hit's rank and score. A source the resolver cannot
+  produce (null or blank) keeps its chunks unchanged, spans included. The stated trade: an
+  expanded passage cites its parent document with no span, where the plain packer cites the
+  chunk at character precision.
 - **`SentenceSplitter`.** Splits text into sentences and returns `SentenceSpan` values
   (`Start`/`Length`/`End`, `Slice`) instead of strings, so a highlight, a snippet and an extractive
   summary share the same source offsets. The terminator and any closing quote or bracket belong to

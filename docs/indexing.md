@@ -398,7 +398,7 @@ documents, which is the whole folder path in one stage:
 using LexiSharp.Core;
 using LexiSharp.Sources;
 
-ITextChunker chunker = new SentenceTextChunker(maxCharacters: 1200);   // or your own
+ITextChunker chunker = new SentenceTextChunker(budget: 1200);   // or your own
 
 var chunks = DocumentChunking.ToSearchDocuments(
     MarkdownLoader.LoadDirectory("./notes/"), chunker);   // same for TextFileLoader / JsonDocumentsLoader
@@ -415,8 +415,10 @@ on each loader, so one helper serves every loader; a caller who already has chun
 indexes their own documents directly.
 
 **Which implementation LexiSharp takes on its own shoulders.** `SentenceTextChunker` groups the
-consecutive sentences `SentenceSplitter` reports into chunks of at most `maxCharacters`
-characters, each chunk a verbatim slice of the source. That is the whole owned behaviour, chosen
+consecutive sentences `SentenceSplitter` reports into chunks within a budget — characters by
+default, or your own measure when one is supplied (`measure: text => myTokenCounter.Count(text)`,
+the same seam the packer uses, so a token budget needs no tokenizer of LexiSharp's) — each chunk
+a verbatim slice of the source. That is the whole owned behaviour, chosen
 because the alternatives each import an owner LexiSharp does not have: a token-aware chunker
 would need a tokenizer (whose model's?), a semantic one embeddings, a structure-aware one a
 markdown or PDF parser. Two consequences follow and are worth knowing before relying on it:
@@ -429,7 +431,7 @@ markdown or PDF parser. Two consequences follow and are worth knowing before rel
   writes their chunker (below); the default stays a partition.
 
 Markdown structure is not special to it either: run over a markdown loader's body, a heading line
-joins the first sentence after it rather than anchoring its own chunk. The 1200-character default
+joins the first sentence after it rather than anchoring its own chunk. The default budget of 1200 (characters, absent a measure)
 is an unmeasured starting point, not a recommendation — nothing in this repository's evaluation
 was measured against it, so tune it on your own corpus, in characters or in your model's tokens.
 
@@ -442,6 +444,9 @@ pipeline entirely (a PDF extractor, a fixed-window producer) needs no chunker at
 chunks as documents, stamp the same `source`/`chunk_*` fields if citations should carry spans,
 and packing works on the hits either way
 ([Packing ranked hits into a context budget](pipelines.md#packing-ranked-hits-into-a-context-budget)).
+The context a chunk loses at its boundaries has two mitigations, composable: contextual
+enrichment at index time (above), and expanding hits back to their parent at packing time
+([Retrieve small, pack big](pipelines.md#retrieve-small-pack-big)).
 
 ## Index persistence (`LexiSharp.MessagePack`)
 

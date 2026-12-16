@@ -217,7 +217,7 @@ public class ContextPackerTests
     {
         const string body = "Alpha pumps spin fast. The turbines fail when valves stick. Repairs took a week.";
         var document = new LoadedDocument("manual.md", body);
-        var chunks = DocumentChunking.ToSearchDocuments(document, new SentenceTextChunker(maxCharacters: 40));
+        var chunks = DocumentChunking.ToSearchDocuments(document, new SentenceTextChunker(budget: 40));
 
         var engine = new RankedTextSearchEngine(new InMemoryTextIndex(), new Bm25Scorer());
         engine.Index(chunks);

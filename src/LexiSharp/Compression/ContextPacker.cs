@@ -1,4 +1,3 @@
-using System.Globalization;
 using LexiSharp.Core;
 
 namespace LexiSharp.Compression;
@@ -74,7 +73,8 @@ public sealed class ContextPacker : IContextPacker
 
             totalCost += cost;
 
-            (string sourceId, int? start, int? length) = Provenance(hit);
+            string sourceId = ChunkProvenance.SourceId(hit);
+            (int? start, int? length) = ChunkProvenance.Span(hit);
             items.Add(new PackedContextItem(hit.DocumentId, hit.Score, text, sourceId, start, length));
         }
 
@@ -83,40 +83,5 @@ public sealed class ContextPacker : IContextPacker
             : string.Join(options.Separator, items.Select(item => item.Text));
 
         return new PackedContext(joined, items, totalCost, options.Budget);
-    }
-
-    /// <summary>
-    /// Reads a hit's citation provenance from the chunk fields the chunking helper stamps.
-    /// Absent or malformed stamps yield the hit itself as its source and no span — provenance
-    /// is metadata and must never fail a pack.
-    /// </summary>
-    private static (string SourceDocumentId, int? Start, int? Length) Provenance(SearchResult hit)
-    {
-        var fields = hit.Document.Fields;
-        string sourceId = hit.DocumentId;
-
-        if (fields is not null
-            && fields.TryGetValue(TextChunk.SourceField, out string? source)
-            && !string.IsNullOrWhiteSpace(source))
-        {
-            sourceId = source;
-        }
-
-        int? start = null;
-        int? length = null;
-
-        if (fields is not null
-            && fields.TryGetValue(TextChunk.ChunkStartField, out string? startText)
-            && int.TryParse(startText, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedStart)
-            && parsedStart >= 0
-            && fields.TryGetValue(TextChunk.ChunkLengthField, out string? lengthText)
-            && int.TryParse(lengthText, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedLength)
-            && parsedLength >= 0)
-        {
-            start = parsedStart;
-            length = parsedLength;
-        }
-
-        return (sourceId, start, length);
     }
 }
