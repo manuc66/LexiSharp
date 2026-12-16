@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Collections.Concurrent;
 using System.Numerics;
 using LexiSharp.Core;
 using LexiSharp.Linguistics;
@@ -360,7 +361,13 @@ public sealed class Bm25Scorer : IScoreExplainer, ITermOverlapScorer, IQueryPlan
 
         double averageLength = index.AverageDocumentLength;
         int documentCount = index.StatisticDocumentCount;
-        var idf = new double[terms.Length];
+
+        // Rented rather than allocated: the plan returns it to the pool when the engine disposes
+        // the plan at the end of the search, so a steady stream of plain queries allocates neither
+        // the array nor the plan. The slice is cleared because the loop below leaves an entry at
+        // zero only when the corpus is empty, and a recycled array cannot be trusted to hold zeros.
+        var idf = ArrayPool<double>.Shared.Rent(terms.Length);
+        idf.AsSpan(0, terms.Length).Clear();
 
         for (int i = 0; i < terms.Length; i++)
         {
@@ -371,7 +378,7 @@ public sealed class Bm25Scorer : IScoreExplainer, ITermOverlapScorer, IQueryPlan
             idf[i] = Math.Log(1.0 + ((documentCount - df + 0.5) / (df + 0.5)));
         }
 
-        return new Bm25SpanQueryPlan(
+        return Bm25SpanQueryPlan.Rent(
             new Bm25Shape(_k1, _b, _saturation, averageLength, null),
             idf,
             distinct: _queryTerms != QueryTermWeighting.QueryFrequency);
@@ -735,14 +742,54 @@ public sealed class Bm25Scorer : IScoreExplainer, ITermOverlapScorer, IQueryPlan
     /// string — which is why the two plans have to produce the same doubles and the parity tests and
     /// the golden master check it.
     /// </remarks>
-    private sealed class Bm25SpanQueryPlan(Bm25Shape shape, double[] idf, bool distinct) : ISpanAccumulatingQueryPlan
+    private sealed class Bm25SpanQueryPlan : ISpanAccumulatingQueryPlan, IDisposable
     {
+        /// <summary>Plans returned by <see cref="Dispose"/> and handed out again by <see cref="Rent"/>.</summary>
+        private static readonly ConcurrentBag<Bm25SpanQueryPlan> Pool = new();
+
+        private Bm25Shape _shape;
+        private double[] _idf = [];
+        private bool _distinct;
+
+        /// <summary>Whether this instance is back in <see cref="Pool"/>, so a second dispose is a no-op.</summary>
+        private bool _returned;
+
+        /// <summary>
+        /// Rents a plan over a pooled <paramref name="idf"/> array. The engine disposes the plan
+        /// when the search that created it ends — every use is synchronous — and disposal returns
+        /// both the instance and the array.
+        /// </summary>
+        internal static Bm25SpanQueryPlan Rent(Bm25Shape shape, double[] idf, bool distinct)
+        {
+            var plan = Pool.TryTake(out var pooled) ? pooled : new Bm25SpanQueryPlan();
+
+            plan._returned = false;
+            plan._shape = shape;
+            plan._idf = idf;
+            plan._distinct = distinct;
+
+            return plan;
+        }
+
+        public void Dispose()
+        {
+            if (_returned)
+                return;
+
+            _returned = true;
+
+            ArrayPool<double>.Shared.Return(_idf);
+            _idf = [];
+
+            Pool.Add(this);
+        }
+
         /// <inheritdoc />
-        public double Finalise(double accumulated) => shape.Round(accumulated);
+        public double Finalise(double accumulated) => _shape.Round(accumulated);
 
         /// <inheritdoc />
         /// <remarks>Double precision does not narrow the total, so the call is the identity.</remarks>
-        public bool Finalises => shape.IsSinglePrecision;
+        public bool Finalises => _shape.IsSinglePrecision;
 
         /// <inheritdoc />
         public bool TryAccumulateSpans(
@@ -754,7 +801,7 @@ public sealed class Bm25Scorer : IScoreExplainer, ITermOverlapScorer, IQueryPlan
             // The guards Score applies per document, hoisted exactly as the string plan hoists them:
             // with no corpus or no average length every score is 0, and a term the index cannot
             // resolve contributes nothing, which is what the string plan's fold does with it too.
-            if (index.Count == 0 || shape.AverageLength <= 0)
+            if (index.Count == 0 || _shape.AverageLength <= 0)
                 return false;
 
             for (int i = 0; i < terms.Length; i++)
@@ -762,13 +809,13 @@ public sealed class Bm25Scorer : IScoreExplainer, ITermOverlapScorer, IQueryPlan
                 // `Terms` collapses a repeated query term unless the scorer counts occurrences, and
                 // this plan carries that decision rather than re-deriving it: the rule is the same
                 // one, applied to slices.
-                if (distinct && NormalizedTerm.IsRepeated(terms, i, source))
+                if (_distinct && NormalizedTerm.IsRepeated(terms, i, source))
                     continue;
 
                 if (!index.TryResolvePostings(terms[i].View(source), withPositions: false, out var postings))
                     continue;
 
-                index.AccumulateResolved(postings, new Bm25ResolvedWeight(idf[i], shape), accumulator);
+                index.AccumulateResolved(postings, new Bm25ResolvedWeight(_idf[i], _shape), accumulator);
             }
 
             return true;
@@ -781,7 +828,7 @@ public sealed class Bm25Scorer : IScoreExplainer, ITermOverlapScorer, IQueryPlan
             ReadOnlySpan<char> source,
             IDocumentScoreSink sink)
         {
-            if (index.Count == 0 || shape.AverageLength <= 0 || index.LengthsByOrdinal is not { } lengths)
+            if (index.Count == 0 || _shape.AverageLength <= 0 || index.LengthsByOrdinal is not { } lengths)
                 return false;
 
             // Rented rather than allocated: one entry per query term on both arrays, which is the
@@ -795,12 +842,12 @@ public sealed class Bm25Scorer : IScoreExplainer, ITermOverlapScorer, IQueryPlan
             {
                 for (int i = 0; i < terms.Length; i++)
                 {
-                    weights[i] = new Bm25ResolvedWeight(idf[i], shape);
+                    weights[i] = new Bm25ResolvedWeight(_idf[i], _shape);
 
                     // `Terms` collapses a repeated query term unless the scorer counts occurrences; a
                     // collapsed occurrence keeps its slot with nothing to walk, so the query's term
                     // order and the weights' alignment are unchanged.
-                    if (distinct && NormalizedTerm.IsRepeated(terms, i, source))
+                    if (_distinct && NormalizedTerm.IsRepeated(terms, i, source))
                     {
                         postings[i] = PostingArrays.Empty;
                         continue;

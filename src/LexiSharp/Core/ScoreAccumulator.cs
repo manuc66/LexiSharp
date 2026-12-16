@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Collections.Concurrent;
 
 namespace LexiSharp.Core;
 
@@ -61,20 +62,28 @@ internal sealed class ScoreAccumulator : IDisposable
     /// </remarks>
     private static readonly ArrayPool<int> StampPool = ArrayPool<int>.Create();
 
+    /// <summary>
+    /// Accumulators returned by <see cref="Dispose"/> and handed out again by <see cref="Rent"/>.
+    /// The three buffers were already pooled; pooling the object removes the last allocation a
+    /// steady stream of accumulating searches makes.
+    /// </summary>
+    private static readonly ConcurrentBag<ScoreAccumulator> Pool = new();
+
     private double[] _scores;
     private int[] _stamps;
     private int[] _ordinals;
     private int _generation;
     private int _count;
 
-    private ScoreAccumulator(double[] scores, int[] stamps, int[] ordinals, int generation)
+    private ScoreAccumulator()
     {
-        _scores = scores;
-        _stamps = stamps;
-        _ordinals = ordinals;
-        _generation = generation;
-        _count = 0;
+        _scores = [];
+        _stamps = [];
+        _ordinals = [];
     }
+
+    /// <summary>Whether this instance is back in <see cref="Pool"/>, so a second dispose is a no-op.</summary>
+    private bool _returned;
 
     /// <summary>
     /// Rents an accumulator covering ordinals <c>[0, capacity)</c>.
@@ -108,11 +117,16 @@ internal sealed class ScoreAccumulator : IDisposable
             generation = Interlocked.Increment(ref _nextGeneration);
         }
 
-        return new ScoreAccumulator(
-            ArrayPool<double>.Shared.Rent(capacity),
-            stamps,
-            ArrayPool<int>.Shared.Rent(capacity),
-            generation);
+        var accumulator = Pool.TryTake(out var pooled) ? pooled : new ScoreAccumulator();
+
+        accumulator._returned = false;
+        accumulator._scores = ArrayPool<double>.Shared.Rent(capacity);
+        accumulator._stamps = stamps;
+        accumulator._ordinals = ArrayPool<int>.Shared.Rent(capacity);
+        accumulator._generation = generation;
+        accumulator._count = 0;
+
+        return accumulator;
     }
 
     /// <summary>Number of distinct ordinals recorded so far.</summary>
@@ -167,6 +181,11 @@ internal sealed class ScoreAccumulator : IDisposable
 
     public void Dispose()
     {
+        if (_returned)
+            return;
+
+        _returned = true;
+
         ArrayPool<double>.Shared.Return(_scores);
         StampPool.Return(_stamps);
         ArrayPool<int>.Shared.Return(_ordinals);
@@ -175,5 +194,7 @@ internal sealed class ScoreAccumulator : IDisposable
         _stamps = [];
         _ordinals = [];
         _count = 0;
+
+        Pool.Add(this);
     }
 }

@@ -568,7 +568,7 @@ public sealed class InMemoryVectorSearchEngine : ITextSearchEngine, IQuerySyntax
         // The slot is not the insertion order: slots are vacated by Remove and reused, so a slot number
         // orders by where a vector happens to sit now. Tie-breaking on that would be neither stable nor
         // meaningful, so this engine keeps the default and passes no ordinal.
-        using var top = new TopRankedWindow(options.WindowFor(Count), TieBreak.DocumentId, _resolveDocument);
+        using var top = TopRankedWindow.Rent(options.WindowFor(Count), TieBreak.DocumentId, _resolveDocument);
         int stride = _stride;
         var data = _vectorData;
         var norms = _squaredNorms;

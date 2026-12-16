@@ -150,6 +150,26 @@ public class QueryAllocationBreakdownTests
     }
 
     [Fact]
+    public void ACallerBufferSearchAllocatesNothingInSteadyState()
+    {
+        var engine = BuildEngine();
+        var options = new SearchOptions(Limit: 10);
+        var destination = new SearchResult[10];
+
+        // The window, the accumulator and the span plan are all returned to their pools, so a
+        // search into a caller-owned buffer allocates nothing once the pools are warm. Measured:
+        // 0 B, against 232 B before the three objects were pooled. The 64-byte budget leaves room
+        // for a measurement detail and still refuses a return to per-query engine objects.
+        const long CallerBufferBudget = 64;
+
+        long perCall = BytesPerCall(() => engine.SearchInto("needleterm body42", destination, options));
+
+        Assert.True(
+            perCall <= CallerBufferBudget,
+            $"a caller-buffer search allocated {perCall} bytes per query in steady state, over the {CallerBufferBudget}-byte budget");
+    }
+
+    [Fact]
     public void AQueryMatchingNothingStaysWithinItsBudget()
     {
         var engine = BuildEngine();

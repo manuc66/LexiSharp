@@ -232,8 +232,8 @@ list-returning API after the window pooling, and `SearchInto` after both changes
 
 - `SearchInto` is flat across page sizes: 232 B for Limit 1, 10 and 100. A page of 100 costs
   4,280 → 232 B (−94.6 %); the common page of ten costs 680 → 232 B (−65.9 %). The remaining
-  232 B is the fixed per-query work (the BM25 span query plan and the window object), not the
-  page; pooling those objects is the next lever if a caller needs to go lower.
+  232 B was the fixed per-query work (the BM25 span query plan, the accumulator and the window
+  object), not the page; pooling those objects took it to zero — see below.
 - The list-returning `Search` also improves from the window pooling alone: 680 → 496 B at Limit
   10 and 4,280 → 2,656 B at Limit 100, because the top window no longer allocates its entry array
   per query. Its per-row cost is now 24 B (the result array slot); the window entry is pooled.
@@ -263,6 +263,21 @@ What is pinned: `QueryAllocationBreakdownTests` keeps the original budgets,
 that the allocation does not grow between one and ten rows, and
 `TokenizerNormalizedTests.AStopWordListFiltersNormalizedTermsWithoutMaterializingThem` pins the
 span stop-word path.
+
+### Then the per-query objects were pooled (2026-12-16)
+
+The 232 B above was three objects: the `TopRankedWindow` (72 B), the BM25 span plan with its
+`double[] idf`, and the `ScoreAccumulator`. All three are now rented from `ConcurrentBag` pools
+(their buffers were already `ArrayPool` rentals), and the engine disposes the span plan at the end
+of the span pass — every use is synchronous, and a decline returns to a caller that builds its own
+string plan. Measured on the same corpus shape with `GC.GetAllocatedBytesForCurrentThread` over
+warmed calls, a plain hit through `SearchInto` reads **0 B** at every page size (232 B before),
+the list-returning `Search` reads 264 B at `Limit: 10` (the page array itself, 496 B before), and
+a miss through `SearchInto` reads 0 B (72 B before — the window object was its whole cost).
+`QueryAllocationBreakdownTests.ACallerBufferSearchAllocatesNothingInSteadyState` pins the hit at
+64 B so a return to per-query engine objects fails as a budget rather than as a table nobody
+re-measures. The dense and sparse engines rent the window the same way, so their fixed costs fall
+with it.
 
 ```bash
 dotnet run --project bench/LexiSharp.Benchmarks -c Release -- --filter '*OutputBufferBenchmarks*'

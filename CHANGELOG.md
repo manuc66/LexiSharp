@@ -117,6 +117,13 @@
   passes against each other. Corpora above 500,000 documents are not measured; the floor-shaped cap
   leaves the pass in place at the sparsest reaches for the case where the accumulator's corpus-sized
   arrays outgrow the processor cache.
+- **The per-query engine objects are pooled.** `TopRankedWindow`, `ScoreAccumulator` and the BM25
+  span query plan (with its `double[] idf`, now rented) are returned to `ConcurrentBag` pools
+  instead of being allocated per search; the engine disposes the span plan when the span pass ends.
+  A plain hit through `SearchInto` drops from 232 B to **0 B** in steady state on the benchmark
+  corpus, a miss drops from 72 B to 0 B, and the list-returning `Search` drops from 496 B to
+  264 B (the page array). `QueryAllocationBreakdownTests` pins the caller-buffer hit at 64 B. The
+  dense and sparse engines rent the window the same way.
 
 ## [1.5.0] — 2026-12-11
 

@@ -536,7 +536,7 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
         // ordinals hands the window a document ordinal that is the document's position in it, which
         // is the order documents were added. That is what TieBreak.InsertionOrder compares, so the
         // order a tied page comes back in does not depend on which of the two passes ran.
-        using var top = new TopRankedWindow(
+        using var top = TopRankedWindow.Rent(
             options.WindowFor(_index.Count),
             options.TieBreak,
             _resolveOrdinal,
@@ -1064,6 +1064,12 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
 
             if (plannable.CreateSpanPlan(terms, query, _index) is not { } plan)
                 return null;
+
+            // A plan that pools itself is returned at the end of this call: every use below is
+            // synchronous, and a decline returns null to a caller that builds its own string plan
+            // rather than reusing this one, so disposal on every exit — return, decline or throw —
+            // is the whole of the ownership rule. A plan that does not pool itself is untouched.
+            using var planOwner = plan as IDisposable;
 
             // Recorded here rather than beside the tokenization: the count belongs to the parse that
             // is now certainly this path's, and a decline above hands the query to the string path,
