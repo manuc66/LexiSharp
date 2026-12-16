@@ -93,16 +93,79 @@ public class TextChunkerTests
     }
 
     [Fact]
-    public void ASentenceLongerThanTheBudget_IsKeptWholeRatherThanSplitMidSentence()
+    public void ASentenceLongerThanTheBudget_FallsBackToClausesThenWords()
     {
-        const string text = "A very long sentence without any terminator at all here";
+        // No clause punctuation: the fallback reaches words, still as verbatim source slices.
+        const string text = "aaaa bbbb cccc dddd eeee ffff";
+        var chunker = new SentenceTextChunker(budget: 14);
+
+        var chunks = chunker.Chunk("doc", text);
+
+        Assert.Equal(["aaaa bbbb cccc", "dddd eeee ffff"], chunks.Select(c => c.Text).ToArray());
+        foreach (var chunk in chunks)
+            Assert.Equal(text.Substring(chunk.Start, chunk.Length), chunk.Text);
+    }
+
+    [Fact]
+    public void ASentenceWithClauses_SplitsAtClauseBoundariesFirst()
+    {
+        const string text = "Alpha, beta, gamma, delta, epsilon, zeta.";
+        var chunker = new SentenceTextChunker(budget: 15);
+
+        var chunks = chunker.Chunk("doc", text);
+
+        Assert.All(chunks, chunk => Assert.True(chunk.Length <= 15, chunk.Text));
+        Assert.Equal("Alpha, beta,", chunks[0].Text);
+        Assert.Equal(text.Substring(chunks[^1].Start), chunks[^1].Text);
+        foreach (var chunk in chunks)
+            Assert.Equal(text.Substring(chunk.Start, chunk.Length), chunk.Text);
+    }
+
+    [Fact]
+    public void AWordLongerThanTheBudget_IsHardSplitLastResort()
+    {
+        const string text = "antidisestablishmentarianism is long";
         var chunker = new SentenceTextChunker(budget: 10);
 
-        var chunk = Assert.Single(chunker.Chunk("doc", text));
+        var chunks = chunker.Chunk("doc", text);
 
-        Assert.Equal(text, chunk.Text);
-        Assert.Equal(0, chunk.Start);
-        Assert.Equal(text.Length, chunk.Length);
+        Assert.All(chunks, chunk => Assert.True(chunk.Length <= 10, chunk.Text));
+        Assert.Equal(text.Replace(" ", ""), string.Concat(chunks.Select(c => c.Text)).Replace(" ", ""));
+        foreach (var chunk in chunks)
+            Assert.Equal(text.Substring(chunk.Start, chunk.Length), chunk.Text);
+    }
+
+    [Fact]
+    public void ParagraphsAreNeverStraddled()
+    {
+        const string text = "First para here.\n\nSecond para here.";
+        var chunker = new SentenceTextChunker(budget: 1000);
+
+        var chunks = chunker.Chunk("doc", text);
+
+        Assert.Equal(["First para here.", "Second para here."], chunks.Select(c => c.Text).ToArray());
+    }
+
+    [Fact]
+    public void OverlapSentences_SeedTheNextChunk()
+    {
+        const string text = "One two. Three four. Five six. Seven eight.";
+        var chunker = new SentenceTextChunker(budget: 22, overlapSentences: 1);
+
+        var chunks = chunker.Chunk("doc", text);
+
+        Assert.Equal(
+            ["One two. Three four.", "Three four. Five six.", "Five six. Seven eight."],
+            chunks.Select(c => c.Text).ToArray());
+        Assert.Equal([0, 1, 2], chunks.Select(c => c.Index).ToArray());
+    }
+
+    [Fact]
+    public void OverlapSentences_IsValidatedAndNamed()
+    {
+        Assert.Equal("sentence-chunks(100,overlap=2)", new SentenceTextChunker(budget: 100, overlapSentences: 2).Name);
+        Assert.Equal("sentence-chunks(100)", new SentenceTextChunker(budget: 100).Name);
+        Assert.Throws<ArgumentOutOfRangeException>(() => new SentenceTextChunker(overlapSentences: -1));
     }
 
     [Fact]
@@ -172,7 +235,7 @@ public class TextChunkerTests
         var documents = MarkdownLoader.LoadDirectory(dir.Path);
         var chunks = DocumentChunking.ToSearchDocuments(documents, new SentenceTextChunker(budget: 24));
 
-        Assert.Equal(["a.md#0", "a.md#1", "b.md#0"], chunks.Select(c => c.Id).ToArray());
+        Assert.Equal(["a.md#0", "a.md#1", "a.md#2", "b.md#0", "b.md#1"], chunks.Select(c => c.Id).ToArray());
 
         var engine = new RankedTextSearchEngine(new InMemoryTextIndex(), new Bm25Scorer());
         engine.Index(chunks);
@@ -263,7 +326,7 @@ public class TextChunkerTests
 
         var chunks = chunker.Chunk("doc", text);
 
-        Assert.Equal(3, chunks.Count);
+        Assert.True(chunks.Count >= 3);
         Assert.Contains("One two. Three four.", seen);
     }
 

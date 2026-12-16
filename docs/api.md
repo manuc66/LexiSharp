@@ -661,7 +661,8 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `LoadedDocument` | record | — | A document loaded from an external source (a markdown file, a JSON record, a text file) and ready to be indexed — the bridge between your data and the search… |
 | `MarkdownLoadOptions` | record | — | Knobs for MarkdownLoader. |
 | `MarkdownLoader` | class | — | Loads markdown documents: the optional YAML front matter (----delimited block at the top of the file) is parsed into structured fields, and the rest of the file… |
-| `SentenceTextChunker` | class | `ITextChunker` | The reference ITextChunker LexiSharp owns: groups consecutive sentences — as SentenceSplitter reports them — into chunks within a budget, each chunk a verbatim… |
+| `MarkdownTextChunker` | class | `ITextChunker` | The structure-aware ITextChunker: markdown headings (# to ######) are hard boundaries — a chunk never straddles two sections — and the grouping inside each… |
+| `SentenceTextChunker` | class | `ITextChunker` | The reference ITextChunker LexiSharp owns: a recursive, span-preserving grouper — paragraphs first, then the sentences SentenceSplitter reports in them, then… |
 | `TextFileLoadOptions` | record | — | Knobs for TextFileLoader. |
 | `TextFileLoader` | class | — | Loads plain text files from a directory, whole file content becoming the indexed text. |
 

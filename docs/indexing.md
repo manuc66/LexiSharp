@@ -414,26 +414,35 @@ a second lookup. Chunking is deliberately a stage over `LoadedDocument` rather t
 on each loader, so one helper serves every loader; a caller who already has chunks skips it and
 indexes their own documents directly.
 
-**Which implementation LexiSharp takes on its own shoulders.** `SentenceTextChunker` groups the
-consecutive sentences `SentenceSplitter` reports into chunks within a budget — characters by
-default, or your own measure when one is supplied (`measure: text => myTokenCounter.Count(text)`,
-the same seam the packer uses, so a token budget needs no tokenizer of LexiSharp's) — each chunk
-a verbatim slice of the source. That is the whole owned behaviour, chosen
-because the alternatives each import an owner LexiSharp does not have: a token-aware chunker
-would need a tokenizer (whose model's?), a semantic one embeddings, a structure-aware one a
-markdown or PDF parser. Two consequences follow and are worth knowing before relying on it:
+**Which implementation LexiSharp takes on its own shoulders.** `SentenceTextChunker` is a
+recursive grouper over units the library already splits — paragraphs, then the sentences
+`SentenceSplitter` reports in them, then clauses, words and finally characters — into chunks
+within a budget (characters by default, or your own measure when one is supplied
+(`measure: text => myTokenCounter.Count(text)`, the same seam the packer uses, so a token
+budget needs no tokenizer of LexiSharp's)), each chunk a verbatim slice of the source. That is
+the whole owned behaviour, chosen because the alternatives each import an owner LexiSharp does
+not have: a token-aware chunker would need a tokenizer (whose model's?), a semantic one
+embeddings, a PDF parser a format. Three consequences follow and are worth knowing:
 
-- **A sentence longer than the budget becomes a chunk of its own, over budget.** Splitting it
-  mid-sentence would manufacture exactly the broken fragments the sentence splitter refuses to
-  produce, so the budget yields at sentence boundaries.
-- **There is no overlap between chunks.** Overlapping chunks duplicate text that a context packer
-  would then have to merge back apart — a second behaviour to own. A caller who wants overlap
-  writes their chunker (below); the default stays a partition.
+- **Chunks never straddle a paragraph boundary, and the budget yields down the hierarchy only
+  as far as it must.** A paragraph that fits is its own chunk however small; a larger one is
+  grouped by sentences; a sentence larger still falls back to clauses (`, ; :`), then words,
+  then a hard character split for one giant word. A pathological single-sentence document
+  (logs, legal text) therefore still chunks within budget instead of producing one enormous
+  chunk, while ordinary prose never sees below the sentence level.
+- **Overlap is opt-in, off by default.** `overlapSentences: 1` re-seeds each sentence-group
+  chunk with the previous chunk's last sentence — within the same paragraph only — trading
+  duplicated text (index size, and a packer that must not merge it back) against boundary
+  recall. The default partition duplicates nothing.
+- **Markdown structure is a separate, opt-in chunker.** `MarkdownTextChunker` makes headings
+  hard boundaries (a chunk never crosses a section, the heading starts its section's first
+  chunk verbatim, lines inside ``` fences are never headings) and delegates the grouping
+  inside each section to an inner chunker — `SentenceTextChunker` by default, or yours. It is
+  line-based, not a markdown parser: setext headings are not recognized.
 
-Markdown structure is not special to it either: run over a markdown loader's body, a heading line
-joins the first sentence after it rather than anchoring its own chunk. The default budget of 1200 (characters, absent a measure)
-is an unmeasured starting point, not a recommendation — nothing in this repository's evaluation
-was measured against it, so tune it on your own corpus, in characters or in your model's tokens.
+The default budget of 1200 (characters, absent a measure) is an unmeasured starting point, not
+a recommendation — nothing in this repository's evaluation was measured against it, so tune it
+on your own corpus, in characters or in your model's tokens.
 
 **Bringing your own chunks.** Implement `ITextChunker` — three lines for a paragraph splitter —
 and `DocumentChunking` honours it as-is (ids, spans and text all yours; synthesize text instead

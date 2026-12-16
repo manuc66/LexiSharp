@@ -45,6 +45,16 @@
   citations, `ParentExpandingContextPacker` against the sample's ledger), so the
   precision-for-context trade is visible in one run. `--dir` points it at your own notes;
   `--query` (repeatable), `--budget` and `--chunk-budget` size the run.
+- **Recursive chunking and a markdown section chunker.** `SentenceTextChunker` no longer keeps an
+  over-budget sentence whole: it groups paragraphs first (a chunk never straddles a paragraph
+  boundary), then sentences inside an over-budget paragraph, then falls back to clauses, words
+  and a hard character split — every chunk still a verbatim source slice with its span, so a
+  single-sentence log or legal document chunks within budget instead of producing one enormous
+  chunk. `overlapSentences` optionally re-seeds sentence-group chunks with the previous chunk's
+  last sentences (same paragraph only; default 0, no duplicated text). `MarkdownTextChunker`
+  makes markdown headings hard section boundaries — never merged across, heading verbatim at
+  its section's first chunk, fenced lines never headings — and delegates grouping inside each
+  section to an inner `ITextChunker`, rebasing spans onto the whole document.
 - **`SentenceSplitter`.** Splits text into sentences and returns `SentenceSpan` values
   (`Start`/`Length`/`End`, `Slice`) instead of strings, so a highlight, a snippet and an extractive
   summary share the same source offsets. The terminator and any closing quote or bracket belong to
