@@ -39,6 +39,12 @@
   produce (null or blank) keeps its chunks unchanged, spans included. The stated trade: an
   expanded passage cites its parent document with no span, where the plain packer cites the
   chunk at character precision.
+- **RAG sample.** `samples/LexiSharp.RagDemo` runs the whole path in a terminal with no model:
+  a folder of markdown notes → `SentenceTextChunker` chunks → BM25 over chunks → MMR over
+  hashing vectors → the hits packed under a budget both ways (`ContextPacker` with span
+  citations, `ParentExpandingContextPacker` against the sample's ledger), so the
+  precision-for-context trade is visible in one run. `--dir` points it at your own notes;
+  `--query` (repeatable), `--budget` and `--chunk-budget` size the run.
 - **`SentenceSplitter`.** Splits text into sentences and returns `SentenceSpan` values
   (`Start`/`Length`/`End`, `Slice`) instead of strings, so a highlight, a snippet and an extractive
   summary share the same source offsets. The terminator and any closing quote or bracket belong to

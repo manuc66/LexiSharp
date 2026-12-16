@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>LexiSharp.RagDemo</RootNamespace>
+    <AssemblyName>LexiSharp.RagDemo</AssemblyName>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/LexiSharp/LexiSharp.csproj" />
+  </ItemGroup>
+
+  <!-- The notes are part of the sample, not build inputs: copied beside the executable so the
+       folder-loading path reads a real directory the way a caller's ./notes would. -->
+  <ItemGroup>
+    <None Include="notes\*.md" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

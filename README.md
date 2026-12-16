@@ -84,6 +84,7 @@ Full tables, CIs, backends and reproducibility:
 
 ```bash
 dotnet run --project samples/LexiSharp.Demo    # → http://localhost:5000
+dotnet run --project samples/LexiSharp.RagDemo # folder → chunk → search → rerank → packed context, in the terminal
 ```
 
 Five retrieval strategies over one corpus, compared live — BM25, corpus-derived semantic
@@ -95,6 +96,9 @@ service.
 
 `--corpus nfcorpus|scifact|arguana` runs the same lanes over a BEIR corpus. Details:
 [getting started →](docs/getting-started.md#reference-demo-sampleslexisharpdemo).
+`LexiSharp.RagDemo` is the same ideas as a console pipeline over a folder of your own markdown
+notes, ending in a budgeted, citable context — details in its
+[README](https://github.com/manuc66/LexiSharp/tree/main/samples/LexiSharp.RagDemo).
 
 ## Packages
 

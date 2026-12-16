@@ -206,6 +206,10 @@ dotnet run --project samples/LexiSharp.Demo
 # → http://localhost:5000  (search box + five comparison columns)
 ```
 
+For the same stages as a terminal pipeline — a folder of markdown notes loaded, chunked,
+indexed, searched, reranked and packed into a budgeted context with citations, no server and no
+model — see `samples/LexiSharp.RagDemo` and its README.
+
 See [See it running](index.md#see-it-running) for what this buys you and how to read the lanes.
 
 ### Demo corpora and segmentation
