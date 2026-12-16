@@ -1289,62 +1289,38 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
     /// </summary>
     /// <remarks>
     /// <para>
-    /// The cursor pass removes the accumulator's corpus-sized clear but pays a per-document cursor scan
-    /// and a window offer, so it wins on <b>sparse</b> queries and loses on dense ones at every corpus
-    /// size measured. The divisor below sits inside the measured interval, and the list records where
-    /// each interval is.
+    /// <b>The 200 this constant carried until 2026-12-16 was fitted against an accumulator that no
+    /// longer exists.</b> It was measured on 2026-10-26, when the accumulator cleared a
+    /// corpus-sized buffer before every search: the cursor pass, which clears nothing, won on
+    /// sparse queries at every size then measured (the intervals are kept in <c>docs/benchmarks.md</c>).
+    /// Two changes since removed both sides of that trade — generation stamps made the accumulator's
+    /// rent O(1) (2026-11-03), and the block walk now visits only the blocks its postings occupy
+    /// (2026-12-16) — so the divisor was re-measured rather than carried forward.
     /// </para>
     /// <para>
-    /// <b>Measured 2026-10-26</b> with <c>cursor &lt;size&gt; --sweep</c>, alternating the build
-    /// before and after the cursor pass, on the Zipf corpus the scale lane builds. Interval in which
-    /// the crossing lies, at each size, as (last reached term that won, first that lost). The
-    /// 10,000-document size is measured in the paragraph after this one instead, with both passes
-    /// timed on one build, because alternating two builds cannot separate a pass from drift when both
-    /// of them take the same one:
-    /// </para>
-    /// <list type="bullet">
-    /// <item><description>25,000 — wins at df 250 (11.60 against 12.10 µs), loses at df 1,005 (38.70 against 36.50 µs)</description></item>
-    /// <item><description>50,000 — wins at df 250 (9.90 against 11.30 µs), loses at df 5,014 (107.30 against 144.60 µs)</description></item>
-    /// <item><description>100,000 — wins at df 250 (10.00 against 11.00 µs), loses at df 1,002 (48.80 against 45.00 µs)</description></item>
-    /// <item><description>500,000 — wins at df 1,000 (50.60 against 57.90 µs), loses at df 5,006 (155.00 against 143.80 µs)</description></item>
-    /// </list>
-    /// <para>
-    /// The 50,000 row's losing figure is the one doubtful reading: the baseline's p50 there was
-    /// 144.6 µs against a minimum of 82.0, while the cursor pass read 107.3 against 105.5, so the
-    /// relative order of the medians rests on a noisy baseline. The divisor of 200 gives a cap of
-    /// 50 / 125 / 250 / 500 / 2,500 at those sizes, which is inside every interval here and inside
-    /// the 10,000-document interval below.
+    /// <b>Re-measured 2026-12-16</b> on this host, both passes forced on one build and timed in
+    /// alternating batches through <c>SearchInto</c> at <c>Limit: 10</c> (the <c>cursor</c> lane's
+    /// <c>--sweep --both</c> reads the same shape through <c>Search</c>): the accumulator is ahead at
+    /// every measured reach at or above the accumulation floor at 100,000 documents (cursor 1.14× at
+    /// df 10 to 1.49× at df 250) and at 500,000 (1.13× at df 1,000 to 1.43× at df 2,505), and at
+    /// 10,000 documents everywhere except df 10, where the cursor pass is 0.91×. What remains of the
+    /// cursor pass's advantage is the sparsest reach that still takes an accumulating pass, so the
+    /// cap is now the corpus-scaled term of the accumulation floor itself: the same divisor as
+    /// <see cref="AccumulationThreshold"/>'s scaling. Where that term is the floor (at least 160,000
+    /// documents) the pass is still taken there — it is no worse than the accumulator at that reach
+    /// and it keeps the traversal, and the parity tests that force it, on the production path; below
+    /// that size the cap sits under the floor of eight and the pass is never taken. An index that
+    /// cannot lend its posting arrays takes the accumulator as before.
     /// </para>
     /// <para>
-    /// <b>Checked two ways, on 2026-10-28.</b> The list above alternates two builds, so at a row
-    /// where both builds take the same pass its difference is drift and not a pass. <c>--both</c>
-    /// times both passes on one build, one of each per iteration, and reads the 10,000-document
-    /// crossing as a tie at df 50 (cursor 2.70-2.80 against accumulator 2.70-2.90 µs, three runs)
-    /// with the accumulator ahead at df 250 (1.09-1.11×) — the interval the list above records at the
-    /// other four sizes — and the df 50 point withdrawn as a margin. The same sweep over ArguAna's
-    /// 8,674 real documents, whose lengths run from 0 to 1,014 tokens against the synthetic corpus's
-    /// constant 50, puts the crossing in the same interval: cursor 1.08-1.40× at df 10-25, a tie at
-    /// df 50, accumulator 1.13-1.18× at df 250 and 1.20-1.28× at df 8,604. The cap of 43 at that size
-    /// sits inside it, so 200 is not a frequency of the generated corpus.
-    /// </para>
-    /// <para>
-    /// <b>It scales, measured where the clear is material.</b> TREC-COVID, 171,332 real abstracts over
-    /// 211,708 terms, puts the crossing at <b>df 1,000-2,500</b>: the cursor pass wins 8.67-10.20× at
-    /// df 10, 3.39-3.65× at df 50 and 1.23× at df 500, the two tie at df 1,000, and the accumulator
-    /// wins 1.13× at df 4,993. Quora, 522,931 real questions, puts it at <b>df 2,500-4,984</b>:
-    /// 5.68-5.95× at df 50 down to 1.16-1.19× at df 1,002, a tie at df 2,493, and 1.08-1.15× for the
-    /// accumulator at df 4,984. The caps there are 856 and 2,614 — the first on the tie, the second
-    /// between the tie and the row where the accumulator is ahead — so the rule gives up the pass
-    /// where it stops helping and the most it forgoes is a few percent. The clear is 4.6 µs at the
-    /// first size and 9.3-9.6 µs at the second against 0.10 µs at ArguAna, which is why the tail
-    /// widens from 1.4× to 5.7-10.2×.
-    /// <b>Not measured:</b> the exact crossing between each pair; any size other than those five and
-    /// the three real corpora at 8,674 / 171,332 / 522,931 documents; the crossing at 1,000,000
-    /// documents of real text; and any real corpus with typical lengths, since these two have a p50 of
-    /// 21 and 9 tokens.
+    /// <b>Not measured:</b> any corpus above 500,000 documents. Past the point where the accumulator's
+    /// three corpus-sized arrays (16 bytes an ordinal) outgrow the processor cache, its scattered
+    /// first touches cost more per entry while the cursor pass's stay sequential, so the crossing may
+    /// reappear there; the floor-shaped cap leaves the pass in place at the sparsest reaches for that
+    /// case without paying for it at the sizes measured here.
     /// </para>
     /// </remarks>
-    private const int CursorDensityDivisor = 200;
+    private const int CursorDensityDivisor = 20_000;
 
     /// <summary>Whether the cursor pass should serve this corpus and this query reach.</summary>
     private bool ShouldUseCursorPass(IAccumulatingIndex index, int reachableDocuments) =>

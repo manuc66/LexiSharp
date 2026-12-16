@@ -104,6 +104,19 @@
   `ArrayPool` and cleared on return, and the cursor array lives on the stack up to 64 query terms,
   which takes a cursor query from 408 B to 264 B. `DocumentAtATimeTests` pins the traversal's offer
   order across blocks, and `CursorPassParityTests` gains a fixture whose postings skip blocks.
+- **The cursor pass's density rule was refitted against the generation-stamped accumulator.** The
+  cap `df <= N/200` was fitted in October 2026 against an accumulator that cleared a corpus-sized
+  buffer per search; generation stamps removed that clear, and re-measuring both passes forced on
+  one build (alternating batches through `SearchInto`, `Limit: 10`) puts the accumulator ahead at
+  every measured reach at or above the accumulation floor at 100,000 documents (cursor 1.14× at
+  df 10 to 1.49× at df 250) and at 500,000 (1.13× at df 1,000 to 1.43× at df 2,505). The divisor is
+  now 20,000 — the accumulation floor's own scaling — so the cursor pass is taken only at the
+  sparsest reach that takes an accumulating pass at all, and sparse queries up to 500,000 documents
+  take the accumulator instead, 1.13–1.49× ahead of the pass they left at those reaches. No page
+  changes: `ScoringPassSelectionTests` pins the selection, and the parity tests still force both
+  passes against each other. Corpora above 500,000 documents are not measured; the floor-shaped cap
+  leaves the pass in place at the sparsest reaches for the case where the accumulator's corpus-sized
+  arrays outgrow the processor cache.
 
 ## [1.5.0] — 2026-12-11
 

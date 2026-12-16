@@ -131,8 +131,9 @@ internal interface IWeightFunction
 /// given: the cursor array is one <c>int</c> per query term, the score slots are one block wide, and
 /// the traversal jumps to the next block holding a posting instead of clearing every block of the
 /// ordinal space. The price of that is the per-block scan of the cursors, which is why the engine
-/// takes this path when the corpus is large enough for the accumulator's fixed cost to matter and
-/// leaves small corpora on the term-at-a-time pass.
+/// takes this path only at the sparsest reaches that take an accumulating pass at all: re-measured
+/// against the generation-stamped accumulator, the scan costs more per entry everywhere denser
+/// (see <c>CursorDensityDivisor</c> in <c>RankedTextSearchEngine</c>).
 /// </para>
 /// </remarks>
 internal static class DocumentAtATime

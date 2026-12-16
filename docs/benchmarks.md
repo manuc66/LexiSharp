@@ -1274,17 +1274,19 @@ term (`w1x`), at `Limit: 10`. Each query reports `min`, `p50`, `p99` and `mean` 
 `Array.Clear` of an ordinal-space-sized `byte[]` beside it. It is a `Stopwatch` in a plain process,
 not a BenchmarkDotNet report.
 
-**How the cursor pass decides.** It is not a threshold guess: the pass removes a fixed cost that
-grows with the corpus and adds a per-document cost that grows with the query's reach, so it wins on
-sparse queries and loses on dense ones. The engine takes it when the query's summed document
-frequency is at most `ordinalSpace / 200` **and** the index can lend its posting arrays as arrays
-(`IPostingArrayIndex`; `InMemoryTextIndex` always can, and a committed store can when it was opened
-with `decodedCacheEntries`). An index that cannot — a store without the decoded-postings cache, an
-expanding or context-enriching decorator, a multi-segment chain with an overlay — keeps the
-accumulator; the pass declines and nothing changes. `--sweep` measures the crossing: one term near
-each document frequency in `10, 25, 50, 250, 500, 1,000, 2,500, 5,000, 20,000`, timed through the
-pass the engine chooses — `--both` adds the other pass on the same query so the losing side of the
-crossing is visible too.
+**How the cursor pass decided (2026-10-26 measurement below).** It was not a threshold guess: the
+pass removed a fixed cost that grew with the corpus and added a per-document cost that grew with
+the query's reach, so it won on sparse queries and lost on dense ones. The engine then took it
+when the query's summed document frequency was at most `ordinalSpace / 200` **and** the index could
+lend its posting arrays as arrays (`IPostingArrayIndex`; `InMemoryTextIndex` always can, and a
+committed store can when it was opened with `decodedCacheEntries`). An index that cannot — a store
+without the decoded-postings cache, an expanding or context-enriching decorator, a multi-segment
+chain with an overlay — keeps the accumulator; the pass declines and nothing changes. `--sweep`
+measures the crossing: one term near each document frequency in `10, 25, 50, 250, 500, 1,000,
+2,500, 5,000, 20,000`, timed through the pass the engine chooses — `--both` adds the other pass on
+the same query so the losing side of the crossing is visible too. **That rule was refitted on
+2026-12-16** after generation stamps removed the accumulator's corpus-sized clear; see [the refit
+below](#the-traversal-visits-only-the-blocks-its-postings-occupy).
 
 **Measured on 2026-10-26**, Manjaro Linux, Intel Core i7-8850H (12 logical processors), .NET 10.0.13,
 `ServerGC=True`, 15 GiB of RAM, one index per size in its own process, **on a quiet host**: the
@@ -1392,12 +1394,24 @@ itself. The `DocumentAtATimeTests` cases pin the traversal itself — postings i
 both sides of a block boundary, in a middle block and in the partial last one — so a block skipped
 past or revisited fails there rather than only in a lane.
 
-**What it does not move.** The density cap is unchanged, so at 10,000 documents the lane still
-reports `DISAGREES` at df 10–50: the forced accumulator is 12–25 % ahead there (9× ahead at df 10
-before the block walk). The cap is one density rule fitted at 25,000–1,000,000 documents, where the
-block walk makes the traversal cheaper and the cap therefore more conservative; at 10,000 the
-accumulator's clear is small enough that the crossing sits below `N/200`, and re-fitting that is a
-measurement this lane has not taken.
+**What it does not move — and the refit that followed.** The density cap fitted in October
+(`df <= N/200`) was measured against an accumulator that cleared a corpus-sized buffer before every
+search. Generation stamps removed that clear on 2026-11-03, so the crossing table above describes a
+pass combination that no longer exists. Re-measured 2026-12-16 on this host with both passes forced
+on one build and timed in alternating batches through `SearchInto` at `Limit: 10`, the accumulator
+is ahead at every measured reach at or above the accumulation floor at 100,000 documents (cursor
+1.14× at df 10 to 1.49× at df 250) and at 500,000 (1.13× at df 1,000 to 1.43× at df 2,505), and at
+10,000 documents everywhere except df 10, where the cursor pass reads 0.91×. The lane's
+`--sweep --both` through `Search` reads the same shape. The cap is therefore no longer a density
+rule: the divisor is now 20,000, the same scaling as the accumulation floor, so the cursor pass is
+taken only at the sparsest reach that takes an accumulating pass at all — and, below 160,000
+documents where the cap sits under the floor of eight, not taken at all. A sparse query at or below
+500,000 documents now takes the accumulator, which the lane's forced readings put 1.13–1.49× ahead
+of the cursor pass at those reaches; the lane prints no `DISAGREES` row at 100,000 documents after
+the change. What is not measured is any corpus above 500,000 documents, where the accumulator's
+three corpus-sized arrays (16 bytes an ordinal) outgrow the processor cache and the crossing may
+reappear; the floor-shaped cap leaves the pass in place at the sparsest reaches for that case.
+`ScoringPassSelectionTests` pins the selection rule itself.
 
 **The host is part of the measurement.** A run of the same after build while another session's SPLADE
 encoder held about 590 % CPU (load 7.6) read **1.80 / 6.10 µs** at 100,000 with the cursor pass's
