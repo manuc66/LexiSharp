@@ -192,6 +192,15 @@
   of a fresh array; `DecoratorSearchIntoTests` pins the page against `Search`, truncation
   included. The decorators that fuse or re-rank candidate lists internally keep the default
   forwarding implementation.
+- **`SparseTextSearchEngine` memoizes query embeddings, as the dense engine does.** Repeated
+  queries against a real provider no longer re-embed: the cache is bounded at 64 entries, cleared
+  when full and on every mutation, and the span overload reads it through
+  `AlternateLookup<ReadOnlySpan<char>>`, so a cache hit materializes nothing. The window resolvers
+  are held as fields (a method-group conversion allocated two delegates per query) and the fold
+  enumerates a concrete `Dictionary<string, float>` by value. A repeated sparse query through
+  either `SearchInto` overload now reads **0 B** in steady state, down from 472 B (string) and
+  496 B (span); `SearchIntoSparseDenseTests` pins the budget at 128 B. The public surface is
+  unchanged — `Search` and `SearchAsync` read the same cache.
 
 ## [1.5.0] — 2026-12-11
 

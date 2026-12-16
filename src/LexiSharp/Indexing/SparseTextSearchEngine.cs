@@ -94,11 +94,30 @@ public sealed class SparseTextSearchEngine : ITextSearchEngine, IQuerySyntaxSupp
 
     private readonly Dictionary<string, PostingList> _postings = new(StringComparer.Ordinal);
 
+    // Memoized query embeddings, invalidated on every mutation, mirroring the dense engine's
+    // cache: with a real provider a repeated query is a model call or an HTTP round trip, and
+    // once full the cache is cleared rather than evicted entry-by-entry. The alternate lookup
+    // lets the span overload read it without materializing the query on a hit.
+    private readonly Dictionary<string, IReadOnlyDictionary<string, float>> _queryEmbeddingCache =
+        new(StringComparer.Ordinal);
+
+    private readonly Dictionary<string, IReadOnlyDictionary<string, float>>.AlternateLookup<ReadOnlySpan<char>> _queryEmbeddingLookup;
+
+    private const int QueryEmbeddingCacheCapacity = 64;
+
+    // The window's resolvers, held as fields: a method-group conversion allocates a delegate per
+    // call, which on this path was the largest remaining per-query allocation.
+    private readonly Func<int, SearchDocument?> _documentAt;
+    private readonly Func<int, string?> _idAt;
+
     /// <param name="embeddings">External sparse embedding producer; never implemented inside LexiSharp.</param>
     public SparseTextSearchEngine(ISparseEmbeddingProvider embeddings)
     {
         ArgumentNullException.ThrowIfNull(embeddings);
         _embeddings = embeddings;
+        _queryEmbeddingLookup = _queryEmbeddingCache.GetAlternateLookup<ReadOnlySpan<char>>();
+        _documentAt = DocumentAt;
+        _idAt = IdAt;
     }
 
     /// <summary>Documents currently indexed, unordered.</summary>
@@ -150,6 +169,8 @@ public sealed class SparseTextSearchEngine : ITextSearchEngine, IQuerySyntaxSupp
         if (!_documents.Remove(documentId))
             return false;
 
+        _queryEmbeddingCache.Clear();
+
         int ordinal = _ordinals[documentId];
         _ordinals.Remove(documentId);
 
@@ -176,6 +197,7 @@ public sealed class SparseTextSearchEngine : ITextSearchEngine, IQuerySyntaxSupp
     /// <inheritdoc />
     public void Clear()
     {
+        _queryEmbeddingCache.Clear();
         _documents.Clear();
         _ordinals.Clear();
         _byOrdinal.Clear();
@@ -260,7 +282,7 @@ public sealed class SparseTextSearchEngine : ITextSearchEngine, IQuerySyntaxSupp
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(query);
-        return SearchIntoCore(query, destination, options, cancellationToken);
+        return SearchIntoCore(query.AsSpan(), destination, options, cancellationToken);
     }
 
     /// <inheritdoc />
@@ -269,17 +291,17 @@ public sealed class SparseTextSearchEngine : ITextSearchEngine, IQuerySyntaxSupp
         Span<SearchResult> destination,
         SearchOptions? options = null,
         CancellationToken cancellationToken = default) =>
-        SearchIntoCore(query.ToString(), destination, options, cancellationToken);
+        SearchIntoCore(query, destination, options, cancellationToken);
 
     private int SearchIntoCore(
-        string query,
+        ReadOnlySpan<char> query,
         Span<SearchResult> destination,
         SearchOptions? options,
         CancellationToken cancellationToken)
     {
         options ??= SearchOptions.Default;
 
-        if (options.IsEmpty || string.IsNullOrWhiteSpace(query))
+        if (options.IsEmpty || query.Trim().IsEmpty)
             return 0;
 
         if (options.ParseQuerySyntax)
@@ -288,12 +310,41 @@ public sealed class SparseTextSearchEngine : ITextSearchEngine, IQuerySyntaxSupp
         if (_documents.Count == 0)
             return 0;
 
-        var queryVector = _embeddings
-            .GetSparseEmbeddingAsync(query, EmbeddingUse.Query, cancellationToken)
+        var queryVector = EmbedQuery(query, cancellationToken);
+
+        return Rank(queryVector, options, destination, writeInto: true).Count;
+    }
+
+    /// <summary>
+    /// The query's sparse vector, memoized by query text. A hit costs the dictionary lookup and
+    /// nothing else — no provider call, and for a span query no materialized string either.
+    /// </summary>
+    private IReadOnlyDictionary<string, float>? EmbedQuery(ReadOnlySpan<char> query, CancellationToken cancellationToken)
+    {
+        if (_queryEmbeddingLookup.TryGetValue(query, out var cached))
+            return cached;
+
+        string text = query.ToString();
+
+        var computed = _embeddings
+            .GetSparseEmbeddingAsync(text, EmbeddingUse.Query, cancellationToken)
             .GetAwaiter()
             .GetResult();
 
-        return Rank(queryVector, options, destination, writeInto: true).Count;
+        CacheQueryVector(text, computed);
+
+        return computed;
+    }
+
+    private void CacheQueryVector(string query, IReadOnlyDictionary<string, float>? vector)
+    {
+        if (vector is null)
+            return;
+
+        if (_queryEmbeddingCache.Count >= QueryEmbeddingCacheCapacity)
+            _queryEmbeddingCache.Clear();
+
+        _queryEmbeddingCache[query] = vector;
     }
 
     /// <summary>
@@ -320,11 +371,51 @@ public sealed class SparseTextSearchEngine : ITextSearchEngine, IQuerySyntaxSupp
         if (_documents.Count == 0)
             return Array.Empty<SearchResult>();
 
-        var queryVector = await _embeddings
-            .GetSparseEmbeddingAsync(query, EmbeddingUse.Query, cancellationToken)
-            .ConfigureAwait(false);
+        IReadOnlyDictionary<string, float>? queryVector;
+
+        if (_queryEmbeddingCache.TryGetValue(query, out var cached))
+        {
+            queryVector = cached;
+        }
+        else
+        {
+            queryVector = await _embeddings
+                .GetSparseEmbeddingAsync(query, EmbeddingUse.Query, cancellationToken)
+                .ConfigureAwait(false);
+
+            CacheQueryVector(query, queryVector);
+        }
 
         return Rank(queryVector, options, default, writeInto: false).AsList();
+    }
+
+    private static void FoldEntry(
+        string term,
+        float queryWeight,
+        ScoreAccumulator scores,
+        Dictionary<string, PostingList> postingsByTerm)
+    {
+        if (!float.IsFinite(queryWeight) || queryWeight <= 0)
+            return;
+
+        if (!postingsByTerm.TryGetValue(term, out var postings))
+            return;
+
+        if (postings.HasTombstones)
+        {
+            for (int i = 0; i < postings.Count; i++)
+            {
+                float weight = postings.WeightAt(i);
+
+                if (weight > 0)
+                    scores.Record(postings.OrdinalAt(i), (double)queryWeight * weight);
+            }
+        }
+        else
+        {
+            for (int i = 0; i < postings.Count; i++)
+                scores.Record(postings.OrdinalAt(i), (double)queryWeight * postings.WeightAt(i));
+        }
     }
 
     private ResultPage Rank(
@@ -342,29 +433,17 @@ public sealed class SparseTextSearchEngine : ITextSearchEngine, IQuerySyntaxSupp
         // for the candidates it touches rather than for a corpus-sized clear.
         using var scores = ScoreAccumulator.Rent(_byOrdinal.Count);
 
-        foreach (var (term, queryWeight) in queryVector)
+        // Iterating the provider's dictionary through the interface boxes its enumerator; the
+        // concrete dictionary every in-process provider returns enumerates by value instead.
+        if (queryVector is Dictionary<string, float> dictionary)
         {
-            if (!float.IsFinite(queryWeight) || queryWeight <= 0)
-                continue;
-
-            if (!_postings.TryGetValue(term, out var postings))
-                continue;
-
-            if (postings.HasTombstones)
-            {
-                for (int i = 0; i < postings.Count; i++)
-                {
-                    float weight = postings.WeightAt(i);
-
-                    if (weight > 0)
-                        scores.Record(postings.OrdinalAt(i), (double)queryWeight * weight);
-                }
-            }
-            else
-            {
-                for (int i = 0; i < postings.Count; i++)
-                    scores.Record(postings.OrdinalAt(i), (double)queryWeight * postings.WeightAt(i));
-            }
+            foreach (var (term, queryWeight) in dictionary)
+                FoldEntry(term, queryWeight, scores, _postings);
+        }
+        else
+        {
+            foreach (var (term, queryWeight) in queryVector)
+                FoldEntry(term, queryWeight, scores, _postings);
         }
 
         // The window is sized to the page the caller asked for, never to the candidate set. A
@@ -377,7 +456,7 @@ public sealed class SparseTextSearchEngine : ITextSearchEngine, IQuerySyntaxSupp
         // order the accumulator first touched them, i.e. the query's term order: two spellings of
         // the same query would then hand two different pages for a tie.
         int window = Math.Min(options.Window, scores.Count);
-        using var top = TopRankedWindow.Rent(window, options.TieBreak, DocumentAt, IdAt, ordinalsAreInsertionPositions: true);
+        using var top = TopRankedWindow.Rent(window, options.TieBreak, _documentAt, _idAt, ordinalsAreInsertionPositions: true);
 
         for (int i = 0; i < scores.Count; i++)
         {
@@ -442,6 +521,8 @@ public sealed class SparseTextSearchEngine : ITextSearchEngine, IQuerySyntaxSupp
 
     private void AddVector(SearchDocument document, IReadOnlyDictionary<string, float>? vector)
     {
+        _queryEmbeddingCache.Clear();
+
         if (_documents.ContainsKey(document.Id))
             Remove(document.Id);
 

@@ -307,8 +307,9 @@ Host: Intel Core i7-4790, .NET SDK 10.0.403, Runtime .NET 10.0.14, BenchmarkDotN
 | `QueryAllocationBreakdownBenchmarks.SearchMissLimit10` | 664 B | **96 B** |
 | `OutputBufferBenchmarks.SearchIntoMissLimit10` | 640 B | **72 B** |
 
-The remaining 72 B with `SearchInto` is the `TopRankedWindow` object — the last per-query
-allocation on the plain path — and the 24 B that separates it from `Search` is the page array. The
+The remaining 72 B with `SearchInto` was the `TopRankedWindow` object — the last per-query
+allocation on the plain path, pooled on 2026-12-16 (see above), which took the miss to 0 B — and
+the 24 B that separates it from `Search` is the page array. The
 latency of the shortcut is measurable where the allocation figure alone would not say whether the
 work was skipped: same host, `SearchInto` on the miss, warm, minimum of seven 50,000-iteration
 rounds in three interleaved processes a side — **632–706 ns → 270–287 ns** per miss, ranges that do
@@ -326,16 +327,18 @@ dotnet run --project bench/LexiSharp.Benchmarks -c Release -- --filter '*QueryAl
 
 `InMemoryVectorSearchEngine` and `SparseTextSearchEngine` override `SearchInto` too. Their figures
 below come from `GC.GetAllocatedBytesForCurrentThread` rather than BenchmarkDotNet — warm, 1,000
-iterations, `Limit: 10`, a four-document dense corpus read from a warm query cache and a
-three-document sparse one re-embedded on every call — so read them as a comparison of shapes, not
-as a table to quote against the one above.
+iterations, `Limit: 10`, a four-document dense corpus read from a warm query cache and, at the
+first two sparse rows, a three-document one re-embedded on every call — so read them as a
+comparison of shapes, not as a table to quote against the one above.
 
 | Engine | `Search` | `SearchInto(string)` | `SearchInto(span)` |
 |---|---:|---:|---:|
 | Dense, before | 576 B | 456 B | 504 B |
 | Dense, after | **192 B** | **72 B** | **72 B** |
+| Dense, pooled window (2026-12-16) | **120 B** | **0 B** | **0 B** |
 | Sparse, before | 1,048 B | 904 B | 928 B |
 | Sparse, after | **736 B** | **592 B** | **616 B** |
+| Sparse, pooled + cached (2026-12-16) | **144 B** | **0 B** | **0 B** |
 
 Two changes, one cause. `QuerySyntax.EnsureSupported` used to parse the query — tokenizer, term list,
 `ParsedQuery` — to discover that a plain query uses none of the syntax it is asked about; it now
@@ -344,9 +347,16 @@ row from the breakdown table above leaving every plain query on every engine, `S
 `SearchAsync` included, not just the caller-buffer overload. The dense engine then reads its query
 cache through `Dictionary<string, float[]>.AlternateLookup<ReadOnlySpan<char>>`, so a slice query
 served from it is never materialized; a query that has to be embedded still becomes a string,
-because `IEmbeddingProvider` takes one. That is also why the sparse span overload stays 24 B above
-its string twin: `ISparseEmbeddingProvider` takes a `string`, so the slice is materialized on every
-call, cache or not.
+because `IEmbeddingProvider` takes one. At that measurement the sparse span overload stayed 24 B
+above its string twin (`ISparseEmbeddingProvider` takes a `string`, and the slice was materialized
+on every call). Since 2026-12-16 the sparse engine memoizes query embeddings exactly as the dense
+one does — bounded at 64, cleared when full and on every mutation, read through
+`AlternateLookup<ReadOnlySpan<char>>` — so a repeated query is embedded once and a span query
+served from the cache materializes nothing; its window resolvers are held as fields rather than
+method-group conversions, and the fold enumerates a concrete `Dictionary<string, float>` by value
+instead of boxing the interface enumerator. That is the last row of the table: both engines read
+**0 B** in steady state through either `SearchInto` overload, and `SearchIntoSparseDenseTests`
+pins the sparse budget at 128 B beside the dense one's 200 B.
 
 Reproduce with the same counters: `GC.GetAllocatedBytesForCurrentThread` around a warmed call, on
 a corpus small enough that the scan is not what is being read. `SearchIntoSparseDenseTests` pins the
