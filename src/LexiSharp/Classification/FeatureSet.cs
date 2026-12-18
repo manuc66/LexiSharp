@@ -1,3 +1,4 @@
+using System.Buffers;
 using LexiSharp.Core;
 using LexiSharp.Linguistics;
 
@@ -100,6 +101,8 @@ public sealed class FeatureSet : IFeatureSet
 {
     private const int SmallSetThreshold = 64;
 
+    internal const int SmallSetCapacity = SmallSetThreshold;
+
     private readonly string[]? _small;
     private readonly HashSet<string>? _large;
     private readonly Dictionary<string, double>? _numeric;
@@ -127,6 +130,12 @@ public sealed class FeatureSet : IFeatureSet
 
         return new FeatureSet(names, counts);
     }
+
+    /// <summary>
+    /// Creates a binary set from names a trusted producer has already deduplicated and validated
+    /// (the tokenizer's normalized terms). Internal so callers cannot skip the public checks.
+    /// </summary>
+    internal static FeatureSet FromDistinctNames(string[] names) => new(names, counts: null);
 
     /// <summary>Creates a binary feature set from names; duplicates collapse.</summary>
     /// <param name="features">The feature names. Each must be non-empty.</param>
@@ -450,6 +459,15 @@ public sealed class TextFeatureSource : IFeatureSource<SearchDocument>
     {
         ArgumentNullException.ThrowIfNull(item);
 
+        if (!_emitTermFrequency &&
+            _maxNgram == 1 &&
+            _tokenizer is ISpanTokenizer spanTokenizer &&
+            !string.IsNullOrEmpty(item.Text) &&
+            TryFeaturesFromSpans(item.Text, spanTokenizer) is { } spanFeatures)
+        {
+            return spanFeatures;
+        }
+
         IReadOnlyList<string> terms = _tokenizer.Tokenize(item.Text);
 
         if (!_emitTermFrequency)
@@ -470,6 +488,66 @@ public sealed class TextFeatureSource : IFeatureSource<SearchDocument>
         }
 
         return FeatureSet.FromCounts(counts);
+    }
+
+    /// <summary>
+    /// Builds the binary feature set from the tokenizer's normalized terms without materializing
+    /// one string per token occurrence: slices of the source compare as spans, and only a term's
+    /// first occurrence is materialized. Declines on a long token stream (the small-set linear
+    /// dedupe is not for that shape) or when the tokenizer's analysis cannot serve the span path;
+    /// the caller then falls back to the general string path.
+    /// </summary>
+    private static FeatureSet? TryFeaturesFromSpans(string text, ISpanTokenizer tokenizer)
+    {
+        var buffer = ArrayPool<NormalizedTerm>.Shared.Rent(text.Length);
+        int written = 0;
+
+        try
+        {
+            int count = tokenizer.TokenizeNormalized(text.AsSpan(), buffer);
+
+            if (count < 0)
+            {
+                written = text.Length;
+                return null;
+            }
+
+            written = count;
+
+            if (count > FeatureSet.SmallSetCapacity)
+                return null;
+
+            var names = new string[count];
+            int unique = 0;
+
+            for (int i = 0; i < count; i++)
+            {
+                var term = buffer[i];
+                ReadOnlySpan<char> span = term.View(text.AsSpan());
+                bool duplicate = false;
+
+                for (int j = 0; j < unique; j++)
+                {
+                    if (names[j].AsSpan().SequenceEqual(span))
+                    {
+                        duplicate = true;
+                        break;
+                    }
+                }
+
+                if (!duplicate)
+                    names[unique++] = term.Materialized ?? span.ToString();
+            }
+
+            return unique == count
+                ? FeatureSet.FromDistinctNames(names)
+                : FeatureSet.FromDistinctNames(names[..unique]);
+        }
+        finally
+        {
+            buffer.AsSpan(0, written).Clear();
+            ArrayPool<NormalizedTerm>.Shared.Return(buffer);
+        }
     }
 
     private List<string> Ngrams(IReadOnlyList<string> terms)
