@@ -1577,13 +1577,19 @@ is what the durability story is worth: a restart re-reads 57.5 MB instead of re-
 
 **Write-path allocation, profiled on the 20,000 x 124-token / 100,000-term shape (journal disabled).**
 `GC.GetAllocatedBytesForCurrentThread` is deterministic here; wall times were measured on the same
-host and are only indicative because the host is shared. Two passes cut the overlay build and the
+host and are only indicative because the host is shared. Three passes cut the overlay build and the
 commit:
 
 | Operation | Before | After | What moved |
 |---|---:|---:|---|
-| `store.Index` | 170.13 MB | **142.16 MB** (-28.0 MB, -16.4 %) | reusable touched scratch (-20.3 MB), postings merged into the term entry instead of a second dictionary (-7.7 MB); the body is tokenized once instead of twice and fields twice instead of three times |
+| `store.Index` | 170.13 MB | **133.2 MB** (-36.9 MB, -21.7 %) | reusable touched scratch (-20.3 MB), postings merged into the term entry instead of a second dictionary (-7.7 MB), then term-level positions/postings arrays pooled on growth (-8.8 to -9.0 MB); the body is tokenized once instead of twice and fields twice instead of three times |
 | `Commit` (index already built) | 136.20 MB | **70.33 MB** (-65.9 MB, -48.4 %) | array mode adopts the segment bytes it just wrote rather than `File.ReadAllBytes`ing them again (-57.9 MB); flush resolution passes spans to the segment/overlay instead of materializing 200,000 term strings (-8.0 MB) |
+
+The overlay's new `PooledList<T>` keeps 4- and 8-element arrays plain (a rare term pays no more than
+the list it replaced) and returns arrays of 16 elements and up to `ArrayPool` on growth, or when a term
+is removed from the overlay. A single fresh build reads 133.34 MB and a second build in the same
+process reuses pooled arrays down to 133.16 MB; the old exact figure was 142.16 MB after the first
+write-path pass, so the list-growth reallocation was ~9 MB of the 142 MB.
 
 The segment is byte-for-byte the same size, **57,887,222 B**. Warm timings moved in the same direction
 but stayed host-bound: `Index` read ~1.6-2.0 s before against ~1.0-1.6 s after, and warm `Commit` read

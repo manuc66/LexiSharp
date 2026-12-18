@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
@@ -103,16 +105,96 @@ internal sealed class SegmentOverlay
         public string Term { get; } = term;
 
         /// <summary>The term's positions, ascending within a document and grouped by document.</summary>
-        public List<int> Positions { get; } = [];
+        public PooledList<int> Positions { get; } = new();
 
         /// <summary>This term's postings in the overlay, ascending by ordinal.</summary>
-        public List<(int Ordinal, int Frequency)> Postings { get; } = [];
+        public PooledList<(int Ordinal, int Frequency)> Postings { get; } = new();
 
         /// <summary>The last document this term was seen in, or <c>-1</c>.</summary>
         public int LastOrdinal { get; set; } = -1;
 
         /// <summary>How many times the term occurs in <see cref="LastOrdinal"/>.</summary>
         public int CurrentFrequency { get; set; }
+    }
+
+    /// <summary>
+    /// A growable list backed by pooled arrays once it leaves the small capacities. The overlay keeps
+    /// one positions and one postings list per term; with 100,000 terms the old <see cref="List{T}"/>
+    /// doubling copied every term's arrays all the way up and left every old array for the collector —
+    /// measured as the largest remaining allocation of a store build. Arrays of 16 elements or more are
+    /// returned to <see cref="ArrayPool{T}"/> on growth and released when a term leaves the overlay;
+    /// 4- and 8-element arrays stay plain so a rare term pays no more than the list it replaced.
+    /// </summary>
+    private sealed class PooledList<T> : IReadOnlyList<T>
+        where T : unmanaged
+    {
+        private const int PooledMinimumLength = 16;
+
+        private T[]? _items;
+
+        public int Count { get; private set; }
+
+        public T this[int index] => _items![index];
+
+        public void Add(T item)
+        {
+            if (_items is null)
+            {
+                _items = Allocate(4);
+            }
+            else if (Count == _items.Length)
+            {
+                T[] larger = Allocate(_items.Length * 2);
+                Array.Copy(_items, larger, Count);
+                Return(_items);
+                _items = larger;
+            }
+
+            _items[Count++] = item;
+        }
+
+        public void RemoveAt(int index) => RemoveRange(index, 1);
+
+        public void RemoveRange(int index, int count)
+        {
+            if (count <= 0)
+                return;
+
+            int end = index + count;
+
+            if (end < Count)
+                Array.Copy(_items!, end, _items!, index, Count - end);
+
+            Count -= count;
+        }
+
+        /// <summary>Returns the backing array to the pool when the term disappears from the overlay.</summary>
+        public void Release()
+        {
+            if (_items is not null)
+            {
+                Return(_items);
+                _items = null;
+            }
+
+            Count = 0;
+        }
+
+        public IEnumerator<T> GetEnumerator() =>
+            ((IEnumerable<T>)new ArraySegment<T>(_items ?? Array.Empty<T>(), 0, Count)).GetEnumerator();
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+
+        private static T[] Allocate(int capacity) =>
+            capacity >= PooledMinimumLength
+                ? ArrayPool<T>.Shared.Rent(capacity)
+                : new T[capacity];
+
+        private static void Return(T[] items)
+        {
+            if (items.Length >= PooledMinimumLength)
+                ArrayPool<T>.Shared.Return(items);
+        }
     }
     private readonly List<int> _free = [];
     private readonly List<int> _lengths = [];
@@ -268,7 +350,7 @@ internal sealed class SegmentOverlay
     }
 
     /// <summary>Whether this overlay holds the term, and its postings if it does.</summary>
-    public bool TryGetPostings(string term, [NotNullWhen(true)] out List<(int Ordinal, int Frequency)>? postings)
+    public bool TryGetPostings(string term, [NotNullWhen(true)] out IReadOnlyList<(int Ordinal, int Frequency)>? postings)
     {
         if (term is not null && _positionsByTerm.TryGetValue(term, out var entry))
         {
@@ -295,12 +377,12 @@ internal sealed class SegmentOverlay
         var postings = entry.Postings;
         int written = 0;
 
-        foreach (var (ordinal, _) in postings)
+        for (int i = 0; i < postings.Count; i++)
         {
             if (written == destination.Length)
                 throw new ArgumentException("the destination is smaller than the term's postings", nameof(destination));
 
-            destination[written++] = ordinal + offset;
+            destination[written++] = postings[i].Ordinal + offset;
         }
 
         return written;
@@ -324,8 +406,9 @@ internal sealed class SegmentOverlay
 
         if (positions is null)
         {
-            foreach (var (ordinal, frequency) in postings)
+            for (int i = 0; i < postings.Count; i++)
             {
+                var (ordinal, frequency) = postings[i];
                 ordinals.Add(ordinal + offset);
                 frequencies.Add(frequency);
             }
@@ -337,8 +420,9 @@ internal sealed class SegmentOverlay
         var termPositions = entry.Positions;
         int at = 0;
 
-        foreach (var (ordinal, frequency) in postings)
+        for (int i = 0; i < postings.Count; i++)
         {
+            var (ordinal, frequency) = postings[i];
             ordinals.Add(ordinal + offset);
             frequencies.Add(frequency);
 
@@ -416,8 +500,8 @@ internal sealed class SegmentOverlay
 
         if (term is not null && _positionsByTerm.TryGetValue(term, out var entry))
         {
-            foreach (var (_, frequency) in entry.Postings)
-                total += frequency;
+            for (int i = 0; i < entry.Postings.Count; i++)
+                total += entry.Postings[i].Frequency;
         }
 
         return total;
@@ -493,7 +577,7 @@ internal sealed class SegmentOverlay
         return true;
     }
 
-    private static int CountDistinct(List<(int Ordinal, int Frequency)> postings)
+    private static int CountDistinct(IReadOnlyList<(int Ordinal, int Frequency)> postings)
     {
         // Ascending by ordinal, so a run of equal ordinals is one document.
         int documents = 0;
@@ -775,6 +859,8 @@ internal sealed class SegmentOverlay
 
             if (postings.Count == 0)
             {
+                entry.Positions.Release();
+                entry.Postings.Release();
                 _positionsByTerm.Remove(term);
             }
             else
