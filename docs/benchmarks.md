@@ -2686,6 +2686,37 @@ It is worth running before trusting any number in this file: a baseline only mea
 code still reproduces it. See the
 [reference corpus README](https://github.com/manuc66/LexiSharp/blob/main/bench/reference-corpus/README.md#the-golden-master).
 
+## Allocation regression pins
+
+`PerformanceRegressionPinsTests` pins the recent indexing, classification, parser, sparse-import and
+store-write allocation drops with `GC.GetAllocatedBytesForCurrentThread`, warmed and on single-thread
+synthetic corpora. The figures are **bytes allocated**, not latency; the test is the refusal to let a
+paid-for allocation reduction come back. Each budget leaves roughly 20-40 % headroom above the
+measured value and stays below the pre-optimization shape, so the test is deterministic rather than
+host-sensitive. The older tokenizer, phrase/required/prohibited parser rows, search path and large
+store budgets remain in `QueryAllocationBreakdownTests`, `HotPathAllocationTests` and
+`StoreCostTests`; only the shapes not already covered are pinned here.
+
+| Pin in `PerformanceRegressionPinsTests` | Corpus / call | Measured | Budget |
+|---|---|---:|---:|
+| `InMemoryIndexBuildStaysWithinItsBudget` | 2,000 x 40 tokens, 5,000-term vocabulary | 13,469,277 B | 18,000,000 B |
+| `TextFeatureSourceStaysWithinItsBudgets` (binary) | 2,000 x 30 tokens, 38-word vocabulary | 526 B/doc | 720 B/doc |
+| `TextFeatureSourceStaysWithinItsBudgets` (counts) | same corpus, `emitTermFrequency: true` | 1,029 B/doc | 1,420 B/doc |
+| `DecisionTreeTrainingStaysWithinItsBudget` | depth 6, same 2,000-document corpus | 1,211,096 B | 1,700,000 B |
+| `LinearClassifierTrainingStaysWithinItsBudget` | 5 epochs, same 2,000-document corpus | 1,956,368 B | 2,700,000 B |
+| `RemainingQueryParseShapesStayWithinTheirBudgets` | plain / phrase+free / two phrases / mixed operators / prefix | 248 / 400 / 480 / 448 / 368 B | 350 / 540 / 640 / 600 / 500 B |
+| `SparseImportStaysWithinItsBudget` | 500 documents x 20 terms, 100,000-term vocabulary | 1,348,128 B | 1,750,000 B |
+| `StoreWritePathStaysWithinItsBudgets` | `Index` and `Commit`, 1,000 x 30 tokens | 2,017,560 B / 758,968 B | 2,450,000 B / 1,020,000 B |
+
+The pre-pass shapes these guard are the ones documented above: the index build, `FeaturesOf`,
+decision-tree and linear-training rows in the classification and indexing sections, the parser and
+store rows in their lanes, and the dense-id sparse import row. Reproduce just these pins with:
+
+```bash
+dotnet test tests/LexiSharp.Tests/LexiSharp.Tests.csproj -c Release \
+    --filter FullyQualifiedName~PerformanceRegressionPinsTests
+```
+
 ## Reproduce
 
 ```bash
