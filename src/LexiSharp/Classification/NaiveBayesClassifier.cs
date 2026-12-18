@@ -483,7 +483,11 @@ public sealed class NaiveBayesClassifier
         if (limit <= 0 || _classCount == 0)
             return Array.Empty<ClassificationResult>();
 
-        var tokens = _tokenizer.Tokenize(text).Select(WeightedToken.Full).ToList();
+        IReadOnlyList<string> rawTokens = _tokenizer.Tokenize(text);
+        var tokens = new List<WeightedToken>(rawTokens.Count);
+
+        for (int i = 0; i < rawTokens.Count; i++)
+            tokens.Add(WeightedToken.Full(rawTokens[i]));
 
         if (_options.AbstainWithoutVocabularyOverlap && !HasAnyVocabularyOverlap(tokens))
             return Array.Empty<ClassificationResult>();
@@ -945,16 +949,14 @@ public sealed class NaiveBayesClassifier
     }
 
     private IReadOnlyList<ClassificationResult> PredictCore(
-        IEnumerable<WeightedToken> tokens,
+        IReadOnlyList<WeightedToken> tokens,
         int limit,
         IReadOnlySet<string>? excludedCategories)
     {
-        var tokenList = tokens.ToList();
-
         // Everything that depends only on the query token is resolved once here, not once per
         // class: the class loop below is the outer one, so leaving these lookups inside it
         // re-hashed every term once per class.
-        var query = ResolveQueryTerms(tokenList);
+        var query = ResolveQueryTerms(tokens);
 
         var logProbabilities = new double[_classCount];
         var categories = new string[_classCount];
@@ -989,7 +991,7 @@ public sealed class NaiveBayesClassifier
     /// prediction. Vocabulary membership itself is always looked up (see the loop below) because the
     /// idf weight needs it whatever the options say.
     /// </remarks>
-    private QueryTerms ResolveQueryTerms(List<WeightedToken> tokens)
+    private QueryTerms ResolveQueryTerms(IReadOnlyList<WeightedToken> tokens)
     {
         bool needsGlobalCounts = _options.Complement;
         bool needsVocabulary = _options.SkipOutOfVocabularyTokens;
@@ -1238,7 +1240,7 @@ public sealed class NaiveBayesClassifier
     private sealed class QueryTerms
     {
         public QueryTerms(
-            List<WeightedToken> tokens,
+            IReadOnlyList<WeightedToken> tokens,
             bool needsGlobalCounts,
             bool needsVocabulary,
             bool hasReinforcement)
@@ -1251,7 +1253,7 @@ public sealed class NaiveBayesClassifier
         }
 
         /// <summary>The caller's tokens, in query order.</summary>
-        public List<WeightedToken> Tokens { get; }
+        public IReadOnlyList<WeightedToken> Tokens { get; }
 
         /// <summary>Number of tokens.</summary>
         public int Count => Tokens.Count;
@@ -1320,28 +1322,45 @@ public sealed class NaiveBayesClassifier
             max = Math.Max(max, logProbabilities[i]);
 
         double sum = 0;
-        var probabilities = new double[count];
 
         for (int i = 0; i < count; i++)
         {
             // Center before dividing by temperature. With a very small positive temperature,
             // dividing the raw negative log-likelihoods first overflows every entry to -infinity;
             // centering keeps the maximum at zero and the softmax a valid point mass.
-            probabilities[i] = Math.Exp((logProbabilities[i] - max) / temperature);
-            sum += probabilities[i];
+            logProbabilities[i] = Math.Exp((logProbabilities[i] - max) / temperature);
+            sum += logProbabilities[i];
         }
 
-        var ranked = new List<ClassificationResult>(count);
-
-        for (int i = 0; i < count; i++)
+        // The arrays are ours and the class count is small, so insertion sort them in place:
+        // probability descending, category ordinal ascending for ties. No LINQ chain, no parallel
+        // probability array, and only the requested page of results is allocated.
+        for (int i = 1; i < count; i++)
         {
-            ranked.Add(new ClassificationResult(categories[i], probabilities[i] / sum));
+            double probability = logProbabilities[i];
+            string category = categories[i];
+            int j = i - 1;
+
+            while (j >= 0 &&
+                   (logProbabilities[j] < probability ||
+                    (logProbabilities[j] == probability &&
+                     string.CompareOrdinal(categories[j], category) > 0)))
+            {
+                logProbabilities[j + 1] = logProbabilities[j];
+                categories[j + 1] = categories[j];
+                j--;
+            }
+
+            logProbabilities[j + 1] = probability;
+            categories[j + 1] = category;
         }
 
-        return ranked
-            .OrderByDescending(r => r.Probability)
-            .ThenBy(r => r.Category, StringComparer.Ordinal)
-            .Take(limit)
-            .ToList();
+        int page = Math.Min(limit, count);
+        var ranked = new List<ClassificationResult>(page);
+
+        for (int i = 0; i < page; i++)
+            ranked.Add(new ClassificationResult(categories[i], logProbabilities[i] / sum));
+
+        return ranked;
     }
 }
