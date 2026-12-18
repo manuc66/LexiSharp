@@ -149,15 +149,29 @@ internal static class SegmentWriter
         ISpanAccumulatingIndex source = Requires(index);
         var vocabulary = (IVocabularyIndex)index;
 
-        var terms = new List<string>();
+        string[] terms;
 
-        foreach (string term in vocabulary.Vocabulary)
-            terms.Add(term);
+        if (index is SegmentFlushSource flush)
+        {
+            // The flush source is one-shot and owns this array; sorting it in place removes the list
+            // copy (and its doubling growth) of the whole vocabulary from every segment write.
+            terms = flush.TermsForWrite;
+            Array.Sort(terms, CompareByCodePoint);
+        }
+        else
+        {
+            var termList = new List<string>();
+
+            foreach (string term in vocabulary.Vocabulary)
+                termList.Add(term);
+
+            termList.Sort(CompareByCodePoint);
+            terms = [.. termList];
+        }
 
         // The dictionary's order is a code point order, and the plan carries the terms in it: the
         // writer used to sort them again inside the build, which is one walk, one list and one sort
         // spent twice over the same vocabulary.
-        terms.Sort(CompareByCodePoint);
 
         long total = HeaderBytes;
 
@@ -180,11 +194,11 @@ internal static class SegmentWriter
         // Postings: one region per term, measured once and carried to the build. This was the single
         // largest cost of the measure — a term's postings are walked to size them, and the build then
         // walked the same postings a second time for the write itself.
-        var postingsSizes = new int[terms.Count];
-        var maxFrequencies = new int[terms.Count];
-        var minLengths = new int[terms.Count];
+        var postingsSizes = new int[terms.Length];
+        var maxFrequencies = new int[terms.Length];
+        var minLengths = new int[terms.Length];
 
-        for (int i = 0; i < terms.Count; i++)
+        for (int i = 0; i < terms.Length; i++)
         {
             var view = Resolve(source, terms[i]);
 
@@ -200,7 +214,7 @@ internal static class SegmentWriter
             total += TermEntrySize(terms[i]) + postingsSizes[i];
         }
 
-        total += (long)sizeof(int) * terms.Count;
+        total += (long)sizeof(int) * terms.Length;
 
         if (total is > MaxSegmentBytes or < HeaderBytes)
         {
@@ -222,7 +236,7 @@ internal static class SegmentWriter
     private static int Build(ITextIndex index, in SegmentPlan plan, Span<byte> segment, long journalSequence)
     {
         ISpanAccumulatingIndex source = Requires(index);
-        var terms = plan.Terms;
+        string[] terms = plan.Terms;
 
         var body = new Body(segment.Slice(HeaderBytes));
 
@@ -268,11 +282,11 @@ internal static class SegmentWriter
         }
 
         // Postings: one region per term, in dictionary order.
-        var postingsOffsets = new int[terms.Count];
-        var postingsLengths = new int[terms.Count];
-        var frequencies = new int[terms.Count];
+        var postingsOffsets = new int[terms.Length];
+        var postingsLengths = new int[terms.Length];
+        var frequencies = new int[terms.Length];
 
-        for (int i = 0; i < terms.Count; i++)
+        for (int i = 0; i < terms.Length; i++)
         {
             var view = Resolve(source, terms[i]);
 
@@ -313,9 +327,9 @@ internal static class SegmentWriter
         }
 
         // Terms: entries first, then their table.
-        var termOffsets = new int[terms.Count];
+        var termOffsets = new int[terms.Length];
 
-        for (int i = 0; i < terms.Count; i++)
+        for (int i = 0; i < terms.Length; i++)
         {
             termOffsets[i] = HeaderBytes + body.Position;
             body.WriteTermEntry(
@@ -338,7 +352,7 @@ internal static class SegmentWriter
         BinaryPrimitives.WriteUInt32LittleEndian(header, Magic);
         BinaryPrimitives.WriteInt32LittleEndian(header[4..], Version);
         BinaryPrimitives.WriteInt32LittleEndian(header[8..], source.OrdinalSpace);
-        BinaryPrimitives.WriteInt32LittleEndian(header[12..], terms.Count);
+        BinaryPrimitives.WriteInt32LittleEndian(header[12..], terms.Length);
         BinaryPrimitives.WriteInt64LittleEndian(header[16..], documentsTableOffset);
         BinaryPrimitives.WriteInt64LittleEndian(header[24..], lengthsOffset);
         BinaryPrimitives.WriteInt64LittleEndian(header[32..], termsTableOffset);
@@ -360,14 +374,14 @@ internal static class SegmentWriter
     /// between them.
     /// </remarks>
     private readonly ref struct SegmentPlan(
-        List<string> terms,
+        string[] terms,
         int[] postingsSizes,
         int[] maxFrequencies,
         int[] minLengths,
         int total)
     {
         /// <summary>The terms in code point order, which is the order the dictionary is written in.</summary>
-        public readonly List<string> Terms = terms;
+        public readonly string[] Terms = terms;
 
         /// <summary>Bytes each term's postings occupy, in the same order as <see cref="Terms"/>.</summary>
         public readonly int[] PostingsSizes = postingsSizes;

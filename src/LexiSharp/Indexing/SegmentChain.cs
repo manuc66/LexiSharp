@@ -169,14 +169,34 @@ internal sealed class SegmentChain : IReadOnlyTextIndex, IAccumulatingIndex, ICa
     /// <summary>
     /// How many distinct terms the chain holds, without building the vocabulary.
     /// </summary>
+    private bool HasSegmentTerms()
+    {
+        for (int i = 0; i < _segments.Length; i++)
+        {
+            if (_segments[i].VocabularySize > 0)
+                return true;
+        }
+
+        return false;
+    }
+
     private int CountDistinctTerms()
     {
+        if (!HasSegmentTerms())
+            return _overlay.TermCount;
+
         MergeDistinctTerms(null, out int count);
         return count;
     }
 
     internal string[] CollectDistinctTerms()
     {
+        // A store whose live corpus is only the overlay — the common shape right before a commit —
+        // has its whole vocabulary in one dictionary; sorting its keys directly avoids the merge
+        // list, its doubling growth and the final copy.
+        if (!HasSegmentTerms())
+            return _overlay.CollectSortedTerms();
+
         var terms = new List<string>();
         MergeDistinctTerms(terms, out _);
         return [.. terms];

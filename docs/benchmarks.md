@@ -1583,13 +1583,19 @@ commit:
 | Operation | Before | After | What moved |
 |---|---:|---:|---|
 | `store.Index` | 170.13 MB | **133.2 MB** (-36.9 MB, -21.7 %) | reusable touched scratch (-20.3 MB), postings merged into the term entry instead of a second dictionary (-7.7 MB), then term-level positions/postings arrays pooled on growth (-8.8 to -9.0 MB); the body is tokenized once instead of twice and fields twice instead of three times |
-| `Commit` (index already built) | 136.20 MB | **70.33 MB** (-65.9 MB, -48.4 %) | array mode adopts the segment bytes it just wrote rather than `File.ReadAllBytes`ing them again (-57.9 MB); flush resolution passes spans to the segment/overlay instead of materializing 200,000 term strings (-8.0 MB) |
+| `Commit` (index already built) | 136.20 MB | **65.34 MB** (-70.9 MB, -52.0 %) | array mode adopts the segment bytes it just wrote rather than `File.ReadAllBytes`ing them again (-57.9 MB); flush resolution passes spans to the segment/overlay instead of materializing 200,000 term strings (-8.0 MB); the overlay-only vocabulary is sorted from one array and the writer sorts that array in place instead of building two 100,000-entry lists (-5.0 MB) |
 
 The overlay's new `PooledList<T>` keeps 4- and 8-element arrays plain (a rare term pays no more than
 the list it replaced) and returns arrays of 16 elements and up to `ArrayPool` on growth, or when a term
 is removed from the overlay. A single fresh build reads 133.34 MB and a second build in the same
 process reuses pooled arrays down to 133.16 MB; the old exact figure was 142.16 MB after the first
 write-path pass, so the list-growth reallocation was ~9 MB of the 142 MB.
+
+The vocabulary copy was the next-largest piece of the commit's overhead above the 57.89 MB segment:
+`CollectDistinctTerms` used to sort an overlay-terms list, insert every key into a growing merge list
+and then copy that list to an array, and `SegmentWriter.Plan` copied that array into another growing
+list. Sorting one array directly and sorting the flush source's one-shot array in place takes
+`Commit` from 70.33 MB to **65.34 MB** (-5.0 MB, -7.1 %); the segment stays byte-identical.
 
 The segment is byte-for-byte the same size, **57,887,222 B**. Warm timings moved in the same direction
 but stayed host-bound: `Index` read ~1.6-2.0 s before against ~1.0-1.6 s after, and warm `Commit` read

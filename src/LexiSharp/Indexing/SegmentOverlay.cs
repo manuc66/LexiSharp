@@ -365,6 +365,27 @@ internal sealed class SegmentOverlay
     /// <summary>Every term the overlay holds, in unspecified order.</summary>
     public IEnumerable<string> Terms => _positionsByTerm.Keys;
 
+    /// <summary>Number of distinct terms the overlay holds.</summary>
+    internal int TermCount => _positionsByTerm.Count;
+
+    /// <summary>
+    /// A sorted snapshot of the overlay's terms, when the overlay is the whole vocabulary of a chain
+    /// about to be written. One array instead of a list that grows while keys are copied and then a
+    /// second copy to return the array.
+    /// </summary>
+    internal string[] CollectSortedTerms()
+    {
+        var terms = new string[_positionsByTerm.Count];
+        int at = 0;
+
+        foreach (string term in _positionsByTerm.Keys)
+            terms[at++] = term;
+
+        Array.Sort(terms, StringComparer.Ordinal);
+
+        return terms;
+    }
+
     /// <summary>
     /// Writes this overlay's postings for <paramref name="term"/> into <paramref name="destination"/>
     /// as chain-wide ordinals, and returns how many it wrote.

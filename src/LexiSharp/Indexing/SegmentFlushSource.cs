@@ -128,6 +128,12 @@ internal sealed class SegmentFlushSource : ITextIndex, ISpanAccumulatingIndex, I
 
     public IEnumerable<string> Vocabulary => _terms;
 
+    /// <summary>
+    /// The one-shot vocabulary array the writer owns for this flush. The writer sorts it in place by
+    /// code point instead of copying it into another list first; no other caller reads it after.
+    /// </summary>
+    internal string[] TermsForWrite => _terms;
+
     public IReadOnlyCollection<SearchDocument> Documents
     {
         get
