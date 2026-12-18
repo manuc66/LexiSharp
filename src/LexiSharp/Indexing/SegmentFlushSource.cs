@@ -227,7 +227,6 @@ internal sealed class SegmentFlushSource : ITextIndex, ISpanAccumulatingIndex, I
     /// </remarks>
     bool ISpanAccumulatingIndex.TryResolvePostings(ReadOnlySpan<char> term, bool withPositions, out PostingView postings)
     {
-        var encoded = term.ToString();
         var ordinals = _ordinals;
         var frequencies = _frequencies;
         var positions = withPositions ? _positions ??= [] : null;
@@ -238,14 +237,14 @@ internal sealed class SegmentFlushSource : ITextIndex, ISpanAccumulatingIndex, I
 
         for (int s = 0; s < _chain.SegmentCount; s++)
             _chain.SegmentsForTest[s].AppendGlobalPostings(
-                encoded,
+                term,
                 _chain.BaseOf(s),
                 ordinals,
                 frequencies,
                 positions);
 
         // The overlay's postings are held in memory, so they cost no fetch and no walk of a region.
-        _chain.CollectOverlayPostings(encoded, ordinals, frequencies, positions);
+        _chain.CollectOverlayPostings(term, ordinals, frequencies, positions);
 
         if (_identity)
         {

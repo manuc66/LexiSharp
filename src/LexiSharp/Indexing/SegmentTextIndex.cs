@@ -490,13 +490,13 @@ internal sealed class SegmentTextIndex : IReadOnlyTextIndex, IAccumulatingIndex,
     /// thread's scratch buffer.
     /// </remarks>
     internal void AppendGlobalPostings(
-        string term,
+        ReadOnlySpan<char> term,
         int offset,
         List<int> ordinals,
         List<int> frequencies,
         List<int>? positions)
     {
-        if (!_reader.TryFindTerm(term.AsSpan(), out _, out var postings))
+        if (!_reader.TryFindTerm(term, out _, out var postings))
             return;
 
         // One entry can hold more occurrences than a block has ordinals — a term repeated a hundred
@@ -529,9 +529,9 @@ internal sealed class SegmentTextIndex : IReadOnlyTextIndex, IAccumulatingIndex,
     /// A separate count from <see cref="DocumentFrequency"/>, which counts distinct documents. Sizing a
     /// buffer on the latter under-counts every repeated term, which is most of them.
     /// </remarks>
-    internal int CountPostings(string term)
+    internal int CountPostings(ReadOnlySpan<char> term)
     {
-        if (!_reader.TryFindTerm(term.AsSpan(), out _, out var postings))
+        if (!_reader.TryFindTerm(term, out _, out var postings))
             return 0;
 
         int entries = 0;
@@ -551,9 +551,9 @@ internal sealed class SegmentTextIndex : IReadOnlyTextIndex, IAccumulatingIndex,
     /// needs each term's frequencies as well as its ordinals. Walking the blocks here rather than in
     /// the writer keeps the source-backed reader's scratch buffer private to one walk.
     /// </remarks>
-    internal int CollectGlobalPostings(string term, int offset, Span<int> ordinals, Span<int> frequencies)
+    internal int CollectGlobalPostings(ReadOnlySpan<char> term, int offset, Span<int> ordinals, Span<int> frequencies)
     {
-        if (!_reader.TryFindTerm(term.AsSpan(), out _, out var postings))
+        if (!_reader.TryFindTerm(term, out _, out var postings))
             return 0;
 
         int written = 0;
@@ -584,12 +584,12 @@ internal sealed class SegmentTextIndex : IReadOnlyTextIndex, IAccumulatingIndex,
     /// here rather than in the chain keeps the source-backed reader's scratch buffer private to one
     /// walk.
     /// </remarks>
-    internal int CollectGlobalOrdinals(string term, int offset, Span<int> destination)
+    internal int CollectGlobalOrdinals(ReadOnlySpan<char> term, int offset, Span<int> destination)
     {
         if (offset < 0)
             throw new ArgumentOutOfRangeException(nameof(offset));
 
-        if (!_reader.TryFindTerm(term.AsSpan(), out _, out var postings))
+        if (!_reader.TryFindTerm(term, out _, out var postings))
             return 0;
 
         int written = 0;

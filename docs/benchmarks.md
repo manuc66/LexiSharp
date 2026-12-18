@@ -1575,6 +1575,21 @@ into a store is **1.2-1.3 s** of overlay plus **0.82 s** of commit, which lands 
 segment file. Opening that segment takes **24-29 ms** — about **170×** less than building it — and that
 is what the durability story is worth: a restart re-reads 57.5 MB instead of re-tokenising the corpus.
 
+**Write-path allocation, profiled on the 20,000 x 124-token / 100,000-term shape (journal disabled).**
+`GC.GetAllocatedBytesForCurrentThread` is deterministic here; wall times were measured on the same
+host and are only indicative because the host is shared. Two passes cut the overlay build and the
+commit:
+
+| Operation | Before | After | What moved |
+|---|---:|---:|---|
+| `store.Index` | 170.13 MB | **142.16 MB** (-28.0 MB, -16.4 %) | reusable touched scratch (-20.3 MB), postings merged into the term entry instead of a second dictionary (-7.7 MB); the body is tokenized once instead of twice and fields twice instead of three times |
+| `Commit` (index already built) | 136.20 MB | **70.33 MB** (-65.9 MB, -48.4 %) | array mode adopts the segment bytes it just wrote rather than `File.ReadAllBytes`ing them again (-57.9 MB); flush resolution passes spans to the segment/overlay instead of materializing 200,000 term strings (-8.0 MB) |
+
+The segment is byte-for-byte the same size, **57,887,222 B**. Warm timings moved in the same direction
+but stayed host-bound: `Index` read ~1.6-2.0 s before against ~1.0-1.6 s after, and warm `Commit` read
+~475-492 ms against ~434-461 ms. `SegmentSourceMode.Mapped` still maps the file, since it does not hold
+the array in the first place.
+
 | query | in-memory | store, array | store, array + cache | store, mapped |
 |---|---:|---:|---:|---:|
 | one tail term (df 9) | 1.00 µs | 6.30 µs | **3.20 µs** | 12.90 µs |

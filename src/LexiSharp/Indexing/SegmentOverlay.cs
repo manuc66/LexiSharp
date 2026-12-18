@@ -43,7 +43,7 @@ internal sealed class SegmentOverlay
     private readonly List<SearchDocument?> _documents = [];
 
     /// <summary>
-    /// Every term's positions, in the same order as that term's <see cref="_postings"/> entries: entry
+    /// Every term's positions, in the same order as that term's <see cref="TermPositions.Postings"/> entries: entry
     /// <c>i</c> owns the next <c>Frequencies[i]</c> of them.
     /// </summary>
     /// <remarks>
@@ -70,12 +70,21 @@ internal sealed class SegmentOverlay
     /// <summary>The destination one run's normalized terms are written into, grown as needed.</summary>
     private NormalizedTerm[] _normalized = new NormalizedTerm[256];
 
+    /// <summary>The body's normalized terms, kept while the fields are probed so the body is tokenized once.</summary>
+    private NormalizedTerm[] _bodyTerms = new NormalizedTerm[256];
+
+    /// <summary>
+    /// Scratch for the terms one document touched. The overlay is single-writer, and this used to be a
+    /// fresh array of the document's token count per <c>Add</c> — 20 MB over the 20k x 124 corpus.
+    /// </summary>
+    private TermPositions[] _touched = new TermPositions[256];
+
     /// <summary>
     /// One term's state in the overlay: its positions, and where the document being added stopped.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// The positions are term-major and in the same order as <see cref="_postings"/>' entries for the
+    /// The positions are term-major and in the same order as <see cref="TermPositions.Postings"/>' entries for the
     /// term, so a look-up is a slice. <see cref="CurrentFrequency"/> is the count for the document
     /// <see cref="LastOrdinal"/> names, which is what lets <see cref="Add"/> write that document's
     /// posting entry without a second pass over its terms.
@@ -96,6 +105,9 @@ internal sealed class SegmentOverlay
         /// <summary>The term's positions, ascending within a document and grouped by document.</summary>
         public List<int> Positions { get; } = [];
 
+        /// <summary>This term's postings in the overlay, ascending by ordinal.</summary>
+        public List<(int Ordinal, int Frequency)> Postings { get; } = [];
+
         /// <summary>The last document this term was seen in, or <c>-1</c>.</summary>
         public int LastOrdinal { get; set; } = -1;
 
@@ -105,9 +117,6 @@ internal sealed class SegmentOverlay
     private readonly List<int> _free = [];
     private readonly List<int> _lengths = [];
     private readonly Dictionary<string, int> _ordinals = new(StringComparer.Ordinal);
-
-    /// <summary>Term → its postings in the overlay, ascending by ordinal.</summary>
-    private readonly Dictionary<string, List<(int Ordinal, int Frequency)>> _postings = new(StringComparer.Ordinal);
 
     /// <summary>The terms each overlay-local ordinal carries, so a removal drops exactly those postings.</summary>
     private readonly List<string[]> _termsByOrdinal = [];
@@ -202,8 +211,8 @@ internal sealed class SegmentOverlay
         // touched, so the posting entries below need no look-up at all. Both are arrays sized by the
         // tokenization rather than lists that grow: a list and its ToArray were two allocations per
         // document for one array's worth of values, 200,000 of them over a 100,000-document build.
-        if (!AddSpans(document, ordinal, out string[] allTerms, out TermPositions[] touched, out int touchedCount))
-            AddStrings(document, ordinal, out allTerms, out touched, out touchedCount);
+        if (!AddSpans(document, ordinal, out string[] allTerms, out int touchedCount))
+            AddStrings(document, ordinal, out allTerms, out touchedCount);
 
         _lengths[ordinal] = allTerms.Length;
         _tokens += allTerms.Length;
@@ -219,20 +228,25 @@ internal sealed class SegmentOverlay
         // fixture, a document holding a term twice scored 0.4722 through one entry of frequency 2 and
         // 0.6611 through two entries of frequency 1. Every walk over these lists — the fold, the
         // document frequency, the corpus frequency — therefore expects at most one entry per document.
+        var touched = _touched;
+
         for (int i = 0; i < touchedCount; i++)
         {
             var entry = touched[i];
-
-            if (!_postings.TryGetValue(entry.Term, out var postings))
-            {
-                postings = [];
-                _postings[entry.Term] = postings;
-            }
-
-            postings.Add((ordinal, entry.CurrentFrequency));
+            entry.Postings.Add((ordinal, entry.CurrentFrequency));
         }
 
+        Array.Clear(touched, 0, touchedCount);
+
         return ordinal;
+    }
+
+    private TermPositions[] EnsureTouched(int count)
+    {
+        if (_touched.Length < count)
+            _touched = new TermPositions[Math.Max(count, _touched.Length * 2)];
+
+        return _touched;
     }
 
     /// <summary>Removes the document with this id, and returns whether it was here.</summary>
@@ -254,11 +268,20 @@ internal sealed class SegmentOverlay
     }
 
     /// <summary>Whether this overlay holds the term, and its postings if it does.</summary>
-    public bool TryGetPostings(string term, [NotNullWhen(true)] out List<(int Ordinal, int Frequency)>? postings) =>
-        _postings.TryGetValue(term, out postings);
+    public bool TryGetPostings(string term, [NotNullWhen(true)] out List<(int Ordinal, int Frequency)>? postings)
+    {
+        if (term is not null && _positionsByTerm.TryGetValue(term, out var entry))
+        {
+            postings = entry.Postings;
+            return true;
+        }
+
+        postings = null;
+        return false;
+    }
 
     /// <summary>Every term the overlay holds, in unspecified order.</summary>
-    public IEnumerable<string> Terms => _postings.Keys;
+    public IEnumerable<string> Terms => _positionsByTerm.Keys;
 
     /// <summary>
     /// Writes this overlay's postings for <paramref name="term"/> into <paramref name="destination"/>
@@ -266,9 +289,10 @@ internal sealed class SegmentOverlay
     /// </summary>
     public int CollectGlobalOrdinals(string term, int offset, Span<int> destination)
     {
-        if (!_postings.TryGetValue(term, out var postings))
+        if (!_positionsByTerm.TryGetValue(term, out var entry))
             return 0;
 
+        var postings = entry.Postings;
         int written = 0;
 
         foreach (var (ordinal, _) in postings)
@@ -287,14 +311,16 @@ internal sealed class SegmentOverlay
     /// <paramref name="frequencies"/> as chain-wide ordinals, and returns how many it wrote.
     /// </summary>
     public void CollectGlobalPostings(
-        string term,
+        ReadOnlySpan<char> term,
         int offset,
         List<int> ordinals,
         List<int> frequencies,
         List<int>? positions = null)
     {
-        if (!_postings.TryGetValue(term, out var postings))
+        if (!_spanPositions.TryGetValue(term, out var entry))
             return;
+
+        var postings = entry.Postings;
 
         if (positions is null)
         {
@@ -308,7 +334,7 @@ internal sealed class SegmentOverlay
         }
 
         // The positions are already this term's, in entry order: the copy is the look-up.
-        var termPositions = _positionsByTerm[term].Positions;
+        var termPositions = entry.Positions;
         int at = 0;
 
         foreach (var (ordinal, frequency) in postings)
@@ -366,7 +392,7 @@ internal sealed class SegmentOverlay
     /// <summary>The overlay's terms starting with a prefix. The overlay is small by construction.</summary>
     public IEnumerable<string> TermsWithPrefix(string prefix)
     {
-        foreach (string term in _postings.Keys)
+        foreach (string term in _positionsByTerm.Keys)
         {
             if (term.StartsWith(prefix, StringComparison.Ordinal))
                 yield return term;
@@ -381,16 +407,16 @@ internal sealed class SegmentOverlay
 
     /// <summary>How many posting entries the overlay holds for the term — one per occurrence.</summary>
     public int CountPostings(string term) =>
-        _postings.TryGetValue(term, out var postings) ? postings.Count : 0;
+        term is not null && _positionsByTerm.TryGetValue(term, out var entry) ? entry.Postings.Count : 0;
 
     /// <summary>Total occurrences of the term across the overlay.</summary>
     public int CorpusFrequency(string term)
     {
         int total = 0;
 
-        if (_postings.TryGetValue(term, out var postings))
+        if (term is not null && _positionsByTerm.TryGetValue(term, out var entry))
         {
-            foreach (var (_, frequency) in postings)
+            foreach (var (_, frequency) in entry.Postings)
                 total += frequency;
         }
 
@@ -410,8 +436,10 @@ internal sealed class SegmentOverlay
         ReadOnlySpan<int> lengths)
         where TWeight : struct, IPostingWeight
     {
-        if (!_postings.TryGetValue(weight.Term, out var postings))
+        if (!_positionsByTerm.TryGetValue(weight.Term, out var entry))
             return;
+
+        var postings = entry.Postings;
 
         for (int i = 0; i < postings.Count; i++)
         {
@@ -423,7 +451,7 @@ internal sealed class SegmentOverlay
 
     /// <summary>How many of this term's postings the overlay holds, for <c>DocumentFrequency</c>.</summary>
     public int DocumentFrequency(string term) =>
-        _postings.TryGetValue(term, out var postings) ? CountDistinct(postings) : 0;
+        term is not null && _positionsByTerm.TryGetValue(term, out var entry) ? CountDistinct(entry.Postings) : 0;
 
     /// <summary>
     /// The largest frequency and the smallest document length this term has in the overlay, which is
@@ -436,13 +464,14 @@ internal sealed class SegmentOverlay
     /// </remarks>
     public bool TryGetTermFrequencyBound(string term, out TermFrequencyBound bound)
     {
-        if (!_postings.TryGetValue(term, out var postings) || postings.Count == 0)
+        if (term is null || !_positionsByTerm.TryGetValue(term, out var entry) || entry.Postings.Count == 0)
         {
             bound = default;
 
             return false;
         }
 
+        var postings = entry.Postings;
         int maxFrequency = 0;
         int minLength = int.MaxValue;
 
@@ -498,11 +527,9 @@ internal sealed class SegmentOverlay
         SearchDocument document,
         int ordinal,
         out string[] allTerms,
-        out TermPositions[] touched,
         out int touchedCount)
     {
         allTerms = [];
-        touched = [];
         touchedCount = 0;
 
         if (_tokenizer is not ISpanTokenizer tokenizer)
@@ -510,23 +537,15 @@ internal sealed class SegmentOverlay
 
         var fields = document.TextFields is { Count: > 0 } present ? present : null;
 
-        // Sized for the whole document: a run's term count cannot exceed the characters it came from, so
-        // with this destination no run can overflow and -1 can only mean the analysis declines.
-        int widest = document.Text.Length;
+        // The body is tokenized once into its own reusable buffer; fields are counted first to size the
+        // arrays, then tokenized once more to append. The old path tokenized the body twice and every
+        // field three times (count, append, and advance the next run's position).
+        int bodyLength = document.Text.Length;
 
-        if (fields is not null)
-        {
-            foreach (var (_, text) in fields)
-                widest += text.Length;
-        }
+        if (_bodyTerms.Length < bodyLength + 8)
+            _bodyTerms = new NormalizedTerm[Math.Max(bodyLength + 8, _bodyTerms.Length * 2)];
 
-        if (_normalized.Length < widest + 8)
-            _normalized = new NormalizedTerm[Math.Max(widest + 8, _normalized.Length * 2)];
-
-        // Probed before anything is recorded. The decline is not a property of the analysis — a tokenizer
-        // may serve one text and not another — so every run is asked first, and the counts it gives size
-        // the arrays the terms go into.
-        int bodyCount = CountSpans(tokenizer, document.Text, _normalized);
+        int bodyCount = CountSpans(tokenizer, document.Text, _bodyTerms);
 
         if (bodyCount < 0)
             return false;
@@ -535,8 +554,20 @@ internal sealed class SegmentOverlay
 
         if (fields is not null)
         {
+            // Sized for the whole document: a run's term count cannot exceed the characters it came
+            // from, so with this destination no run can overflow and -1 means the analysis declines.
+            int widest = bodyLength;
+
             foreach (var (_, text) in fields)
+                widest += text.Length;
+
+            if (_normalized.Length < widest + 8)
+                _normalized = new NormalizedTerm[Math.Max(widest + 8, _normalized.Length * 2)];
+
+            foreach (var (field, text) in fields)
             {
+                TextFields.ValidateNamed(field, nameof(document));
+
                 int count = CountSpans(tokenizer, text, _normalized);
 
                 if (count < 0)
@@ -547,25 +578,43 @@ internal sealed class SegmentOverlay
         }
 
         allTerms = new string[total];
-        touched = new TermPositions[total];
-
+        var touched = EnsureTouched(total);
         int at = 0;
 
-        AppendSpans(tokenizer, document.Text.AsSpan(), 0, ordinal, allTerms, touched, ref at, ref touchedCount);
+        AppendTerms(
+            _bodyTerms,
+            document.Text.AsSpan(),
+            bodyCount,
+            0,
+            ordinal,
+            allTerms,
+            touched,
+            ref at,
+            ref touchedCount);
 
         int next = bodyCount;
 
         if (fields is null)
             return true;
 
-        foreach (var (field, text) in fields)
+        foreach (var (_, text) in fields)
         {
-            TextFields.ValidateNamed(field, nameof(document));
-
             next += TextFields.PositionGap;
 
-            AppendSpans(tokenizer, text.AsSpan(), next, ordinal, allTerms, touched, ref at, ref touchedCount);
-            next += CountSpans(tokenizer, text, _normalized);
+            int count = CountSpans(tokenizer, text, _normalized);
+
+            AppendTerms(
+                _normalized,
+                text.AsSpan(),
+                count,
+                next,
+                ordinal,
+                allTerms,
+                touched,
+                ref at,
+                ref touchedCount);
+
+            next += count;
         }
 
         return true;
@@ -586,15 +635,16 @@ internal sealed class SegmentOverlay
     }
 
     /// <summary>
-    /// Appends one run's terms at <paramref name="start"/>.
+    /// Appends one already-tokenized run's terms at <paramref name="start"/>.
     /// </summary>
     /// <remarks>
     /// Cannot decline: the caller probes the analysis and sizes the destinations for the whole document
     /// before calling this, so nothing here can leave the overlay half-written.
     /// </remarks>
-    private void AppendSpans(
-        ISpanTokenizer tokenizer,
+    private void AppendTerms(
+        NormalizedTerm[] source,
         ReadOnlySpan<char> text,
+        int count,
         int start,
         int ordinal,
         string[] allTerms,
@@ -602,11 +652,9 @@ internal sealed class SegmentOverlay
         ref int at,
         ref int touchedCount)
     {
-        int count = CountSpans(tokenizer, text, _normalized);
-
         for (int i = 0; i < count; i++)
         {
-            var term = _normalized[i];
+            var term = source[i];
 
             // The materialized string is the rare case; a term whose normalized form is a slice is
             // looked up without one, and materialized only when it is new to the vocabulary.
@@ -657,7 +705,6 @@ internal sealed class SegmentOverlay
         SearchDocument document,
         int ordinal,
         out string[] allTerms,
-        out TermPositions[] touched,
         out int touchedCount)
     {
         var runs = PositionedFields.Runs(_tokenizer, document);
@@ -668,7 +715,7 @@ internal sealed class SegmentOverlay
             total += run.Terms.Count;
 
         allTerms = new string[total];
-        touched = new TermPositions[total];
+        var touched = EnsureTouched(total);
 
         int at = 0;
         touchedCount = 0;
@@ -706,8 +753,10 @@ internal sealed class SegmentOverlay
 
         foreach (string term in terms)
         {
-            if (!_postings.TryGetValue(term, out var postings))
+            if (!_positionsByTerm.TryGetValue(term, out var entry))
                 continue;
+
+            var postings = entry.Postings;
 
             for (int i = postings.Count - 1; i >= 0; i--)
             {
@@ -720,13 +769,12 @@ internal sealed class SegmentOverlay
                 for (int k = 0; k < i; k++)
                     start += postings[k].Frequency;
 
-                _positionsByTerm[term].Positions.RemoveRange(start, postings[i].Frequency);
+                entry.Positions.RemoveRange(start, postings[i].Frequency);
                 postings.RemoveAt(i);
             }
 
             if (postings.Count == 0)
             {
-                _postings.Remove(term);
                 _positionsByTerm.Remove(term);
             }
             else
@@ -734,8 +782,8 @@ internal sealed class SegmentOverlay
                 // The ordinal may be reused by the next Add. Forget which document was touched
                 // last so AppendSpans/AddStrings emits a fresh posting instead of treating the
                 // reused ordinal as already recorded.
-                _positionsByTerm[term].LastOrdinal = -1;
-                _positionsByTerm[term].CurrentFrequency = 0;
+                entry.LastOrdinal = -1;
+                entry.CurrentFrequency = 0;
             }
         }
 

@@ -274,7 +274,7 @@ internal sealed class SegmentChain : IReadOnlyTextIndex, IAccumulatingIndex, ICa
     /// returns how many it wrote.
     /// </summary>
     internal void CollectOverlayPostings(
-        string term,
+        ReadOnlySpan<char> term,
         List<int> ordinals,
         List<int> frequencies,
         List<int>? positions = null) =>
