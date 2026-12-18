@@ -350,6 +350,15 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
             return fieldId == DefaultFieldId ? totalCount : 0;
         }
 
+        /// <summary>
+        /// Named-field frequency without resolving the term entry: a named-field occurrence can only
+        /// exist where the side map has an entry, so the caller skips the ByOrdinal probe entirely.
+        /// </summary>
+        public int GetNamedFieldTermFrequency(int ordinal, int fieldId) =>
+            _fieldCountsByOrdinal is { } map && map.TryGetValue(ordinal, out var counts)
+                ? counts.Get(fieldId)
+                : 0;
+
         public void RecordFieldOccurrence(int ordinal, int fieldId, int totalBefore)
         {
             if (fieldId < 0)
@@ -2255,15 +2264,30 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
         TextFields.Validate(field, nameof(field));
         ArgumentNullException.ThrowIfNull(term);
 
-        if (!_fieldIds.TryGetValue(field, out int fieldId) ||
-            !_documents.TryGetValue(documentId, out int ordinal) ||
-            !_postings.TryGetValue(term, out var posting) ||
-            !posting.ByOrdinal.TryGetValue(ordinal, out var entry))
+        bool defaultField = field.Length == 0;
+        int fieldId;
+
+        if (defaultField)
+        {
+            fieldId = DefaultFieldId;
+        }
+        else if (!_fieldIds.TryGetValue(field, out fieldId))
         {
             return 0;
         }
 
-        return posting.GetFieldTermFrequency(ordinal, fieldId, entry.Count);
+        if (!_documents.TryGetValue(documentId, out int ordinal) ||
+            !_postings.TryGetValue(term, out var posting))
+        {
+            return 0;
+        }
+
+        if (!defaultField)
+            return posting.GetNamedFieldTermFrequency(ordinal, fieldId);
+
+        return posting.ByOrdinal.TryGetValue(ordinal, out var entry)
+            ? posting.GetFieldTermFrequency(ordinal, fieldId, entry.Count)
+            : 0;
     }
 
     /// <inheritdoc />
@@ -2297,8 +2321,17 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
         TextFields.Validate(field, nameof(field));
         ArgumentNullException.ThrowIfNull(term);
 
-        return _fieldIds.TryGetValue(field, out int fieldId) &&
-               _postings.TryGetValue(term, out var posting)
+        int fieldId;
+        if (field.Length == 0)
+        {
+            fieldId = DefaultFieldId;
+        }
+        else if (!_fieldIds.TryGetValue(field, out fieldId))
+        {
+            return 0;
+        }
+
+        return _postings.TryGetValue(term, out var posting)
             ? posting.GetFieldDocumentFrequency(fieldId)
             : 0;
     }
