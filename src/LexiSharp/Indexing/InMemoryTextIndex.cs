@@ -1132,18 +1132,29 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
         //
         // The body and the text fields come from one layout, PositionedFields, so this index, the
         // store's overlay and a segment all place a field's tokens at the same positions.
-        var allTerms = new List<string>();
+        int documentChars = document.Text?.Length ?? 0;
+
+        if (document.TextFields is { Count: > 0 } termFields)
+        {
+            foreach (var (_, text) in termFields)
+                documentChars += text?.Length ?? 0;
+        }
+
+        // Tokenized straight into one list, sized from the document's characters: a run is a slice
+        // of its source, so this is one allocation per document instead of two growing lists (one
+        // per run, one union) plus their copies. Roughly one term per four characters is typical
+        // for prose; List grows from here for denser input.
+        var allTerms = new List<string>(Math.Max(16, documentChars / 4));
         int length = 0;
 
         // Body run, then every text field, laid out in the same position space
         // PositionedFields defines (body first, then each field after a gap).
         {
             int bodyFieldId = GetOrAddFieldId(TextFields.Default);
-            var bodyTerms = TokenizeRunIntoTerms(_tokenizer, document.Text ?? string.Empty, document.Id, ordinal, 0, bodyFieldId);
-            int bodyCount = bodyTerms.Count;
-            RecordField(TextFields.Default, ordinal, 0, bodyTerms);
-            allTerms.AddRange(bodyTerms);
-            length += bodyTerms.Count;
+            int bodyCount = TokenizeRunIntoTerms(
+                _tokenizer, document.Text ?? string.Empty, document.Id, ordinal, 0, bodyFieldId, allTerms);
+            RecordField(TextFields.Default, ordinal, 0, bodyCount);
+            length += bodyCount;
 
             if (document.TextFields is { Count: > 0 } fields)
             {
@@ -1157,13 +1168,12 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
                     int start = next;
                     int fieldId = GetOrAddFieldId(field);
 
-                    var terms = TokenizeRunIntoTerms(_tokenizer, text ?? string.Empty, document.Id, ordinal, start, fieldId);
-                    var fieldTerms = terms;
-                    RecordField(field, ordinal, start, terms);
-                    allTerms.AddRange(terms);
-                    length += terms.Count;
+                    int fieldCount = TokenizeRunIntoTerms(
+                        _tokenizer, text ?? string.Empty, document.Id, ordinal, start, fieldId, allTerms);
+                    RecordField(field, ordinal, start, fieldCount);
+                    length += fieldCount;
 
-                    next += terms.Count;
+                    next += fieldCount;
                 }
             }
         }
@@ -1243,9 +1253,16 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
     /// when the tokenizer can serve it (no string allocation for terms that are already their own
     /// normal form); falls back to the string path otherwise.
     /// </summary>
-    private List<string> TokenizeRunIntoTerms(ITokenizer tokenizer, string text, string documentId, int ordinal, int startPosition, int fieldId)
+    private int TokenizeRunIntoTerms(
+        ITokenizer tokenizer,
+        string text,
+        string documentId,
+        int ordinal,
+        int startPosition,
+        int fieldId,
+        List<string> destination)
     {
-        var terms = new List<string>();
+        int startCount = destination.Count;
 
         if (tokenizer is ISpanTokenizer spanTok && !string.IsNullOrEmpty(text))
         {
@@ -1260,10 +1277,10 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
                     for (int i = 0; i < count; i++)
                     {
                         var span = buffer[i].View(text.AsSpan());
-                        terms.Add(Post(documentId, ordinal, span, startPosition + i, fieldId));
+                        destination.Add(Post(documentId, ordinal, span, startPosition + i, fieldId));
                     }
 
-                    return terms;
+                    return count;
                 }
             }
             finally
@@ -1275,11 +1292,11 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
 
         foreach (var token in tokenizer.Tokenize(text))
         {
-            int i = terms.Count;
-            terms.Add(Post(documentId, ordinal, token, startPosition + i, fieldId));
+            int i = destination.Count - startCount;
+            destination.Add(Post(documentId, ordinal, token, startPosition + i, fieldId));
         }
 
-        return terms;
+        return destination.Count - startCount;
     }
 
     private int GetOrAddFieldId(string field)
@@ -1301,8 +1318,8 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
     /// <param name="field">The field the run belongs to.</param>
     /// <param name="ordinal">The ordinal of the document being indexed.</param>
     /// <param name="start">Position of the run's first token in the document's position space.</param>
-    /// <param name="terms">The run's tokens, in order.</param>
-    private void RecordField(string field, int ordinal, int start, IReadOnlyList<string> terms)
+    /// <param name="termCount">The number of tokens the run contributed.</param>
+    private void RecordField(string field, int ordinal, int start, int termCount)
     {
         if (!_fieldLengths.TryGetValue(field, out var lengths))
         {
@@ -1310,7 +1327,7 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
             _fieldLengths[field] = lengths;
         }
 
-        lengths[ordinal] = terms.Count;
+        lengths[ordinal] = termCount;
 
         if (!_fieldStarts.TryGetValue(field, out var starts))
         {
@@ -1321,7 +1338,7 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
         starts[ordinal] = start;
 
         _fieldTotalTokens[field] = (_fieldTotalTokens.TryGetValue(field, out long total) ? total : 0)
-            + terms.Count;
+            + termCount;
     }
 
     /// <summary>
