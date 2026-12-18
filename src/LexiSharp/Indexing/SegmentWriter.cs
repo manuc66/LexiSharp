@@ -82,7 +82,23 @@ internal static class SegmentWriter
     /// of it, which was a second array of the segment's size on every write — 1,203 MB allocated for a
     /// commit whose segment is 267 MB, of which this copy was the larger half.
     /// </remarks>
-    public static byte[] Write(ITextIndex index, long journalSequence = 0)
+    public static byte[] Write(ITextIndex index, long journalSequence = 0) =>
+        WriteCore(index, journalSequence, collectIds: false, out _);
+
+    /// <summary>
+    /// Writes the segment and returns the document ids it wrote, in ordinal order, so the index built
+    /// over these bytes can reuse the strings the source already holds instead of decoding them back.
+    /// </summary>
+    /// <remarks>
+    /// The array is <c>null</c> when an id is not well-formed UTF-16: the writer replaces an unpaired
+    /// surrogate on encode and the reader would get U+FFFD back, so the caller must decode to keep the
+    /// reopened segment's id identical to a fresh open. Every ordinary id is returned as a reference,
+    /// with no string allocation.
+    /// </remarks>
+    internal static byte[] WriteWithIds(ITextIndex index, long journalSequence, out string[]? ids) =>
+        WriteCore(index, journalSequence, collectIds: true, out ids);
+
+    private static byte[] WriteCore(ITextIndex index, long journalSequence, bool collectIds, out string[]? ids)
     {
         ArgumentNullException.ThrowIfNull(index);
 
@@ -95,8 +111,10 @@ internal static class SegmentWriter
         var plan = Plan(index);
 
         var segment = new byte[plan.Total];
+        string[]? idBuffer = collectIds ? new string[Requires(index).OrdinalSpace] : null;
 
-        int written = Build(index, plan, segment, journalSequence);
+        int written = Build(index, plan, segment, journalSequence, idBuffer, out bool idsRoundTrip);
+        ids = idBuffer is not null && idsRoundTrip ? idBuffer : null;
 
         // Two directions of failure, and neither is silent. An overrun is stopped by the span's own
         // bounds check inside Build, which has a destination the exact size of the plan. An underrun is
@@ -120,8 +138,8 @@ internal static class SegmentWriter
     /// Every region's size is taken from the same primitives the write takes it from, rather than from
     /// a second hand-written encoding: a string's size is <see cref="Encoding.UTF8"/>'s byte count,
     /// which is what sizes the span <see cref="Body.WriteLengthPrefixed"/> encodes into; a postings
-    /// region is <c>PostingBlocks.Measure</c>, which is what sizes the span
-    /// <see cref="PostingBlocks.Write"/> encodes into. The tables are fixed width.
+    /// region is <c>PostingBlocks.Measure</c>, which is what sizes the span the posting write
+    /// encodes into. The tables are fixed width.
     /// <para>
     /// This builds the whole <see cref="SegmentPlan"/> and reports its total, so it pays the term sort
     /// a caller who only wants a size did not need. It is the honest price of the plan being one
@@ -177,7 +195,8 @@ internal static class SegmentWriter
 
         // Documents: each record, then the two int-per-ordinal tables that follow them. The records'
         // sizes do not depend on the order the documents are walked in, which is why this pass does
-        // not reproduce the walk.
+        // not reproduce the walk. The end of the records is the documents table's offset, which the
+        // build needs before it writes the first record so it can fill that table in place.
         for (int ordinal = 0; ordinal < source.OrdinalSpace; ordinal++)
         {
             var document = DocumentOf(source, ordinal);
@@ -189,27 +208,22 @@ internal static class SegmentWriter
                 + DictionarySize(document.TextFields);
         }
 
+        long documentsTableOffset = total;
         total += 2L * sizeof(int) * source.OrdinalSpace;
 
         // Postings: one region per term, measured once and carried to the build. This was the single
         // largest cost of the measure — a term's postings are walked to size them, and the build then
-        // walked the same postings a second time for the write itself.
+        // walked the same postings a second time for the write itself. The term-level bounds are not
+        // carried: the build's own write pass computes them from the same block layouts, so they cost
+        // no array here.
         var postingsSizes = new int[terms.Length];
-        var maxFrequencies = new int[terms.Length];
-        var minLengths = new int[terms.Length];
 
         for (int i = 0; i < terms.Length; i++)
         {
             var view = Resolve(source, terms[i]);
 
-            // The same walk sizes the postings and aggregates the term-level pair a scorer bounds its
-            // contribution with, so storing the pair costs the two writes in the term entry and no
-            // second pass over the corpus.
             postingsSizes[i] = PostingBlocks.Measure(
-                view.Ordinals, view.Frequencies, view.Lengths, view.Positions, out TermFrequencyBound bound);
-
-            maxFrequencies[i] = bound.MaxFrequency;
-            minLengths[i] = bound.MinDocumentLength;
+                view.Ordinals, view.Frequencies, view.Lengths, view.Positions);
 
             total += TermEntrySize(terms[i]) + postingsSizes[i];
         }
@@ -222,7 +236,7 @@ internal static class SegmentWriter
                 $"a segment's offsets are thirty-two bit, so it holds at most {MaxSegmentBytes} bytes; this corpus measures {total}");
         }
 
-        return new SegmentPlan(terms, postingsSizes, maxFrequencies, minLengths, (int)total);
+        return new SegmentPlan(terms, postingsSizes, (int)documentsTableOffset, (int)total);
     }
 
     /// <summary>
@@ -233,21 +247,39 @@ internal static class SegmentWriter
     /// The index cannot be read through the capabilities a segment needs, or it holds a gap where a
     /// document was removed.
     /// </exception>
-    private static int Build(ITextIndex index, in SegmentPlan plan, Span<byte> segment, long journalSequence)
+    private static int Build(
+        ITextIndex index,
+        in SegmentPlan plan,
+        Span<byte> segment,
+        long journalSequence,
+        string[]? ids,
+        out bool idsRoundTrip)
     {
         ISpanAccumulatingIndex source = Requires(index);
         string[] terms = plan.Terms;
 
         var body = new Body(segment.Slice(HeaderBytes));
 
-        // Documents: entries first, then the table that says where they are.
-        var documentOffsets = new int[source.OrdinalSpace];
+        // Documents: entries first, then the table that says where they are. The plan knows where the
+        // table begins before the first record is written, so each record's offset lands directly in
+        // its slot rather than in an ordinal-indexed array that is copied out afterwards.
+        bool idsUsable = ids is not null;
 
         for (int ordinal = 0; ordinal < source.OrdinalSpace; ordinal++)
         {
             var document = DocumentOf(source, ordinal);
 
-            documentOffsets[ordinal] = HeaderBytes + body.Position;
+            if (ids is not null && idsUsable)
+            {
+                if (IsWellFormedUtf16(document.Id))
+                    ids[ordinal] = document.Id;
+                else
+                    idsUsable = false;
+            }
+
+            BinaryPrimitives.WriteInt32LittleEndian(
+                segment.Slice(plan.DocumentsTableOffset + (ordinal * sizeof(int)), sizeof(int)),
+                HeaderBytes + body.Position);
             body.WriteLengthPrefixed(document.Id);
             body.WriteLengthPrefixed(document.Text);
 
@@ -268,9 +300,17 @@ internal static class SegmentWriter
         }
 
         long documentsTableOffset = HeaderBytes + body.Position;
+        idsRoundTrip = idsUsable;
 
-        foreach (int offset in documentOffsets)
-            body.WriteInt32(offset);
+        if (documentsTableOffset != plan.DocumentsTableOffset)
+        {
+            throw new InvalidOperationException(
+                $"the documents table was planned at {plan.DocumentsTableOffset} and built at {documentsTableOffset}");
+        }
+
+        // The records' offsets were written into the table as each document was encoded; step the body
+        // cursor over the table so the lengths region starts where the plan put it.
+        body.Position += sizeof(int) * source.OrdinalSpace;
 
         // Lengths: one int per ordinal, in ordinal order.
         long lengthsOffset = HeaderBytes + body.Position;
@@ -281,9 +321,32 @@ internal static class SegmentWriter
             body.WriteInt32(source.DocumentLength(document.Id));
         }
 
-        // Postings: one region per term, in dictionary order.
-        var postingsOffsets = new int[terms.Length];
-        var frequencies = new int[terms.Length];
+        // Postings: one region per term, in dictionary order. Their total size is known from the
+        // plan, so the term entries and their table offsets are known before the first postings
+        // region is written: each term's entry is filled in place right after its postings are
+        // encoded, and the array that used to hold its frequency and offset between the two loops
+        // is not needed.
+        int postingsStart = HeaderBytes + body.Position;
+        int postingsBytes = 0;
+        int termEntriesBytes = 0;
+
+        for (int i = 0; i < terms.Length; i++)
+        {
+            postingsBytes += plan.PostingsSizes[i];
+            termEntriesBytes += TermEntrySize(terms[i]);
+        }
+
+        long termsEntriesStart = (long)postingsStart + postingsBytes;
+        long termsTableOffset = termsEntriesStart + termEntriesBytes;
+        long finalSize = termsTableOffset + ((long)sizeof(int) * terms.Length);
+
+        if (finalSize != plan.Total)
+        {
+            throw new InvalidOperationException(
+                $"the segment was planned at {plan.Total} bytes and its regions add up to {finalSize}");
+        }
+
+        int entryOffset = (int)termsEntriesStart;
 
         for (int i = 0; i < terms.Length; i++)
         {
@@ -300,21 +363,18 @@ internal static class SegmentWriter
             // function. Measuring it again here would walk the postings a second time, which measured at
             // 325 ms for a 100,000-term corpus and was the whole of a write's extra processor time.
             int size = plan.PostingsSizes[i];
-
-            postingsOffsets[i] = HeaderBytes + body.Position;
-            frequencies[i] = view.Count;
+            int postingsOffset = HeaderBytes + body.Position;
 
             int written = PostingBlocks.Write(
-                view.Ordinals, view.Frequencies, view.Lengths, view.Positions, body.Span(size));
+                view.Ordinals, view.Frequencies, view.Lengths, view.Positions, body.Span(size), out TermFrequencyBound bound);
 
             // The same measure that sizes the destination also bounds what is written into it: a region
             // that disagrees is a defect in the layout, not in this corpus, and it is caught here
-            // rather than by a reader that decodes the wrong number of entries.
-            // The same size that sized the destination also bounds what is written into it: a region
-            // that disagrees is a defect in the layout, not in this corpus, and it is caught here
-            // rather than by a reader that decodes the wrong number of entries. This is what the plan
-            // is guarded by — a cached size that no longer matches the term's postings fails the write
-            // instead of truncating one.
+            // rather than by a reader that decodes the wrong number of entries. The same size that sized
+            // the destination also bounds what is written into it: a region that disagrees is a defect
+            // in the layout, not in this corpus, and it is caught here rather than by a reader that
+            // decodes the wrong number of entries. This is what the plan is guarded by — a cached size
+            // that no longer matches the term's postings fails the write instead of truncating one.
             if (written != size)
             {
                 throw new InvalidOperationException(
@@ -322,30 +382,29 @@ internal static class SegmentWriter
             }
 
             body.Position += written;
-        }
 
-        // Terms: entries first, then their table. The table holds each entry's offset; walking the
-        // known entry sizes afterwards computes them without a per-term offset array.
-        int termsEntriesStart = body.Position;
-
-        for (int i = 0; i < terms.Length; i++)
-        {
-            body.WriteTermEntry(
+            // Terms: entries first, then their table. Both positions were computed from the plan, so
+            // the entry is encoded at its final offset as soon as its postings have been written.
+            var entry = new Body(segment.Slice(entryOffset));
+            entry.WriteTermEntry(
                 terms[i],
-                frequencies[i],
-                postingsOffsets[i],
-                plan.PostingsSizes[i],
-                plan.MaxFrequencies[i],
-                plan.MinLengths[i]);
+                view.Count,
+                postingsOffset,
+                size,
+                bound.MaxFrequency,
+                bound.MinDocumentLength);
+
+            BinaryPrimitives.WriteInt32LittleEndian(
+                segment.Slice((int)termsTableOffset + (i * sizeof(int)), sizeof(int)),
+                entryOffset);
+
+            entryOffset += TermEntrySize(terms[i]);
         }
 
-        long termsTableOffset = HeaderBytes + body.Position;
-        int entryOffset = HeaderBytes + termsEntriesStart;
-
-        for (int i = 0; i < terms.Length; i++)
+        if (entryOffset != termsTableOffset)
         {
-            body.WriteInt32(entryOffset);
-            entryOffset += TermEntrySize(terms[i]);
+            throw new InvalidOperationException(
+                $"the term entries end at {entryOffset}, not at the table at {termsTableOffset}");
         }
 
         // The header is written last and in place: its offsets are the ones the body planned, and it is
@@ -360,7 +419,7 @@ internal static class SegmentWriter
         BinaryPrimitives.WriteInt64LittleEndian(header[32..], termsTableOffset);
         BinaryPrimitives.WriteInt64LittleEndian(header[40..], journalSequence);
 
-        return HeaderBytes + body.Position;
+        return (int)finalSize;
     }
 
     /// <summary>
@@ -378,8 +437,7 @@ internal static class SegmentWriter
     private readonly ref struct SegmentPlan(
         string[] terms,
         int[] postingsSizes,
-        int[] maxFrequencies,
-        int[] minLengths,
+        int documentsTableOffset,
         int total)
     {
         /// <summary>The terms in code point order, which is the order the dictionary is written in.</summary>
@@ -388,11 +446,8 @@ internal static class SegmentWriter
         /// <summary>Bytes each term's postings occupy, in the same order as <see cref="Terms"/>.</summary>
         public readonly int[] PostingsSizes = postingsSizes;
 
-        /// <summary>Largest term frequency per term, in the same order as <see cref="Terms"/>.</summary>
-        public readonly int[] MaxFrequencies = maxFrequencies;
-
-        /// <summary>Smallest document length per term, in the same order as <see cref="Terms"/>.</summary>
-        public readonly int[] MinLengths = minLengths;
+        /// <summary>Absolute offset of the documents table, known once the document sizes are summed.</summary>
+        public readonly int DocumentsTableOffset = documentsTableOffset;
 
         /// <summary>The segment's exact length, header included.</summary>
         public readonly int Total = total;
@@ -441,6 +496,29 @@ internal static class SegmentWriter
         }
 
         return leftSpan.Length.CompareTo(rightSpan.Length);
+    }
+
+    /// <summary>Whether a string survives UTF-8 encode and decode unchanged.</summary>
+    private static bool IsWellFormedUtf16(string value)
+    {
+        for (int i = 0; i < value.Length; i++)
+        {
+            char c = value[i];
+
+            if (char.IsHighSurrogate(c))
+            {
+                if (i + 1 >= value.Length || !char.IsLowSurrogate(value[i + 1]))
+                    return false;
+
+                i++;
+            }
+            else if (char.IsLowSurrogate(c))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>Bytes <see cref="Body.WriteLengthPrefixed"/> writes for <paramref name="value"/>.</summary>

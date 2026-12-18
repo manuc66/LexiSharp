@@ -851,6 +851,49 @@ public class SegmentedTextIndexTests
     }
 
 
+    [Fact]
+    public void ACommitKeepsTheSameIdsAsAReopen()
+    {
+        // The commit reuses the source's id strings instead of decoding them back out of the segment.
+        // A well-formed id, including non-BMP text, keeps its exact value; an unpaired surrogate is
+        // replaced by UTF-8 on write, so the writer declines the shortcut and the committed index must
+        // still match what a fresh open of the same bytes reports.
+        string directory = NewDirectory();
+
+        try
+        {
+            var store = new SegmentedTextIndex(directory, journal: JournalOptions.Disabled);
+            store.Index(
+            [
+                new SearchDocument("alpha", "one two"),
+                new SearchDocument("café-😀", "one three"),
+                new SearchDocument("bad\uD800id", "two three"),
+            ]);
+
+            using var committed = store.Commit();
+            using var reopened = new SegmentedTextIndex(directory, journal: JournalOptions.Disabled);
+
+            string[] committedIds = committed.Documents.Select(document => document.Id).ToArray();
+            string[] reopenedIds = reopened.Documents.Select(document => document.Id).ToArray();
+
+            Assert.Equal(reopenedIds, committedIds);
+            Assert.Contains("alpha", committedIds);
+            Assert.Contains("café-😀", committedIds);
+
+            foreach (string id in committedIds)
+            {
+                Assert.True(committed.Contains(id));
+                Assert.True(committed.TryGetDocument(id, out _));
+                Assert.Equal(reopened.DocumentLength(id), committed.DocumentLength(id));
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
+    }
+
+
     private static void Seed(string directory)
     {
         var store = new SegmentedTextIndex(directory);

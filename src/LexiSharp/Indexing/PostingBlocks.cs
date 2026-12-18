@@ -75,7 +75,7 @@ internal static class PostingBlocks
     /// <summary>Bytes one entry of the skip table takes: a window index and an offset.</summary>
     public const int SkipEntryBytes = 2 * sizeof(uint);
 
-    /// <summary>Bytes <see cref="Write"/> would write for these postings.</summary>
+    /// <summary>Bytes the write pass would write for these postings.</summary>
     /// <remarks>
     /// <paramref name="ordinals"/> must be strictly ascending and <paramref name="lengths"/> indexed
     /// by ordinal, which is what the index's flat copies are. <paramref name="positions"/> holds, in
@@ -90,7 +90,7 @@ internal static class PostingBlocks
         Measure(ordinals, frequencies, lengths, positions, out _);
 
     /// <summary>
-    /// Bytes <see cref="Write"/> would write for these postings, and the term-level frequency bound
+    /// Bytes the write pass would write for these postings, and the term-level frequency bound
     /// the same walk can aggregate from its blocks.
     /// </summary>
     /// <remarks>
@@ -199,7 +199,20 @@ internal static class PostingBlocks
         ReadOnlySpan<int> frequencies,
         ReadOnlySpan<int> lengths,
         ReadOnlySpan<int> positions,
-        Span<byte> destination)
+        Span<byte> destination) =>
+        Write(ordinals, frequencies, lengths, positions, destination, out _);
+
+    /// <summary>
+    /// Writes the region and reports the term-level frequency bound the same block layouts aggregate
+    /// to, so the caller can store it in the term entry without keeping the measure pass's copy alive.
+    /// </summary>
+    public static int Write(
+        ReadOnlySpan<int> ordinals,
+        ReadOnlySpan<int> frequencies,
+        ReadOnlySpan<int> lengths,
+        ReadOnlySpan<int> positions,
+        Span<byte> destination,
+        out TermFrequencyBound bound)
     {
         int blockCount = CountBlocks(ordinals);
         int skipCount = SkipCount(blockCount);
@@ -215,6 +228,8 @@ internal static class PostingBlocks
             int block = 0;
             int index = 0;
             int positionStart = 0;
+            int maxFrequency = 0;
+            int minLength = int.MaxValue;
 
             // Each block's layout, computed once and carried to the encoding below. This pass used to
             // size a block and the encoding pass used to size it again.
@@ -227,6 +242,12 @@ internal static class PostingBlocks
 
                 layouts[block] = layout;
 
+                if (layout.MaxFrequency > maxFrequency)
+                    maxFrequency = layout.MaxFrequency;
+
+                if (layout.MinLength < minLength)
+                    minLength = layout.MinLength;
+
                 if (block % SkipEvery == 0)
                 {
                     skipWindows[block / SkipEvery] = ordinals[index] / BlockSpan;
@@ -238,6 +259,10 @@ internal static class PostingBlocks
                 index = end;
                 block++;
             }
+
+            bound = ordinals.Length == 0
+                ? default
+                : new TermFrequencyBound(maxFrequency, minLength);
 
             int written = Varints.Write(blockCount, destination);
 

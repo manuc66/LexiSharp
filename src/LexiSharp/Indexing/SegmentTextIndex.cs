@@ -23,8 +23,9 @@ namespace LexiSharp.Indexing;
 /// </para>
 /// <list type="bullet">
 /// <item><description>
-/// <b>An id to ordinal map, built when the segment opens</b> — a <see cref="Dictionary{TKey,TValue}"/>
-/// for now, which is the largest thing this type allocates and the first thing to make lean.
+/// <b>An id to ordinal map, built when the segment opens</b> — an open-addressed table over the id
+/// array the index already holds, so the keys cost no second array and the buckets are the only
+/// structure beyond the ids themselves.
 /// </description></item>
 /// <item><description>
 /// <b>Positions are recomputed, not stored.</b> A segment holds no positions, so
@@ -72,17 +73,29 @@ internal sealed class SegmentTextIndex : IReadOnlyTextIndex, IAccumulatingIndex,
 {
     private readonly SegmentReader _reader;
     private readonly ITokenizer _tokenizer;
-    private readonly Dictionary<string, int> _ordinals;
 
     /// <summary>
     /// Ordinal to the id string, so the window's tie-break costs a reference read rather than a decode.
     /// </summary>
     /// <remarks>
-    /// The strings are the ones <see cref="_ordinals"/> already holds as keys, built during open, so this
-    /// array is eight bytes a document and allocates no string of its own. Without it, every id the
-    /// tie-break asks for decodes the stored document and allocates a fresh string.
+    /// The strings are built during open, so this array is eight bytes a document and allocates no
+    /// string of its own. Without it, every id the tie-break asks for decodes the stored document and
+    /// allocates a fresh string. The id map's buckets hold <c>ordinal + 1</c> and compare against
+    /// this same array, so no second key array exists for the map.
     /// </remarks>
     private readonly string[] _ids;
+
+    /// <summary>
+    /// Open-addressed id to ordinal table: each bucket holds <c>ordinal + 1</c>, or zero when empty.
+    /// </summary>
+    /// <remarks>
+    /// A <see cref="Dictionary{TKey,TValue}"/> at 20,000 documents allocated its bucket array and a
+    /// 24-byte entry per document — about 480 KB of the index's open — while this is one
+    /// power-of-two <c>int</c> array at a load below two thirds and uses <see cref="_ids"/> as the
+    /// key storage. Duplicate ids resolve to the last ordinal written, matching the dictionary this
+    /// replaced.
+    /// </remarks>
+    private readonly int[] _idBuckets;
 
     private readonly int[] _lengths;
     private readonly DecodedPostingsCache? _decoded;
@@ -110,6 +123,24 @@ internal sealed class SegmentTextIndex : IReadOnlyTextIndex, IAccumulatingIndex,
     /// <see cref="MappedSegment"/>.
     /// </remarks>
     internal SegmentTextIndex(SegmentSource source, ITokenizer? tokenizer = null, DecodedPostingsCache? decoded = null, RetrievalLog? log = null)
+        : this(source, tokenizer, decoded, log, ids: null)
+    {
+    }
+
+    /// <summary>
+    /// Opens the index with ids the writer already holds from the source, in ordinal order.
+    /// </summary>
+    /// <remarks>
+    /// Reusing those string references skips one UTF-8 decode per document on a commit that keeps the
+    /// index over the bytes it just wrote. The writer only supplies ids it verified survive the
+    /// encode/decode round trip, so the index still answers exactly what a fresh open would.
+    /// </remarks>
+    internal SegmentTextIndex(byte[] bytes, ITokenizer? tokenizer, string[]? ids)
+        : this(new ArraySegmentSource(bytes), tokenizer, null, null, ids)
+    {
+    }
+
+    private SegmentTextIndex(SegmentSource source, ITokenizer? tokenizer, DecodedPostingsCache? decoded, RetrievalLog? log, string[]? ids)
     {
         _reader = new SegmentReader(source);
         _tokenizer = tokenizer ?? Tokenizer.Default;
@@ -126,25 +157,99 @@ internal sealed class SegmentTextIndex : IReadOnlyTextIndex, IAccumulatingIndex,
                 0,
                 _reader.DocumentCount));
         }
-        _ordinals = new Dictionary<string, int>(_reader.DocumentCount, StringComparer.Ordinal);
-        _ids = new string[_reader.DocumentCount];
-        _lengths = new int[_reader.DocumentCount];
+
+        int documentCount = _reader.DocumentCount;
+
+        if (ids is not null && ids.Length != documentCount)
+            throw new ArgumentException("the id list does not match the segment's document count", nameof(ids));
+
+        _ids = ids ?? new string[documentCount];
+        _idBuckets = AllocateIdBuckets(documentCount);
+        _lengths = new int[documentCount];
 
         long tokens = 0;
 
-        for (int ordinal = 0; ordinal < _reader.DocumentCount; ordinal++)
+        for (int ordinal = 0; ordinal < documentCount; ordinal++)
         {
-            // One decode of each id, kept twice: as the dictionary key the read surface resolves through,
-            // and at the ordinal the window's tie-break asks for.
-            string id = _reader.DocumentId(ordinal);
+            // One decode of each id, kept twice: at the ordinal the window's tie-break asks for, and
+            // as the key the open-addressed map compares against. When the writer handed the ids over,
+            // they are already in _ids and the stored bytes are not decoded a second time.
+            string id = ids is not null ? _ids[ordinal] : _reader.DocumentId(ordinal);
 
-            _ordinals[id] = ordinal;
-            _ids[ordinal] = id;
+            if (ids is null)
+                _ids[ordinal] = id;
+
+            InsertId(id, ordinal);
             _lengths[ordinal] = _reader.DocumentLength(ordinal);
             tokens += _lengths[ordinal];
         }
 
         CorpusTokenCount = tokens;
+    }
+
+    private static int[] AllocateIdBuckets(int count)
+    {
+        if (count == 0)
+            return [];
+
+        long target = (long)count + (count >> 1) + 1;
+        int capacity = 4;
+
+        while (capacity < target)
+            capacity = checked(capacity << 1);
+
+        return new int[capacity];
+    }
+
+    private void InsertId(string id, int ordinal)
+    {
+        int mask = _idBuckets.Length - 1;
+        int slot = (int)((uint)StringComparer.Ordinal.GetHashCode(id) & (uint)mask);
+
+        while (true)
+        {
+            int entry = _idBuckets[slot];
+
+            if (entry == 0)
+            {
+                _idBuckets[slot] = ordinal + 1;
+                return;
+            }
+
+            if (string.Equals(_ids[entry - 1], id, StringComparison.Ordinal))
+            {
+                _idBuckets[slot] = ordinal + 1;
+                return;
+            }
+
+            slot = (slot + 1) & mask;
+        }
+    }
+
+    private int FindOrdinal(string documentId)
+    {
+        ArgumentNullException.ThrowIfNull(documentId);
+
+        if (_idBuckets.Length == 0)
+            return -1;
+
+        int mask = _idBuckets.Length - 1;
+        int slot = (int)((uint)StringComparer.Ordinal.GetHashCode(documentId) & (uint)mask);
+
+        while (true)
+        {
+            int entry = _idBuckets[slot];
+
+            if (entry == 0)
+                return -1;
+
+            int ordinal = entry - 1;
+
+            if (string.Equals(_ids[ordinal], documentId, StringComparison.Ordinal))
+                return ordinal;
+
+            slot = (slot + 1) & mask;
+        }
     }
 
     /// <inheritdoc />
@@ -292,7 +397,7 @@ internal sealed class SegmentTextIndex : IReadOnlyTextIndex, IAccumulatingIndex,
     }
 
     /// <inheritdoc />
-    public bool Contains(string documentId) => documentId is not null && _ordinals.ContainsKey(documentId);
+    public bool Contains(string documentId) => documentId is not null && FindOrdinal(documentId) >= 0;
 
     /// <inheritdoc />
     public IReadOnlyList<string> GetTerms(string documentId)
@@ -322,7 +427,9 @@ internal sealed class SegmentTextIndex : IReadOnlyTextIndex, IAccumulatingIndex,
     /// </remarks>
     public IReadOnlyList<int> GetTermPositions(string documentId, string term)
     {
-        if (!_ordinals.TryGetValue(documentId, out int ordinal) ||
+        int ordinal = FindOrdinal(documentId);
+
+        if (ordinal < 0 ||
             !_reader.TryFindTerm(term.AsSpan(), out _, out var postings))
         {
             return Array.Empty<int>();
@@ -394,7 +501,9 @@ internal sealed class SegmentTextIndex : IReadOnlyTextIndex, IAccumulatingIndex,
     /// <inheritdoc />
     public int TermFrequency(string documentId, string term)
     {
-        if (!_ordinals.TryGetValue(documentId, out int ordinal) ||
+        int ordinal = FindOrdinal(documentId);
+
+        if (ordinal < 0 ||
             !_reader.TryFindTerm(term.AsSpan(), out _, out var postings))
         {
             return 0;
@@ -424,8 +533,11 @@ internal sealed class SegmentTextIndex : IReadOnlyTextIndex, IAccumulatingIndex,
     }
 
     /// <inheritdoc />
-    public int DocumentLength(string documentId) =>
-        _ordinals.TryGetValue(documentId, out int ordinal) ? _lengths[ordinal] : 0;
+    public int DocumentLength(string documentId)
+    {
+        int ordinal = FindOrdinal(documentId);
+        return ordinal >= 0 ? _lengths[ordinal] : 0;
+    }
 
     /// <inheritdoc />
     public bool TryGetDocument(string documentId, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out SearchDocument? document)
@@ -450,11 +562,17 @@ internal sealed class SegmentTextIndex : IReadOnlyTextIndex, IAccumulatingIndex,
 
     /// <summary>The ordinal of the document with this id, or <c>-1</c>.</summary>
     public int OrdinalOf(string documentId) =>
-        documentId is not null && _ordinals.TryGetValue(documentId, out int ordinal) ? ordinal : -1;
+        documentId is not null ? FindOrdinal(documentId) : -1;
 
     /// <inheritdoc />
     public string? IdAt(int ordinal) =>
         ordinal >= 0 && ordinal < _ids.Length ? _ids[ordinal] : null;
+
+    /// <summary>
+    /// The token-count table this segment owns, read-only by contract to the chain that shares it
+    /// instead of copying it when it holds this segment alone.
+    /// </summary>
+    internal int[] LengthsArray => _lengths;
 
     /// <summary>
     /// Copies this segment's token counts into <paramref name="destination"/> at
@@ -774,7 +892,12 @@ internal sealed class SegmentTextIndex : IReadOnlyTextIndex, IAccumulatingIndex,
     /// <summary>The document with this id, or <c>null</c>. Reads through the same cache as the others.</summary>
     private SearchDocument? Find(string documentId)
     {
-        if (documentId is null || !_ordinals.TryGetValue(documentId, out int ordinal))
+        if (documentId is null)
+            return null;
+
+        int ordinal = FindOrdinal(documentId);
+
+        if (ordinal < 0)
             return null;
 
         var documents = _documents;

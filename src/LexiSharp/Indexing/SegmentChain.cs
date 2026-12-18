@@ -134,10 +134,20 @@ internal sealed class SegmentChain : IReadOnlyTextIndex, IAccumulatingIndex, ICa
             _segmentOrdinalSpace += segments[i].Count;
         }
 
-        _lengths = new int[_segmentOrdinalSpace];
+        // One segment owns exactly the chain's ordinal space and its length table is already dense:
+        // share it rather than copying 4 bytes per document on every commit. Multi-segment chains
+        // flatten their generations' tables into one contiguous array as before.
+        if (_segments.Length == 1)
+        {
+            _lengths = _segments[0].LengthsArray;
+        }
+        else
+        {
+            _lengths = new int[_segmentOrdinalSpace];
 
-        for (int i = 0; i < _segments.Length; i++)
-            _segments[i].CopyLengthsInto(_lengths, _bases[i]);
+            for (int i = 0; i < _segments.Length; i++)
+                _segments[i].CopyLengthsInto(_lengths, _bases[i]);
+        }
 
         long tokens = 0;
 
@@ -300,6 +310,9 @@ internal sealed class SegmentChain : IReadOnlyTextIndex, IAccumulatingIndex, ICa
         List<int>? positions = null) =>
         _overlay.CollectGlobalPostings(term, _segmentOrdinalSpace, ordinals, frequencies, positions);
 
+    /// <summary>The overlay's own dense length table, indexed by overlay-local ordinal.</summary>
+    internal ReadOnlySpan<int> OverlayLengths => _overlay.Lengths;
+
     /// <summary>How many documents of the overlay hold the term, distinct.</summary>
     internal int OverlayPostingCount(string term) => _overlay.CountPostings(term);
 
@@ -312,8 +325,15 @@ internal sealed class SegmentChain : IReadOnlyTextIndex, IAccumulatingIndex, ICa
     /// reader see a consistent corpus while the write happens — see <see cref="Merge"/> for the
     /// switch-over.
     /// </remarks>
-    public SegmentTextIndex Flush(long journalSequence = 0) =>
-        new(SegmentWriter.Write((ITextIndex)new SegmentFlushSource(this), journalSequence), _tokenizer);
+    public SegmentTextIndex Flush(long journalSequence = 0)
+    {
+        // The writer hands over the source's own id strings when it can, saving one UTF-8 decode per
+        // document on every flush; a segment opened from disk decodes them in the constructor.
+        byte[] bytes = SegmentWriter.WriteWithIds(
+            (ITextIndex)new SegmentFlushSource(this), journalSequence, out string[]? ids);
+
+        return new(bytes, _tokenizer, ids);
+    }
 
     /// <summary>
     /// Collapses the chain to one segment and returns it, leaving this chain untouched.

@@ -32,7 +32,8 @@ internal sealed class SegmentFlushSource : ITextIndex, ISpanAccumulatingIndex, I
     private readonly SegmentChain _chain;
 
     /// <summary>Dense local ordinal → the chain-wide ordinal that owns it, or -1 for a dead slot.</summary>
-    private readonly int[] _renumber;
+    /// <remarks>Null when the corpus is a full overlay: local ordinal equals chain ordinal.</remarks>
+    private readonly int[]? _renumber;
 
     /// <summary>Whether the chain's ordinals renumber to themselves, in which case compaction is a copy.</summary>
     private readonly bool _identity;
@@ -56,9 +57,14 @@ internal sealed class SegmentFlushSource : ITextIndex, ISpanAccumulatingIndex, I
     private List<int>? _compactedPositions;
 
     private readonly int _count;
-    private readonly int[] _lengths;
+
+    /// <summary>Dense length table, or null when the full-overlay path reads the overlay's own.</summary>
+    private readonly int[]? _lengths;
+
     private readonly string[] _terms;
-    private readonly SearchDocument?[] _byLocal;
+
+    /// <summary>Local ordinal to document, or null when the full-overlay path reads the chain directly.</summary>
+    private readonly SearchDocument?[]? _byLocal;
 
     public SegmentFlushSource(SegmentChain chain)
     {
@@ -71,12 +77,38 @@ internal sealed class SegmentFlushSource : ITextIndex, ISpanAccumulatingIndex, I
         // smaller than the range a valid ordinal can land in.
         int space = chain.OrdinalSpace;
 
-        _renumber = new int[space];
-        _lengths = new int[space];
+        // A store whose live corpus is only the overlay with every ordinal slot occupied is the common
+        // commit right after a load: no tombstones, no gaps, local ordinal equals chain ordinal. The
+        // overlay already owns the lengths and the documents, so the flush source needs neither a
+        // renumber table nor a document array — 240 KB at the 20,000-document benchmark.
+        bool overlayOnly = true;
+
+        for (int i = 0; i < chain.SegmentsForTest.Count; i++)
+        {
+            if (chain.SegmentsForTest[i].Count > 0)
+            {
+                overlayOnly = false;
+                break;
+            }
+        }
+
+        if (overlayOnly && chain.Count == space)
+        {
+            _renumber = null;
+            _identity = true;
+            _lengths = null;
+            _byLocal = null;
+            _count = space;
+            _terms = chain.CollectDistinctTerms();
+            return;
+        }
+
+        var renumber = new int[space];
+        var lengths = new int[space];
 
         // The live documents, in chain order, renumbered densely. Tombstoned and freed ordinals map to
         // -1 and are skipped everywhere below.
-        _byLocal = new SearchDocument?[space];
+        var byLocal = new SearchDocument?[space];
         int local = 0;
         bool identity = true;
 
@@ -86,18 +118,22 @@ internal sealed class SegmentFlushSource : ITextIndex, ISpanAccumulatingIndex, I
 
             if (document is null)
             {
-                _renumber[ordinal] = -1;
+                renumber[ordinal] = -1;
                 identity = false;
 
                 continue;
             }
 
-            _renumber[ordinal] = local;
+            renumber[ordinal] = local;
             identity &= local == ordinal;
-            _byLocal[local] = document;
-            _lengths[local] = chain.DocumentLength(document.Id);
+            byLocal[local] = document;
+            lengths[local] = chain.DocumentLength(document.Id);
             local++;
         }
+
+        _renumber = renumber;
+        _lengths = lengths;
+        _byLocal = byLocal;
 
         // Whether the renumbering is the identity — no tombstone, no freed ordinal, no gap. When it is,
         // the compaction below has nothing to drop and nothing to merge, and the lists it builds are
@@ -115,10 +151,13 @@ internal sealed class SegmentFlushSource : ITextIndex, ISpanAccumulatingIndex, I
     {
         get
         {
+            if (_lengths is not { } lengths)
+                return _chain.CorpusTokenCount;
+
             long tokens = 0;
 
             for (int ordinal = 0; ordinal < _count; ordinal++)
-                tokens += _lengths[ordinal];
+                tokens += lengths[ordinal];
 
             return tokens;
         }
@@ -140,14 +179,28 @@ internal sealed class SegmentFlushSource : ITextIndex, ISpanAccumulatingIndex, I
         {
             var documents = new SearchDocument[_count];
 
-            for (int ordinal = 0; ordinal < _renumber.Length; ordinal++)
+            if (_byLocal is null)
             {
-                if (_renumber[ordinal] < 0)
+                for (int ordinal = 0; ordinal < _count; ordinal++)
+                {
+                    documents[ordinal] = _chain.DocumentAt(ordinal)
+                        ?? throw new InvalidOperationException(
+                            $"the chain holds ordinal {ordinal}, which has no document behind it");
+                }
+
+                return documents;
+            }
+
+            var renumber = _renumber!;
+
+            for (int ordinal = 0; ordinal < renumber.Length; ordinal++)
+            {
+                if (renumber[ordinal] < 0)
                     continue;
 
                 // The renumber table maps a chain ordinal to a compact slot only for a document that is
                 // live, so a null here is a broken table rather than a gap to skip.
-                documents[_renumber[ordinal]] = _chain.DocumentAt(ordinal)
+                documents[renumber[ordinal]] = _chain.DocumentAt(ordinal)
                     ?? throw new InvalidOperationException(
                         $"the chain holds ordinal {ordinal}, which has no document behind it");
             }
@@ -203,13 +256,18 @@ internal sealed class SegmentFlushSource : ITextIndex, ISpanAccumulatingIndex, I
     int IAccumulatingIndex.OrdinalSpace => _count;
 
     SearchDocument? IAccumulatingIndex.DocumentAt(int ordinal) =>
-        ordinal >= 0 && ordinal < _count ? _byLocal[ordinal] : null;
+        ordinal >= 0 && ordinal < _count
+            ? (_byLocal is { } byLocal ? byLocal[ordinal] : _chain.DocumentAt(ordinal))
+            : null;
 
     int IAccumulatingIndex.OrdinalOf(string documentId)
     {
         int chainOrdinal = _chain.OrdinalOf(documentId);
 
-        return chainOrdinal < 0 ? -1 : _renumber[chainOrdinal];
+        if (chainOrdinal < 0)
+            return -1;
+
+        return _renumber is { } renumber ? renumber[chainOrdinal] : chainOrdinal;
     }
 
     void IAccumulatingIndex.Accumulate<TWeight>(TWeight weight, ScoreAccumulator accumulator) =>
@@ -261,10 +319,12 @@ internal sealed class SegmentFlushSource : ITextIndex, ISpanAccumulatingIndex, I
             // copied into arrays: three ToArray calls a term, over every term of the dictionary, were
             // about 130 MB of a 100,000-document commit. The lists outlive the view, so the spans stay
             // valid for the whole write.
+            ReadOnlySpan<int> lengths = _lengths is { } lengthArray ? lengthArray : _chain.OverlayLengths;
+
             postings = new PostingView(
                 CollectionsMarshal.AsSpan(ordinals),
                 CollectionsMarshal.AsSpan(frequencies),
-                _lengths,
+                lengths,
                 positions is null ? default : CollectionsMarshal.AsSpan(positions),
                 positions);
 
@@ -278,6 +338,7 @@ internal sealed class SegmentFlushSource : ITextIndex, ISpanAccumulatingIndex, I
         var compacted = _compacted;
         var compactedFrequencies = _compactedFrequencies;
         var compactedPositions = withPositions ? _compactedPositions ??= [] : null;
+        var renumbering = _renumber!;
 
         compacted.Clear();
         compactedFrequencies.Clear();
@@ -286,7 +347,7 @@ internal sealed class SegmentFlushSource : ITextIndex, ISpanAccumulatingIndex, I
 
         for (int i = 0; i < ordinals.Count; i++)
         {
-            int renumbered = _renumber[ordinals[i]];
+            int renumbered = renumbering[ordinals[i]];
             int frequency = frequencies[i];
             int nextPositionAt = positionAt + frequency;
 
@@ -324,7 +385,7 @@ internal sealed class SegmentFlushSource : ITextIndex, ISpanAccumulatingIndex, I
         {
             // Every document carrying the term is gone. The term still belongs in the dictionary —
             // dropping it would change the vocabulary — so it is written with an empty posting list.
-            postings = new PostingView([], [], _lengths);
+            postings = new PostingView([], [], _lengths!);
 
             return true;
         }
@@ -332,7 +393,7 @@ internal sealed class SegmentFlushSource : ITextIndex, ISpanAccumulatingIndex, I
         postings = new PostingView(
             CollectionsMarshal.AsSpan(compacted),
             CollectionsMarshal.AsSpan(compactedFrequencies),
-            _lengths,
+            _lengths!,
             compactedPositions is null ? default : CollectionsMarshal.AsSpan(compactedPositions),
             compactedPositions);
 
