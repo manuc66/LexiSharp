@@ -484,15 +484,11 @@ public sealed class NaiveBayesClassifier
             return Array.Empty<ClassificationResult>();
 
         IReadOnlyList<string> rawTokens = _tokenizer.Tokenize(text);
-        var tokens = new List<WeightedToken>(rawTokens.Count);
 
-        for (int i = 0; i < rawTokens.Count; i++)
-            tokens.Add(WeightedToken.Full(rawTokens[i]));
-
-        if (_options.AbstainWithoutVocabularyOverlap && !HasAnyVocabularyOverlap(tokens))
+        if (_options.AbstainWithoutVocabularyOverlap && !HasAnyVocabularyOverlap(rawTokens))
             return Array.Empty<ClassificationResult>();
 
-        return PredictCore(tokens, limit, excludedCategories);
+        return PredictCore(weightedTokens: null, rawTokens, limit, excludedCategories);
     }
 
     /// <inheritdoc />
@@ -515,14 +511,54 @@ public sealed class NaiveBayesClassifier
         if (_options.AbstainWithoutVocabularyOverlap && !HasAnyVocabularyOverlap(materialized))
             return Array.Empty<ClassificationResult>();
 
-        return PredictCore(materialized, limit, excludedCategories);
+        return PredictCore(materialized, plainTokens: null, limit, excludedCategories);
     }
 
     /// <inheritdoc />
     public string? PredictBest(string text, IReadOnlySet<string>? excludedCategories = null)
     {
-        var results = Predict(text, limit: 1, excludedCategories);
-        return results.Count > 0 ? results[0].Category : null;
+        ArgumentNullException.ThrowIfNull(text);
+
+        if (_classCount == 0)
+            return null;
+
+        IReadOnlyList<string> tokens = _tokenizer.Tokenize(text);
+
+        if (_options.AbstainWithoutVocabularyOverlap && !HasAnyVocabularyOverlap(tokens))
+            return null;
+
+        var query = ResolveQueryTerms(weightedTokens: null, tokens);
+        string? best = null;
+        double bestScore = double.NegativeInfinity;
+
+        foreach (var pair in _termCountsByClass)
+        {
+            if (excludedCategories is not null && excludedCategories.Contains(pair.Key))
+                continue;
+
+            double score = LogProbability(pair.Key, pair.Value, query);
+
+            if (best is null ||
+                score > bestScore ||
+                (score == bestScore && string.CompareOrdinal(pair.Key, best) < 0))
+            {
+                best = pair.Key;
+                bestScore = score;
+            }
+        }
+
+        return best;
+    }
+
+    private bool HasAnyVocabularyOverlap(IReadOnlyList<string> tokens)
+    {
+        for (int i = 0; i < tokens.Count; i++)
+        {
+            if (IsVocabularyTerm(tokens[i]))
+                return true;
+        }
+
+        return false;
     }
 
     /// <inheritdoc />
@@ -949,14 +985,15 @@ public sealed class NaiveBayesClassifier
     }
 
     private IReadOnlyList<ClassificationResult> PredictCore(
-        IReadOnlyList<WeightedToken> tokens,
+        IReadOnlyList<WeightedToken>? weightedTokens,
+        IReadOnlyList<string>? plainTokens,
         int limit,
         IReadOnlySet<string>? excludedCategories)
     {
         // Everything that depends only on the query token is resolved once here, not once per
         // class: the class loop below is the outer one, so leaving these lookups inside it
         // re-hashed every term once per class.
-        var query = ResolveQueryTerms(tokens);
+        var query = ResolveQueryTerms(weightedTokens, plainTokens);
 
         var logProbabilities = new double[_classCount];
         var categories = new string[_classCount];
@@ -991,7 +1028,9 @@ public sealed class NaiveBayesClassifier
     /// prediction. Vocabulary membership itself is always looked up (see the loop below) because the
     /// idf weight needs it whatever the options say.
     /// </remarks>
-    private QueryTerms ResolveQueryTerms(IReadOnlyList<WeightedToken> tokens)
+    private QueryTerms ResolveQueryTerms(
+        IReadOnlyList<WeightedToken>? weightedTokens,
+        IReadOnlyList<string>? plainTokens)
     {
         bool needsGlobalCounts = _options.Complement;
         bool needsVocabulary = _options.SkipOutOfVocabularyTokens;
@@ -999,7 +1038,7 @@ public sealed class NaiveBayesClassifier
         // The ledger is usually empty, and the caller reads one array per active feature per
         // prediction, so it is only asked for when there is something in it to weight.
         var query = new QueryTerms(
-            tokens, needsGlobalCounts, needsVocabulary, _reinforcementByClass.Count > 0);
+            weightedTokens, plainTokens, needsGlobalCounts, needsVocabulary, _reinforcementByClass.Count > 0);
 
         // Local, non-nullable handles: the arrays only exist when the matching option is on, and
         // holding them here keeps the loop free of null checks.
@@ -1007,9 +1046,9 @@ public sealed class NaiveBayesClassifier
         var inVocabularyFlags = query.InVocabulary;
         var reinforcementWeights = query.ReinforcementWeights;
 
-        for (int i = 0; i < tokens.Count; i++)
+        for (int i = 0; i < query.Count; i++)
         {
-            string term = tokens[i].Token;
+            string term = query.TokenAt(i);
 
             if (globalCounts is not null)
                 globalCounts[i] = _globalTermCounts.TryGetValue(term, out int global) ? global : 0;
@@ -1086,13 +1125,12 @@ public sealed class NaiveBayesClassifier
         if (weights is null || !_reinforcementByClass.TryGetValue(category, out var ledger))
             return 0.0;
 
-        var tokens = query.Tokens;
         double total = 0.0;
 
         for (int i = 0; i < query.Count; i++)
         {
-            if (ledger.TryGetValue(tokens[i].Token, out double mass))
-                total += tokens[i].Weight * weights[i] * mass;
+            if (ledger.TryGetValue(query.TokenAt(i), out double mass))
+                total += query.WeightAt(i) * weights[i] * mass;
         }
 
         return total;
@@ -1115,8 +1153,6 @@ public sealed class NaiveBayesClassifier
         if (complementDenominator <= 0)
             return logProbability;
 
-        var tokens = query.Tokens;
-
         // The corpus-wide counts are resolved only when the complement model is on, which is the
         // configuration that calls this — both read the same _options.Complement, from the same
         // options this classifier holds. A missing array is therefore a broken classifier rather
@@ -1130,10 +1166,10 @@ public sealed class NaiveBayesClassifier
             if (query.InVocabulary is not null && !query.InVocabulary[i])
                 continue;
 
-            classTerms.TryGetValue(tokens[i].Token, out int termCount);
+            classTerms.TryGetValue(query.TokenAt(i), out int termCount);
             int complementTermCount = globalCounts[i] - termCount;
 
-            logProbability += tokens[i].Weight * query.IdfWeights[i]
+            logProbability += query.WeightAt(i) * query.IdfWeights[i]
                 * -Math.Log((complementTermCount + _options.Alpha) / complementDenominator);
         }
 
@@ -1157,18 +1193,16 @@ public sealed class NaiveBayesClassifier
         if (smoothingDenominator <= 0)
             return logProbability;
 
-        var tokens = query.Tokens;
-
         for (int i = 0; i < query.Count; i++)
         {
             if (query.InVocabulary is not null && !query.InVocabulary[i])
                 continue;
 
-            string term = tokens[i].Token;
+            string term = query.TokenAt(i);
 
             classTerms.TryGetValue(term, out int termCount);
 
-            logProbability += tokens[i].Weight * query.IdfWeights[i]
+            logProbability += query.WeightAt(i) * query.IdfWeights[i]
                 * Math.Log((termCount + _options.Alpha) / smoothingDenominator);
         }
 
@@ -1200,10 +1234,11 @@ public sealed class NaiveBayesClassifier
         // Fractional token weights interpolate between absence and full presence. Repeated
         // tokens add evidence, but a Bernoulli feature is still bounded by full presence.
         var presenceWeights = new Dictionary<string, double>(StringComparer.Ordinal);
-        foreach (var token in query.Tokens)
+        for (int i = 0; i < query.Count; i++)
         {
-            presenceWeights.TryGetValue(token.Token, out double weight);
-            presenceWeights[token.Token] = Math.Min(1.0, weight + token.Weight);
+            string token = query.TokenAt(i);
+            presenceWeights.TryGetValue(token, out double weight);
+            presenceWeights[token] = Math.Min(1.0, weight + query.WeightAt(i));
         }
 
         var classDocTerms = _termDocumentCountsByClass.TryGetValue(category, out var cdt)
@@ -1239,24 +1274,36 @@ public sealed class NaiveBayesClassifier
     /// </summary>
     private sealed class QueryTerms
     {
+        private readonly IReadOnlyList<WeightedToken>? _weightedTokens;
+        private readonly IReadOnlyList<string>? _plainTokens;
+
         public QueryTerms(
-            IReadOnlyList<WeightedToken> tokens,
+            IReadOnlyList<WeightedToken>? weightedTokens,
+            IReadOnlyList<string>? plainTokens,
             bool needsGlobalCounts,
             bool needsVocabulary,
             bool hasReinforcement)
         {
-            Tokens = tokens;
-            IdfWeights = new double[tokens.Count];
-            GlobalCounts = needsGlobalCounts ? new int[tokens.Count] : null;
-            InVocabulary = needsVocabulary ? new bool[tokens.Count] : null;
-            ReinforcementWeights = hasReinforcement ? new double[tokens.Count] : null;
+            _weightedTokens = weightedTokens;
+            _plainTokens = plainTokens;
+
+            int count = weightedTokens?.Count ?? plainTokens!.Count;
+            IdfWeights = new double[count];
+            GlobalCounts = needsGlobalCounts ? new int[count] : null;
+            InVocabulary = needsVocabulary ? new bool[count] : null;
+            ReinforcementWeights = hasReinforcement ? new double[count] : null;
         }
 
-        /// <summary>The caller's tokens, in query order.</summary>
-        public IReadOnlyList<WeightedToken> Tokens { get; }
-
         /// <summary>Number of tokens.</summary>
-        public int Count => Tokens.Count;
+        public int Count => _weightedTokens?.Count ?? _plainTokens!.Count;
+
+        /// <summary>The token at <paramref name="index"/>, in query order.</summary>
+        public string TokenAt(int index) =>
+            _weightedTokens is { } weighted ? weighted[index].Token : _plainTokens![index];
+
+        /// <summary>The token's weight: 1.0 on the plain-text path.</summary>
+        public double WeightAt(int index) =>
+            _weightedTokens is { } weighted ? weighted[index].Weight : 1.0;
 
         /// <summary>Per-token idf weight, identical across classes.</summary>
         public double[] IdfWeights { get; }
