@@ -106,6 +106,28 @@ public sealed class FeatureSet : IFeatureSet
     private readonly Dictionary<string, double>? _counts;
     private readonly HashSet<string>? _unknown;
 
+    private FeatureSet(string[] distinctNames, Dictionary<string, double>? counts)
+    {
+        _small = distinctNames;
+        _counts = counts;
+    }
+
+    /// <summary>
+    /// Creates a count-only set from a dictionary whose keys are already unique, non-empty terms.
+    /// Internal because it takes ownership of <paramref name="counts"/> and skips the public
+    /// constructor's copy-and-merge pass.
+    /// </summary>
+    internal static FeatureSet FromCounts(Dictionary<string, double> counts)
+    {
+        var names = new string[counts.Count];
+        int i = 0;
+
+        foreach (string key in counts.Keys)
+            names[i++] = key;
+
+        return new FeatureSet(names, counts);
+    }
+
     /// <summary>Creates a binary feature set from names; duplicates collapse.</summary>
     /// <param name="features">The feature names. Each must be non-empty.</param>
     public FeatureSet(IEnumerable<string> features)
@@ -429,21 +451,25 @@ public sealed class TextFeatureSource : IFeatureSource<SearchDocument>
         ArgumentNullException.ThrowIfNull(item);
 
         IReadOnlyList<string> terms = _tokenizer.Tokenize(item.Text);
-        List<string> features = _maxNgram == 1 ? [.. terms] : Ngrams(terms);
 
         if (!_emitTermFrequency)
-            return new FeatureSet(features);
+            return new FeatureSet(_maxNgram == 1 ? terms : Ngrams(terms));
 
-        var counts = new Dictionary<string, double>(StringComparer.Ordinal);
+        List<string>? features = _maxNgram == 1 ? null : Ngrams(terms);
+        var counts = new Dictionary<string, double>(terms.Count, StringComparer.Ordinal);
 
-        foreach (string feature in features)
-            counts[feature] = counts.TryGetValue(feature, out double count) ? count + 1 : 1;
+        if (features is null)
+        {
+            foreach (string term in terms)
+                counts[term] = counts.TryGetValue(term, out double count) ? count + 1 : 1;
+        }
+        else
+        {
+            foreach (string feature in features)
+                counts[feature] = counts.TryGetValue(feature, out double count) ? count + 1 : 1;
+        }
 
-        return new FeatureSet(
-            counts.Keys,
-            numericValues: null,
-            unknownFeatures: null,
-            countValues: counts);
+        return FeatureSet.FromCounts(counts);
     }
 
     private List<string> Ngrams(IReadOnlyList<string> terms)
