@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using LexiSharp.Core;
@@ -73,7 +74,6 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
     private readonly Dictionary<string, PostingList>.AlternateLookup<ReadOnlySpan<char>> _spanPostings;
 
     private readonly Dictionary<string, IReadOnlyList<string>> _tokens = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, int> _corpusFrequencies = new(StringComparer.Ordinal);
 
     /// <summary>
     /// The corpus in slot order: <c>list[ordinal]</c> is the document living in that slot, or
@@ -251,6 +251,158 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
         public string Term { get; } = term;
 
         /// <summary>
+        /// Total occurrences of this term across the corpus. Kept on the posting list rather than
+        /// in a second string-keyed map: every token occurrence used to re-hash the shared term
+        /// twice to bump this counter, on the ingestion hot path.
+        /// </summary>
+        public int CorpusFrequency;
+
+        private int _singleFieldDfId = NoField;
+        private int _singleFieldDf;
+        private Dictionary<int, int>? _fieldDocumentFrequencies;
+
+        /// <summary>
+        /// Number of documents in which this term appears in the given field. Most corpora have a
+        /// single field, so that case lives in two ints; a multi-field term allocates the map only
+        /// when it actually appears in a second field.
+        /// </summary>
+        public int GetFieldDocumentFrequency(int fieldId)
+        {
+            if (fieldId < 0)
+                return 0;
+
+            if (_fieldDocumentFrequencies is { } byField)
+                return byField.TryGetValue(fieldId, out int count) ? count : 0;
+
+            return _singleFieldDfId == fieldId ? _singleFieldDf : 0;
+        }
+
+        public void IncrementFieldDocumentFrequency(int fieldId)
+        {
+            if (fieldId < 0)
+                return;
+
+            if (_fieldDocumentFrequencies is { } byField)
+            {
+                byField[fieldId] = byField.TryGetValue(fieldId, out int count) ? count + 1 : 1;
+                return;
+            }
+
+            if (_singleFieldDfId == NoField)
+            {
+                _singleFieldDfId = fieldId;
+                _singleFieldDf = 1;
+            }
+            else if (_singleFieldDfId == fieldId)
+            {
+                _singleFieldDf++;
+            }
+            else
+            {
+                _fieldDocumentFrequencies = new Dictionary<int, int>
+                {
+                    [_singleFieldDfId] = _singleFieldDf,
+                    [fieldId] = 1,
+                };
+            }
+        }
+
+        public void DecrementFieldDocumentFrequency(int fieldId)
+        {
+            if (fieldId < 0)
+                return;
+
+            if (_fieldDocumentFrequencies is { } byField)
+            {
+                if (byField.TryGetValue(fieldId, out int count))
+                {
+                    if (count <= 1)
+                        byField.Remove(fieldId);
+                    else
+                        byField[fieldId] = count - 1;
+                }
+                return;
+            }
+
+            if (_singleFieldDfId == fieldId)
+            {
+                _singleFieldDf--;
+                if (_singleFieldDf == 0)
+                    _singleFieldDfId = NoField;
+            }
+        }
+
+        // Multi-field documents only: per-document, per-field occurrence counts for the entries
+        // that carry at least one named-field token. Single-field entries are implicit (the field is
+        // DefaultFieldId and the count is TermEntry.Count), so the common corpus allocates nothing
+        // here and TermEntry stays its original size. The value is inline for up to two fields —
+        // the body-plus-title shape — and only allocates a map for a third.
+        private Dictionary<int, FieldCounts>? _fieldCountsByOrdinal;
+
+        public int GetFieldTermFrequency(int ordinal, int fieldId, int totalCount)
+        {
+            if (fieldId < 0)
+                return 0;
+
+            if (_fieldCountsByOrdinal is { } map && map.TryGetValue(ordinal, out var counts))
+                return counts.Get(fieldId);
+
+            return fieldId == DefaultFieldId ? totalCount : 0;
+        }
+
+        public void RecordFieldOccurrence(int ordinal, int fieldId, int totalBefore)
+        {
+            if (fieldId < 0)
+            {
+                _fieldCountsByOrdinal ??= new Dictionary<int, FieldCounts>();
+                if (!_fieldCountsByOrdinal.ContainsKey(ordinal))
+                    _fieldCountsByOrdinal[ordinal] = default;
+                return;
+            }
+
+            if (_fieldCountsByOrdinal is not { } map)
+            {
+                if (fieldId == DefaultFieldId)
+                    return;
+
+                _fieldCountsByOrdinal = new Dictionary<int, FieldCounts>
+                {
+                    [ordinal] = FieldCounts.Initial(fieldId, totalBefore),
+                };
+                return;
+            }
+
+            if (map.TryGetValue(ordinal, out var counts))
+            {
+                counts.Add(fieldId);
+                map[ordinal] = counts;
+                return;
+            }
+
+            if (fieldId == DefaultFieldId)
+                return;
+
+            map[ordinal] = FieldCounts.Initial(fieldId, totalBefore);
+        }
+
+        public void MarkNoField(int ordinal)
+        {
+            _fieldCountsByOrdinal ??= new Dictionary<int, FieldCounts>();
+            _fieldCountsByOrdinal[ordinal] = default;
+        }
+
+        public void RemoveFieldOccurrences(int ordinal)
+        {
+            if (_fieldCountsByOrdinal is { } map && map.Remove(ordinal, out var counts))
+            {
+                counts.DecrementFieldDocumentFrequencies(this);
+                return;
+            }
+
+            DecrementFieldDocumentFrequency(DefaultFieldId);
+        }
+
+        /// <summary>
         /// Document ordinal → where the term sits in that document: its positions.
         /// </summary>
         /// <remarks>
@@ -276,6 +428,110 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
 
         /// <summary>Publishes a freshly built copy for concurrent readers.</summary>
         public void PublishFlat(FlatPosting flat) => Volatile.Write(ref _flat, flat);
+    }
+
+    private const int DefaultFieldId = 0;
+    private const int NoField = -1;
+
+    /// <summary>
+    /// Per-field occurrence counts for one (term, document) pair in a multi-field document.
+    /// Two fields live inline so the common body+title document does not allocate a dictionary per
+    /// term entry; a third field promotes the value to a map.
+    /// </summary>
+    private struct FieldCounts
+    {
+        private int _fieldId1;
+        private int _count1;
+        private int _fieldId2;
+        private int _count2;
+        private Dictionary<int, int>? _more;
+
+        public static FieldCounts Initial(int fieldId, int totalBefore)
+        {
+            var counts = default(FieldCounts);
+            counts._fieldId1 = fieldId;
+            counts._count1 = 1;
+
+            if (totalBefore > 0)
+            {
+                counts._fieldId2 = DefaultFieldId;
+                counts._count2 = totalBefore;
+            }
+
+            return counts;
+        }
+
+        public readonly int Get(int fieldId)
+        {
+            if (_more is { } more)
+                return more.TryGetValue(fieldId, out int count) ? count : 0;
+
+            if (_count1 > 0 && _fieldId1 == fieldId)
+                return _count1;
+
+            if (_count2 > 0 && _fieldId2 == fieldId)
+                return _count2;
+
+            return 0;
+        }
+
+        public void Add(int fieldId)
+        {
+            if (_more is { } more)
+            {
+                more[fieldId] = more.TryGetValue(fieldId, out int count) ? count + 1 : 1;
+                return;
+            }
+
+            if (_count1 > 0 && _fieldId1 == fieldId)
+            {
+                _count1++;
+                return;
+            }
+
+            if (_count2 > 0 && _fieldId2 == fieldId)
+            {
+                _count2++;
+                return;
+            }
+
+            if (_count1 == 0)
+            {
+                _fieldId1 = fieldId;
+                _count1 = 1;
+                return;
+            }
+
+            if (_count2 == 0)
+            {
+                _fieldId2 = fieldId;
+                _count2 = 1;
+                return;
+            }
+
+            _more = new Dictionary<int, int>
+            {
+                [_fieldId1] = _count1,
+                [_fieldId2] = _count2,
+                [fieldId] = 1,
+            };
+        }
+
+        public readonly void DecrementFieldDocumentFrequencies(PostingList posting)
+        {
+            if (_more is { } more)
+            {
+                foreach (int fieldId in more.Keys)
+                    posting.DecrementFieldDocumentFrequency(fieldId);
+                return;
+            }
+
+            if (_count1 > 0)
+                posting.DecrementFieldDocumentFrequency(_fieldId1);
+
+            if (_count2 > 0)
+                posting.DecrementFieldDocumentFrequency(_fieldId2);
+        }
     }
 
     /// <summary>
@@ -421,9 +677,14 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
 
     // Per-field statistics, populated from SearchDocument.TextFields. The document's main Text is
     // the field TextFields.Default, and it is tracked here as well as in the flat structures above
-    // so a field-aware scorer can read every field through one path.
-    private readonly Dictionary<string, Dictionary<string, Dictionary<int, int>>> _fieldFrequencies =
-        new(StringComparer.Ordinal);
+    // so a field-aware scorer can read every field through one path. Per-document term counts and
+    // document frequencies live on PostingList instead of a nested string-keyed field map, so
+    // indexing never re-hashes a term string per token.
+    private readonly Dictionary<string, int> _fieldIds = new(StringComparer.Ordinal)
+    {
+        [TextFields.Default] = DefaultFieldId,
+    };
+    private int _nextFieldId = 1;
     private readonly Dictionary<string, Dictionary<int, int>> _fieldLengths = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Dictionary<int, int>> _fieldStarts = new(StringComparer.Ordinal);
     private readonly Dictionary<string, long> _fieldTotalTokens = new(StringComparer.Ordinal);
@@ -877,7 +1138,8 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
         // Body run, then every text field, laid out in the same position space
         // PositionedFields defines (body first, then each field after a gap).
         {
-            var bodyTerms = TokenizeRunIntoTerms(_tokenizer, document.Text ?? string.Empty, document.Id, ordinal, 0);
+            int bodyFieldId = GetOrAddFieldId(TextFields.Default);
+            var bodyTerms = TokenizeRunIntoTerms(_tokenizer, document.Text ?? string.Empty, document.Id, ordinal, 0, bodyFieldId);
             int bodyCount = bodyTerms.Count;
             RecordField(TextFields.Default, ordinal, 0, bodyTerms);
             allTerms.AddRange(bodyTerms);
@@ -893,8 +1155,9 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
 
                     next += TextFields.PositionGap;
                     int start = next;
+                    int fieldId = GetOrAddFieldId(field);
 
-                    var terms = TokenizeRunIntoTerms(_tokenizer, text ?? string.Empty, document.Id, ordinal, start);
+                    var terms = TokenizeRunIntoTerms(_tokenizer, text ?? string.Empty, document.Id, ordinal, start, fieldId);
                     var fieldTerms = terms;
                     RecordField(field, ordinal, start, terms);
                     allTerms.AddRange(terms);
@@ -917,15 +1180,15 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
     /// <paramref name="position"/>, and returns the index's shared instance of the term — which is
     /// what callers must store, not the string they were handed.
     /// </summary>
-    private string Post(string documentId, int ordinal, string term, int position) =>
-        Post(documentId, ordinal, term.AsSpan(), position);
+    private string Post(string documentId, int ordinal, string term, int position, int fieldId) =>
+        Post(documentId, ordinal, term.AsSpan(), position, fieldId);
 
     /// <summary>
     /// Span-keyed variant: resolves the term through <see cref="_spanPostings"/> and only
     /// materializes a string when the term is new to the vocabulary. Falls back to the string
     /// path's behaviour otherwise.
     /// </summary>
-    private string Post(string documentId, int ordinal, ReadOnlySpan<char> term, int position)
+    private string Post(string documentId, int ordinal, ReadOnlySpan<char> term, int position, int fieldId)
     {
         if (!_spanPostings.TryGetValue(term, out var posting))
         {
@@ -951,15 +1214,25 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
         {
             existing = new TermEntry(ordinal, position, _storePositions);
             entries[ordinal] = existing;
+            posting.RecordFieldOccurrence(ordinal, fieldId, totalBefore: 0);
+
+            if (fieldId >= 0)
+                posting.IncrementFieldDocumentFrequency(fieldId);
         }
         else
         {
+            if (fieldId >= 0 &&
+                posting.GetFieldTermFrequency(ordinal, fieldId, existing.Count) == 0)
+            {
+                posting.IncrementFieldDocumentFrequency(fieldId);
+            }
+
+            posting.RecordFieldOccurrence(ordinal, fieldId, existing.Count);
             existing.Add(position);
             entries[ordinal] = existing;
         }
 
-        _corpusFrequencies.TryGetValue(shared, out int corpusCount);
-        _corpusFrequencies[shared] = corpusCount + 1;
+        posting.CorpusFrequency++;
 
         return shared;
     }
@@ -970,34 +1243,54 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
     /// when the tokenizer can serve it (no string allocation for terms that are already their own
     /// normal form); falls back to the string path otherwise.
     /// </summary>
-    private List<string> TokenizeRunIntoTerms(ITokenizer tokenizer, string text, string documentId, int ordinal, int startPosition)
+    private List<string> TokenizeRunIntoTerms(ITokenizer tokenizer, string text, string documentId, int ordinal, int startPosition, int fieldId)
     {
         var terms = new List<string>();
 
         if (tokenizer is ISpanTokenizer spanTok && !string.IsNullOrEmpty(text))
         {
-            var buffer = new NormalizedTerm[text.Length];
-            int count = spanTok.TokenizeNormalized(text.AsSpan(), buffer);
+            var buffer = ArrayPool<NormalizedTerm>.Shared.Rent(text.Length);
 
-            if (count >= 0)
+            try
             {
-                for (int i = 0; i < count; i++)
-                {
-                    var span = buffer[i].View(text.AsSpan());
-                    terms.Add(Post(documentId, ordinal, span, startPosition + i));
-                }
+                int count = spanTok.TokenizeNormalized(text.AsSpan(), buffer);
 
-                return terms;
+                if (count >= 0)
+                {
+                    for (int i = 0; i < count; i++)
+                    {
+                        var span = buffer[i].View(text.AsSpan());
+                        terms.Add(Post(documentId, ordinal, span, startPosition + i, fieldId));
+                    }
+
+                    return terms;
+                }
+            }
+            finally
+            {
+                buffer.AsSpan(0, text.Length).Clear();
+                ArrayPool<NormalizedTerm>.Shared.Return(buffer);
             }
         }
 
         foreach (var token in tokenizer.Tokenize(text))
         {
             int i = terms.Count;
-            terms.Add(Post(documentId, ordinal, token, startPosition + i));
+            terms.Add(Post(documentId, ordinal, token, startPosition + i, fieldId));
         }
 
         return terms;
+    }
+
+    private int GetOrAddFieldId(string field)
+    {
+        if (!_fieldIds.TryGetValue(field, out int fieldId))
+        {
+            fieldId = _nextFieldId++;
+            _fieldIds[field] = fieldId;
+        }
+
+        return fieldId;
     }
 
     /// <summary>
@@ -1011,24 +1304,6 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
     /// <param name="terms">The run's tokens, in order.</param>
     private void RecordField(string field, int ordinal, int start, IReadOnlyList<string> terms)
     {
-        if (!_fieldFrequencies.TryGetValue(field, out var byTerm))
-        {
-            byTerm = new Dictionary<string, Dictionary<int, int>>(StringComparer.Ordinal);
-            _fieldFrequencies[field] = byTerm;
-        }
-
-        foreach (string term in terms)
-        {
-            if (!byTerm.TryGetValue(term, out var byDocument))
-            {
-                byDocument = [];
-                byTerm[term] = byDocument;
-            }
-
-            byDocument.TryGetValue(ordinal, out int count);
-            byDocument[ordinal] = count + 1;
-        }
-
         if (!_fieldLengths.TryGetValue(field, out var lengths))
         {
             lengths = [];
@@ -1106,6 +1381,7 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
             {
                 placed = new TermEntry(ordinal, nextPosition, _storePositions);
                 posting.ByOrdinal[ordinal] = placed;
+                posting.MarkNoField(ordinal);
             }
             else
             {
@@ -1117,8 +1393,7 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
             added.Add(term);
             addedCount++;
 
-            _corpusFrequencies.TryGetValue(term, out int corpusCount);
-            _corpusFrequencies[term] = corpusCount + 1;
+            posting.CorpusFrequency++;
         }
 
         if (addedCount == 0)
@@ -1148,19 +1423,21 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
         {
             foreach (var term in terms)
             {
-                if (_postings.TryGetValue(term, out var posting) &&
-                    posting.ByOrdinal.Remove(ordinal) && posting.ByOrdinal.Count == 0)
+                if (!_postings.TryGetValue(term, out var posting))
+                    continue;
+
+                if (!posting.ByOrdinal.Remove(ordinal, out var removed))
+                    continue;
+
+                posting.CorpusFrequency -= removed.Count;
+                posting.RemoveFieldOccurrences(ordinal);
+
+                if (posting.ByOrdinal.Count == 0)
                 {
                     _postings.Remove(term);
                     _sortedTerms.Remove(term);
                     RemoveFromFuzzyTrie(term);
                 }
-
-                _corpusFrequencies.TryGetValue(term, out int corpusCount);
-                if (corpusCount <= 1)
-                    _corpusFrequencies.Remove(term);
-                else
-                    _corpusFrequencies[term] = corpusCount - 1;
             }
         }
 
@@ -1199,21 +1476,6 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
     /// </summary>
     private void RemoveFromFieldStatistics(int ordinal)
     {
-        foreach (string field in _fieldFrequencies.Keys.ToList())
-        {
-            if (!_fieldFrequencies.TryGetValue(field, out var byTerm))
-                continue;
-
-            foreach (var entry in byTerm)
-            {
-                if (entry.Value.Remove(ordinal) && entry.Value.Count == 0)
-                    byTerm.Remove(entry.Key);
-            }
-
-            if (byTerm.Count == 0)
-                _fieldFrequencies.Remove(field);
-        }
-
         foreach (string field in _fieldLengths.Keys.ToList())
         {
             if (!_fieldLengths.TryGetValue(field, out var lengths))
@@ -1240,6 +1502,8 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
                 _fieldLengths.Remove(field);
                 _fieldStarts.Remove(field);
                 _fieldTotalTokens.Remove(field);
+                if (field != TextFields.Default)
+                    _fieldIds.Remove(field);
             }
         }
     }
@@ -1257,8 +1521,9 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
             _positionCache.Clear();
             _positionCacheOrder.Clear();
         }
-        _corpusFrequencies.Clear();
-        _fieldFrequencies.Clear();
+        _fieldIds.Clear();
+        _fieldIds[TextFields.Default] = DefaultFieldId;
+        _nextFieldId = 1;
         _fieldLengths.Clear();
         _fieldStarts.Clear();
         _fieldTotalTokens.Clear();
@@ -1507,8 +1772,8 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
 
     /// <inheritdoc />
     public int CorpusFrequency(string term) =>
-        _corpusFrequencies.TryGetValue(term, out int count)
-            ? count
+        _postings.TryGetValue(term, out var posting)
+            ? posting.CorpusFrequency
             : 0;
 
     /// <inheritdoc />
@@ -1973,12 +2238,15 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
         TextFields.Validate(field, nameof(field));
         ArgumentNullException.ThrowIfNull(term);
 
-        return _fieldFrequencies.TryGetValue(field, out var byTerm) &&
-               byTerm.TryGetValue(term, out var byDocument) &&
-               _documents.TryGetValue(documentId, out int ordinal) &&
-               byDocument.TryGetValue(ordinal, out int count)
-            ? count
-            : 0;
+        if (!_fieldIds.TryGetValue(field, out int fieldId) ||
+            !_documents.TryGetValue(documentId, out int ordinal) ||
+            !_postings.TryGetValue(term, out var posting) ||
+            !posting.ByOrdinal.TryGetValue(ordinal, out var entry))
+        {
+            return 0;
+        }
+
+        return posting.GetFieldTermFrequency(ordinal, fieldId, entry.Count);
     }
 
     /// <inheritdoc />
@@ -2012,9 +2280,9 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
         TextFields.Validate(field, nameof(field));
         ArgumentNullException.ThrowIfNull(term);
 
-        return _fieldFrequencies.TryGetValue(field, out var byTerm) &&
-               byTerm.TryGetValue(term, out var byDocument)
-            ? byDocument.Count
+        return _fieldIds.TryGetValue(field, out int fieldId) &&
+               _postings.TryGetValue(term, out var posting)
+            ? posting.GetFieldDocumentFrequency(fieldId)
             : 0;
     }
 
