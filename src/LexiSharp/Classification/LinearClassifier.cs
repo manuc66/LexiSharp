@@ -158,11 +158,13 @@ public sealed class LinearClassifier<TItem>
         List<string> FeaturesById,
         List<int> DocumentFrequency) Materialize(IEnumerable<TItem> items)
     {
-        var pending = new List<PendingItem>();
+        int capacity = items.TryGetNonEnumeratedCount(out int count) ? count : 0;
+        int vocabularyCapacity = Math.Min(capacity, 64);
+        var pending = new List<PendingItem>(capacity);
         var categories = new SortedSet<string>(StringComparer.Ordinal);
-        var featureIds = new Dictionary<string, int>(StringComparer.Ordinal);
-        var featuresById = new List<string>();
-        var documentFrequency = new List<int>();
+        var featureIds = new Dictionary<string, int>(vocabularyCapacity, StringComparer.Ordinal);
+        var featuresById = new List<string>(vocabularyCapacity);
+        var documentFrequency = new List<int>(vocabularyCapacity);
 
         foreach (var item in items)
         {
@@ -283,10 +285,26 @@ public sealed class LinearClassifier<TItem>
         out double value)
     {
         if (!_featureIds.TryGetValue(feature, out id)
-            || item.Features.Kind(feature) != FeatureKind.Numeric
-            || (scales is not null && scales[id] == 0)
-            || item.Features.NumericValue(feature) is not { } numericValue
-            || double.IsNaN(numericValue))
+            || (scales is not null && scales[id] == 0))
+        {
+            value = 0;
+            return false;
+        }
+
+        FeatureKind kind;
+        double? numeric;
+
+        if (item.Features is FeatureSet set)
+        {
+            numeric = set.GetValue(feature, out kind);
+        }
+        else
+        {
+            kind = item.Features.Kind(feature);
+            numeric = item.Features.NumericValue(feature);
+        }
+
+        if (kind != FeatureKind.Numeric || numeric is not { } numericValue || double.IsNaN(numericValue))
         {
             value = 0;
             return false;
@@ -416,8 +434,9 @@ public sealed class LinearClassifier<TItem>
             if (!_featureIds.TryGetValue(feature, out int id))
                 continue;
 
+            ResolveValue(item.Features, feature, out FeatureKind kind, out double? numeric);
             featureIds[offset] = id;
-            featureValues[offset] = ValueOf(id, feature, item.Features, item.Features.Kind(feature));
+            featureValues[offset] = ValueOf(id, kind, numeric);
             offset++;
         }
 
@@ -429,8 +448,11 @@ public sealed class LinearClassifier<TItem>
                 if (!IsStandardizedNumeric(id) || item.Features.Contains(feature))
                     continue;
 
+                double? numeric = item.Features is FeatureSet set
+                    ? set.GetValue(feature, out _)
+                    : item.Features.NumericValue(feature);
                 featureIds[offset] = id;
-                featureValues[offset] = ValueOf(id, feature, item.Features, FeatureKind.Numeric);
+                featureValues[offset] = ValueOf(id, FeatureKind.Numeric, numeric);
                 offset++;
             }
         }
@@ -625,7 +647,8 @@ public sealed class LinearClassifier<TItem>
                 continue;
 
             int offset = id * trainedCount;
-            double value = ValueOf(id, feature, features);
+            ResolveValue(features, feature, out FeatureKind kind, out double? numeric);
+            double value = ValueOf(id, kind, numeric);
 
             for (int c = 0; c < trainedCount; c++)
                 logits[c] += _weights[offset + c] * value;
@@ -639,7 +662,10 @@ public sealed class LinearClassifier<TItem>
                 if (!IsStandardizedNumeric(id) || features.Contains(feature))
                     continue;
 
-                double value = ValueOf(id, feature, features, FeatureKind.Numeric);
+                double? numeric = features is FeatureSet set
+                    ? set.GetValue(feature, out _)
+                    : features.NumericValue(feature);
+                double value = ValueOf(id, FeatureKind.Numeric, numeric);
                 if (value == 0)
                     continue;
 
@@ -670,7 +696,8 @@ public sealed class LinearClassifier<TItem>
                 if (!_featureIds.ContainsKey(feature) || !deltas.TryGetValue(feature, out double delta))
                     continue;
 
-                double value = ValueOf(_featureIds[feature], feature, features);
+                ResolveValue(features, feature, out FeatureKind kind, out double? numeric);
+                double value = ValueOf(_featureIds[feature], kind, numeric);
 
                 if (value != 0)
                     logits[c] += delta * value;
@@ -686,7 +713,10 @@ public sealed class LinearClassifier<TItem>
                         || !deltas.TryGetValue(feature, out double delta))
                         continue;
 
-                    double value = ValueOf(id, feature, features, FeatureKind.Numeric);
+                    double? numeric = features is FeatureSet set
+                        ? set.GetValue(feature, out _)
+                        : features.NumericValue(feature);
+                    double value = ValueOf(id, FeatureKind.Numeric, numeric);
                     if (value != 0)
                         logits[c] += delta * value;
                 }
@@ -982,13 +1012,24 @@ public sealed class LinearClassifier<TItem>
         return ranked;
     }
 
-    private double ValueOf(int featureId, string feature, IFeatureSet features) =>
-        ValueOf(featureId, feature, features, features.Kind(feature));
-
-    private double ValueOf(int featureId, string feature, IFeatureSet features, FeatureKind kind)
+    private static void ResolveValue(
+        IFeatureSet features,
+        string feature,
+        out FeatureKind kind,
+        out double? numeric)
     {
-        double? numeric = features.NumericValue(feature);
+        if (features is FeatureSet set)
+        {
+            numeric = set.GetValue(feature, out kind);
+            return;
+        }
 
+        kind = features.Kind(feature);
+        numeric = features.NumericValue(feature);
+    }
+
+    private double ValueOf(int featureId, FeatureKind kind, double? numeric)
+    {
         if (kind == FeatureKind.Numeric)
         {
             // Missing and NaN numeric values are the implicit zero of the dense feature vector.

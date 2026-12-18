@@ -435,6 +435,55 @@ public sealed class FeatureSet : IFeatureSet
         return ContainsIn(_small!, feature);
     }
 
+    /// <summary>
+    /// Reads both the value and the kind in one probe. Internal for hot classification loops that
+    /// would otherwise scan a small set twice (once for Kind, once for NumericValue).
+    /// </summary>
+    internal double? GetValue(string feature, out FeatureKind kind)
+    {
+        ArgumentNullException.ThrowIfNull(feature);
+
+        if (_small is not null)
+        {
+            if (_smallKinds is not { } kinds)
+            {
+                kind = FeatureKind.Binary;
+                return null;
+            }
+
+            int index = IndexOf(_small, feature);
+            if (index < 0)
+            {
+                kind = FeatureKind.Binary;
+                return null;
+            }
+
+            kind = kinds[index] switch
+            {
+                CountKind => FeatureKind.Count,
+                NumericKind => FeatureKind.Numeric,
+                _ => FeatureKind.Binary,
+            };
+
+            return kind == FeatureKind.Binary ? null : _smallValues![index];
+        }
+
+        if (_counts is not null && _counts.TryGetValue(feature, out double count))
+        {
+            kind = FeatureKind.Count;
+            return count;
+        }
+
+        if (_numeric is not null && _numeric.TryGetValue(feature, out double value))
+        {
+            kind = FeatureKind.Numeric;
+            return value;
+        }
+
+        kind = FeatureKind.Binary;
+        return null;
+    }
+
     /// <inheritdoc />
     public double? NumericValue(string feature)
     {
