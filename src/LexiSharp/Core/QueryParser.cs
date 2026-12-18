@@ -280,6 +280,13 @@ public static class QueryParser
                 Array.Empty<QueryExpansion>());
         }
 
+        if (!ContainsExpansionMarker(query) &&
+            !ContainsOperatorToken(query) &&
+            !ContainsFieldScope(query, fields))
+        {
+            return ParseQuotesOnly(query, tokenizer);
+        }
+
         var freeTerms = new List<string>();
         var requiredTerms = new List<string>();
         var prohibitedTerms = new List<string>();
@@ -431,6 +438,115 @@ public static class QueryParser
         }
 
         return new RawQuerySegments(string.Join(' ', freeParts), phrases);
+    }
+
+    /// <summary>
+    /// The quote-only subset of the query language: no expansion marker, no leading
+    /// required/prohibited operator token and no known field scope. Splitting on quotes and
+    /// tokenizing each segment is the whole parse then, so this avoids the operator parser's
+    /// empty lists and scope accumulator — the largest remaining allocation on a phrase query.
+    /// </summary>
+    private static ParsedQuery ParseQuotesOnly(ReadOnlySpan<char> query, ITokenizer tokenizer)
+    {
+        List<string>? freeTerms = null;
+        List<IReadOnlyList<string>>? phrases = null;
+        int allCount = 0;
+
+        void AddFree(ReadOnlySpan<char> segment)
+        {
+            if (segment.Length == 0)
+                return;
+
+            IReadOnlyList<string> terms = tokenizer.Tokenize(segment);
+
+            if (terms.Count == 0)
+                return;
+
+            freeTerms ??= new List<string>(terms.Count);
+            for (int i = 0; i < terms.Count; i++)
+                freeTerms.Add(terms[i]);
+
+            allCount += terms.Count;
+        }
+
+        void AddPhrase(ReadOnlySpan<char> segment)
+        {
+            IReadOnlyList<string> terms = tokenizer.Tokenize(segment);
+
+            if (terms.Count == 0)
+                return;
+
+            phrases ??= new List<IReadOnlyList<string>>();
+            phrases.Add(terms);
+            allCount += terms.Count;
+        }
+
+        int freeStart = 0;
+        int phraseStart = 0;
+        bool inPhrase = false;
+
+        for (int i = 0; i < query.Length; i++)
+        {
+            if (query[i] != '"')
+                continue;
+
+            if (!inPhrase)
+            {
+                AddFree(query[freeStart..i]);
+                inPhrase = true;
+                phraseStart = i + 1;
+            }
+            else
+            {
+                AddPhrase(query[phraseStart..i]);
+                inPhrase = false;
+                freeStart = i + 1;
+            }
+        }
+
+        if (inPhrase)
+            AddPhrase(query[phraseStart..]);
+        else if (freeStart < query.Length)
+            AddFree(query[freeStart..]);
+
+        IReadOnlyList<string> freeResult = freeTerms is not null
+            ? freeTerms
+            : Array.Empty<string>();
+        IReadOnlyList<IReadOnlyList<string>> phraseResult = phrases is not null
+            ? phrases
+            : Array.Empty<IReadOnlyList<string>>();
+
+        IReadOnlyList<string> allTerms;
+
+        if (allCount == 0)
+        {
+            allTerms = Array.Empty<string>();
+        }
+        else if (phrases is null && freeTerms is not null)
+        {
+            allTerms = freeTerms;
+        }
+        else
+        {
+            var all = new List<string>(allCount);
+
+            if (freeTerms is not null)
+                all.AddRange(freeTerms);
+
+            if (phrases is not null)
+            {
+                foreach (IReadOnlyList<string> phrase in phrases)
+                    Append(all, phrase);
+            }
+
+            allTerms = all;
+        }
+
+        return new ParsedQuery(
+            freeResult,
+            phraseResult,
+            allTerms,
+            Array.Empty<QueryExpansion>());
     }
 
     private static void Append(List<string> target, IReadOnlyList<string> terms)
