@@ -107,7 +107,8 @@ public sealed class RandomForestClassifier<TItem>
     private (List<Item> Items, string[] Categories, List<string> Vocabulary) Materialize(
         IEnumerable<TItem> items)
     {
-        var materialized = new List<Item>();
+        int capacity = items.TryGetNonEnumeratedCount(out int count) ? count : 0;
+        var materialized = new List<Item>(capacity);
         var categories = new SortedSet<string>(StringComparer.Ordinal);
         var vocabulary = new List<string>();
         var vocabularySeen = new HashSet<string>(StringComparer.Ordinal);

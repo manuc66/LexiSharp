@@ -328,9 +328,13 @@ public sealed class DecisionTreeClassifier<TItem>
         // The corpus vocabulary is assigned an integer id once. The split search then compares
         // ints in its innermost loop instead of hashing feature names per occurrence; the name is
         // recovered only when a split is chosen or a tie is broken.
-        var featureIds = new Dictionary<string, int>(pending.Count, StringComparer.Ordinal);
-        var featuresById = new List<string>(pending.Count);
-        var documentFrequency = new List<int>(pending.Count);
+        // Capacity is a document count, not a vocabulary size: a 10k-document corpus usually has
+        // tens of features, and sizing three vocabulary structures for every document allocated
+        // hundreds of KB per tree that the dictionary then mostly left empty.
+        int initialCapacity = Math.Min(pending.Count, 64);
+        var featureIds = new Dictionary<string, int>(initialCapacity, StringComparer.Ordinal);
+        var featuresById = new List<string>(initialCapacity);
+        var documentFrequency = new List<int>(initialCapacity);
         int total = 0;
 
         foreach (PendingItem item in pending)
