@@ -626,9 +626,30 @@ public interface IFeatureSource<in TItem>
 /// </remarks>
 public sealed class TextFeatureSource : IFeatureSource<SearchDocument>
 {
+    /// <summary>
+    /// Slots in the bounded canonical-string cache below. A power of two so the hash masks directly.
+    /// </summary>
+    private const int FeatureNameCacheSize = 4096;
+
+    private const int FeatureNameCacheMask = FeatureNameCacheSize - 1;
+
+    /// <summary>
+    /// Longest normalized term the cache will retain. Normal terms are short; this caps the worst-case
+    /// retained characters to 4096 × 64, so the cache is bounded in both slots and bytes.
+    /// </summary>
+    private const int FeatureNameMaxLength = 64;
+
     private readonly ITokenizer _tokenizer;
     private readonly bool _emitTermFrequency;
     private readonly int _maxNgram;
+
+    /// <summary>
+    /// Direct-mapped, lock-free canonical strings for normalized terms. A hit lets a span token become
+    /// a feature name without allocating a string; the slot stores an immutable string, so concurrent
+    /// readers see either the old or the new canonical spelling and both compare equal by value. The
+    /// cache never grows and a longer-than-<see cref="FeatureNameMaxLength"/> term bypasses it.
+    /// </summary>
+    private readonly string?[] _featureNames = new string?[FeatureNameCacheSize];
 
     /// <param name="tokenizer">Tokenizer used to reduce text to terms (default: <see cref="Tokenizer.Default"/>).</param>
     /// <param name="emitTermFrequency">
@@ -698,7 +719,40 @@ public sealed class TextFeatureSource : IFeatureSource<SearchDocument>
     /// dedupe is not for that shape) or when the tokenizer's analysis cannot serve the span path;
     /// the caller then falls back to the general string path.
     /// </summary>
-    private static FeatureSet? TryFeaturesFromSpans(string text, ISpanTokenizer tokenizer)
+    private string InternTerm(ReadOnlySpan<char> span)
+    {
+        if (span.Length > FeatureNameMaxLength)
+            return span.ToString();
+
+        int slot = string.GetHashCode(span, StringComparison.Ordinal) & FeatureNameCacheMask;
+        string? cached = _featureNames[slot];
+
+        if (cached is not null && cached.AsSpan().SequenceEqual(span))
+            return cached;
+
+        string created = span.ToString();
+        _featureNames[slot] = created;
+
+        return created;
+    }
+
+    private string InternTerm(string term)
+    {
+        if (term.Length > FeatureNameMaxLength)
+            return term;
+
+        int slot = string.GetHashCode(term.AsSpan(), StringComparison.Ordinal) & FeatureNameCacheMask;
+        string? cached = _featureNames[slot];
+
+        if (cached is not null && string.Equals(cached, term, StringComparison.Ordinal))
+            return cached;
+
+        _featureNames[slot] = term;
+
+        return term;
+    }
+
+    private FeatureSet? TryFeaturesFromSpans(string text, ISpanTokenizer tokenizer)
     {
         var buffer = ArrayPool<NormalizedTerm>.Shared.Rent(text.Length);
         int written = 0;
@@ -737,7 +791,9 @@ public sealed class TextFeatureSource : IFeatureSource<SearchDocument>
                 }
 
                 if (!duplicate)
-                    names[unique++] = term.Materialized ?? span.ToString();
+                    names[unique++] = term.Materialized is { } materialized
+                        ? InternTerm(materialized)
+                        : InternTerm(span);
             }
 
             return unique == count
@@ -752,7 +808,7 @@ public sealed class TextFeatureSource : IFeatureSource<SearchDocument>
     }
 
     /// <summary>The count counterpart of <see cref="TryFeaturesFromSpans"/>.</summary>
-    private static FeatureSet? TryCountFeaturesFromSpans(string text, ISpanTokenizer tokenizer)
+    private FeatureSet? TryCountFeaturesFromSpans(string text, ISpanTokenizer tokenizer)
     {
         var buffer = ArrayPool<NormalizedTerm>.Shared.Rent(text.Length);
         int written = 0;
@@ -793,7 +849,9 @@ public sealed class TextFeatureSource : IFeatureSource<SearchDocument>
 
                 if (found < 0)
                 {
-                    names[unique] = term.Materialized ?? span.ToString();
+                    names[unique] = term.Materialized is { } materialized
+                        ? InternTerm(materialized)
+                        : InternTerm(span);
                     counts[unique] = 1;
                     unique++;
                 }

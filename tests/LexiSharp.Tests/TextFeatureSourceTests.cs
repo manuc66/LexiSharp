@@ -44,4 +44,40 @@ public class TextFeatureSourceTests
     {
         Assert.Throws<ArgumentOutOfRangeException>(() => new TextFeatureSource(maxNgram: 0));
     }
+
+    [Fact]
+    public void LongTermsBypassTheBoundedCacheAndStillAppear()
+    {
+        string longTerm = new string('a', 80);
+        var source = new TextFeatureSource();
+        IFeatureSet features = source.FeaturesOf(new SearchDocument("1", longTerm + " beta"));
+
+        Assert.Contains(longTerm, features.Features);
+        Assert.Contains("beta", features.Features);
+    }
+
+    [Fact]
+    public void FeaturesOf_IsSafeUnderConcurrentCalls()
+    {
+        var documents = Enumerable.Range(0, 64)
+            .Select(index => new SearchDocument(
+                "doc-" + index,
+                "alpha beta gamma " + (index % 7) + " shared" + (index % 11)))
+            .ToArray();
+        var expectedSource = new TextFeatureSource();
+        var expected = documents
+            .Select(document => expectedSource.FeaturesOf(document).Features.Order(StringComparer.Ordinal).ToArray())
+            .ToArray();
+        var shared = new TextFeatureSource();
+
+        Parallel.For(0, 256, iteration =>
+        {
+            int index = iteration % documents.Length;
+            string[] actual = shared.FeaturesOf(documents[index]).Features
+                .Order(StringComparer.Ordinal)
+                .ToArray();
+
+            Assert.Equal(expected[index], actual);
+        });
+    }
 }

@@ -2412,6 +2412,26 @@ host are only indicative: median 10-tree training reads ~150 ms before against ~
 while prediction and the trained model are unchanged. The pool is warm after the first call, so
 the deterministic byte counts are the figure to read.
 
+**Canonical text feature names.** `TextFeatureSource` now keeps a direct-mapped cache of normalized
+term strings: 4,096 slots, terms longer than 64 characters bypass it, and the slot only ever holds an
+immutable string, so concurrent readers are safe without a lock and the retention is bounded in both
+entries and characters. On the same 10,000-document / 30-token / 38-word corpus, using
+`GC.GetAllocatedBytesForCurrentThread` against the pre-cache build:
+
+| Operation | Before | After | Change |
+|---|---:|---:|---:|
+| `TextFeatureSource.FeaturesOf` (binary, 10k docs) | 12.70 MB | **5.31 MB** | -7.40 MB (-58 %) |
+| `TextFeatureSource.FeaturesOf` (counts, 10k docs) | 17.74 MB | **10.34 MB** | -7.40 MB (-42 %) |
+| `TrainDecisionTree` (10k docs, depth 6) | 13.12 MB | **5.72 MB** | -7.40 MB (-56 %) |
+| `LinearClassifier.Train` (10k docs, 5 epochs) | 16.99 MB | **9.59 MB** | -7.40 MB (-44 %) |
+| `LinearClassifier.Predict` (3-term text) | 960 B | **856 B** | -104 B |
+
+The 7.40 MB saved in every training figure is the same one: the ~17 unique terms per document had
+been materialized as fresh strings for each document even though only 38 distinct spellings existed.
+Warm wall times on the shared host were flat to slightly lower (`FeaturesOf` ~72 → ~67 ms,
+`TrainDecisionTree` ~65-78 → ~53-62 ms, linear training ~102-122 → ~88-117 ms), so the deterministic
+allocation drop is the claim, not a latency ratio.
+
 The divider got the same integer-id treatment. Every feature is resolved to an id once, the ids
 are reordered so that ordinal name order is integer order (the split tie-break stays the same),
 and the node walk, the postings and the score are integer loops over flat arrays instead of
