@@ -103,16 +103,37 @@ public sealed class FeatureSet : IFeatureSet
 
     internal const int SmallSetCapacity = SmallSetThreshold;
 
+    private const byte BinaryKind = 0;
+    private const byte CountKind = 1;
+    private const byte NumericKind = 2;
+
     private readonly string[]? _small;
     private readonly HashSet<string>? _large;
     private readonly Dictionary<string, double>? _numeric;
     private readonly Dictionary<string, double>? _counts;
     private readonly HashSet<string>? _unknown;
 
-    private FeatureSet(string[] distinctNames, Dictionary<string, double>? counts)
+    // Small sets keep their Count/Numeric values aligned with the names instead of building two
+    // string-keyed dictionaries for a handful of features. Binary-only sets leave both null.
+    private readonly byte[]? _smallKinds;
+    private readonly double[]? _smallValues;
+
+    private FeatureSet(
+        string[]? small,
+        HashSet<string>? large,
+        Dictionary<string, double>? numeric,
+        Dictionary<string, double>? counts,
+        HashSet<string>? unknown,
+        byte[]? smallKinds = null,
+        double[]? smallValues = null)
     {
-        _small = distinctNames;
+        _small = small;
+        _large = large;
+        _numeric = numeric;
         _counts = counts;
+        _unknown = unknown;
+        _smallKinds = smallKinds;
+        _smallValues = smallValues;
     }
 
     /// <summary>
@@ -122,20 +143,66 @@ public sealed class FeatureSet : IFeatureSet
     /// </summary>
     internal static FeatureSet FromCounts(Dictionary<string, double> counts)
     {
-        var names = new string[counts.Count];
-        int i = 0;
+        if (counts.Count <= SmallSetThreshold)
+        {
+            var names = new string[counts.Count];
+            var values = new double[counts.Count];
+            var kinds = new byte[counts.Count];
+            int i = 0;
+
+            foreach (var pair in counts)
+            {
+                names[i] = pair.Key;
+                values[i] = pair.Value;
+                kinds[i] = CountKind;
+                i++;
+            }
+
+            return new FeatureSet(names, large: null, numeric: null, counts: null, unknown: null, kinds, values);
+        }
+
+        var manyNames = new string[counts.Count];
+        int at = 0;
 
         foreach (string key in counts.Keys)
-            names[i++] = key;
+            manyNames[at++] = key;
 
-        return new FeatureSet(names, counts);
+        return new FeatureSet(
+            small: null,
+            large: new HashSet<string>(manyNames, StringComparer.Ordinal),
+            numeric: null,
+            counts,
+            unknown: null);
+    }
+
+    /// <summary>
+    /// Creates a small count-only set from arrays a trusted producer has already deduplicated and
+    /// validated. Internal so callers cannot skip the public checks.
+    /// </summary>
+    internal static FeatureSet FromSmallCounts(string[] distinctNames, double[] counts)
+    {
+        var kinds = new byte[distinctNames.Length];
+        Array.Fill(kinds, CountKind);
+        return new FeatureSet(
+            distinctNames, large: null, numeric: null, counts: null, unknown: null, kinds, counts);
     }
 
     /// <summary>
     /// Creates a binary set from names a trusted producer has already deduplicated and validated
     /// (the tokenizer's normalized terms). Internal so callers cannot skip the public checks.
     /// </summary>
-    internal static FeatureSet FromDistinctNames(string[] names) => new(names, counts: null);
+    internal static FeatureSet FromDistinctNames(string[] names)
+    {
+        if (names.Length <= SmallSetThreshold)
+            return new FeatureSet(names, large: null, numeric: null, counts: null, unknown: null);
+
+        return new FeatureSet(
+            small: null,
+            large: new HashSet<string>(names, StringComparer.Ordinal),
+            numeric: null,
+            counts: null,
+            unknown: null);
+    }
 
     /// <summary>Creates a binary feature set from names; duplicates collapse.</summary>
     /// <param name="features">The feature names. Each must be non-empty.</param>
@@ -191,13 +258,16 @@ public sealed class FeatureSet : IFeatureSet
         ValidateKinds(numericValues, countValues);
 
         IReadOnlyList<string> buffer = features as IReadOnlyList<string> ?? features.ToList();
-        var (small, large, numeric, counts) = Build(buffer, numericValues, countValues);
+        var (small, large, numeric, counts, smallKinds, smallValues) =
+            Build(buffer, numericValues, countValues);
 
         _small = small;
         _large = large;
         _numeric = numeric;
         _counts = counts;
-        _unknown = BuildUnknown(unknownFeatures);
+        _smallKinds = smallKinds;
+        _smallValues = smallValues;
+        _unknown = unknownFeatures is null ? null : BuildUnknown(unknownFeatures, small, large);
     }
 
     private static void ValidateKinds(
@@ -218,7 +288,9 @@ public sealed class FeatureSet : IFeatureSet
         string[]? Small,
         HashSet<string>? Large,
         Dictionary<string, double>? Numeric,
-        Dictionary<string, double>? Counts) Build(
+        Dictionary<string, double>? Counts,
+        byte[]? SmallKinds,
+        double[]? SmallValues) Build(
         IReadOnlyList<string> buffer,
         IReadOnlyDictionary<string, double>? numericValues,
         IReadOnlyDictionary<string, double>? countValues)
@@ -227,8 +299,8 @@ public sealed class FeatureSet : IFeatureSet
 
         if (extra == 0)
         {
-            var (small, large) = BuildNames(buffer, "features");
-            return (small, large, null, null);
+            var (smallOnly, largeOnly) = BuildNames(buffer, "features");
+            return (smallOnly, largeOnly, null, null, null, null);
         }
 
         var combined = new string[buffer.Count + extra];
@@ -250,7 +322,40 @@ public sealed class FeatureSet : IFeatureSet
         }
 
         var (names, set) = BuildNames(combined, "features");
-        return (names, set, Copy(numericValues), Copy(countValues));
+
+        if (names is null)
+            return (null, set, Copy(numericValues), Copy(countValues), null, null);
+
+        var kinds = new byte[names.Length];
+        var values = new double[names.Length];
+
+        if (numericValues is not null)
+        {
+            foreach (var pair in numericValues)
+            {
+                int index = Array.IndexOf(names, pair.Key);
+                if (index >= 0)
+                {
+                    kinds[index] = NumericKind;
+                    values[index] = pair.Value;
+                }
+            }
+        }
+
+        if (countValues is not null)
+        {
+            foreach (var pair in countValues)
+            {
+                int index = Array.IndexOf(names, pair.Key);
+                if (index >= 0)
+                {
+                    kinds[index] = CountKind;
+                    values[index] = pair.Value;
+                }
+            }
+        }
+
+        return (names, null, null, null, kinds, values);
     }
 
     private static Dictionary<string, double>? Copy(IReadOnlyDictionary<string, double>? values)
@@ -266,11 +371,11 @@ public sealed class FeatureSet : IFeatureSet
         return copy;
     }
 
-    private HashSet<string>? BuildUnknown(IEnumerable<string>? unknownFeatures)
+    private static HashSet<string>? BuildUnknown(
+        IEnumerable<string> unknownFeatures,
+        string[]? small,
+        HashSet<string>? large)
     {
-        if (unknownFeatures is null)
-            return null;
-
         var unknown = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (string feature in unknownFeatures)
@@ -278,13 +383,39 @@ public sealed class FeatureSet : IFeatureSet
             if (string.IsNullOrEmpty(feature))
                 throw new ArgumentException("Feature names must be non-empty strings.", nameof(unknownFeatures));
 
-            if (Contains(feature))
+            bool present = large is not null
+                ? large.Contains(feature)
+                : small is not null && ContainsIn(small, feature);
+
+            if (present)
                 throw new ArgumentException("A feature cannot be both present and unknown.", nameof(unknownFeatures));
 
             unknown.Add(feature);
         }
 
         return unknown.Count == 0 ? null : unknown;
+    }
+
+    private static bool ContainsIn(string[] names, string feature)
+    {
+        for (int i = 0; i < names.Length; i++)
+        {
+            if (string.Equals(names[i], feature, StringComparison.Ordinal))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static int IndexOf(string[] names, string feature)
+    {
+        for (int i = 0; i < names.Length; i++)
+        {
+            if (string.Equals(names[i], feature, StringComparison.Ordinal))
+                return i;
+        }
+
+        return -1;
     }
 
     /// <summary>An empty feature set.</summary>
@@ -301,21 +432,22 @@ public sealed class FeatureSet : IFeatureSet
         if (_large is not null)
             return _large.Contains(feature);
 
-        string[] small = _small!;
-
-        for (int i = 0; i < small.Length; i++)
-        {
-            if (string.Equals(small[i], feature, StringComparison.Ordinal))
-                return true;
-        }
-
-        return false;
+        return ContainsIn(_small!, feature);
     }
 
     /// <inheritdoc />
     public double? NumericValue(string feature)
     {
         ArgumentNullException.ThrowIfNull(feature);
+
+        if (_small is not null)
+        {
+            if (_smallKinds is not { } kinds)
+                return null;
+
+            int index = IndexOf(_small, feature);
+            return index >= 0 && kinds[index] != BinaryKind ? _smallValues![index] : null;
+        }
 
         if (_counts is not null && _counts.TryGetValue(feature, out double count))
             return count;
@@ -327,6 +459,23 @@ public sealed class FeatureSet : IFeatureSet
     public FeatureKind Kind(string feature)
     {
         ArgumentNullException.ThrowIfNull(feature);
+
+        if (_small is not null)
+        {
+            if (_smallKinds is not { } kinds)
+                return FeatureKind.Binary;
+
+            int index = IndexOf(_small, feature);
+            if (index < 0)
+                return FeatureKind.Binary;
+
+            return kinds[index] switch
+            {
+                CountKind => FeatureKind.Count,
+                NumericKind => FeatureKind.Numeric,
+                _ => FeatureKind.Binary,
+            };
+        }
 
         if (_counts is not null && _counts.ContainsKey(feature))
             return FeatureKind.Count;
@@ -459,13 +608,16 @@ public sealed class TextFeatureSource : IFeatureSource<SearchDocument>
     {
         ArgumentNullException.ThrowIfNull(item);
 
-        if (!_emitTermFrequency &&
-            _maxNgram == 1 &&
+        if (_maxNgram == 1 &&
             _tokenizer is ISpanTokenizer spanTokenizer &&
-            !string.IsNullOrEmpty(item.Text) &&
-            TryFeaturesFromSpans(item.Text, spanTokenizer) is { } spanFeatures)
+            !string.IsNullOrEmpty(item.Text))
         {
-            return spanFeatures;
+            FeatureSet? spanFeatures = _emitTermFrequency
+                ? TryCountFeaturesFromSpans(item.Text, spanTokenizer)
+                : TryFeaturesFromSpans(item.Text, spanTokenizer);
+
+            if (spanFeatures is not null)
+                return spanFeatures;
         }
 
         IReadOnlyList<string> terms = _tokenizer.Tokenize(item.Text);
@@ -542,6 +694,73 @@ public sealed class TextFeatureSource : IFeatureSource<SearchDocument>
             return unique == count
                 ? FeatureSet.FromDistinctNames(names)
                 : FeatureSet.FromDistinctNames(names[..unique]);
+        }
+        finally
+        {
+            buffer.AsSpan(0, written).Clear();
+            ArrayPool<NormalizedTerm>.Shared.Return(buffer);
+        }
+    }
+
+    /// <summary>The count counterpart of <see cref="TryFeaturesFromSpans"/>.</summary>
+    private static FeatureSet? TryCountFeaturesFromSpans(string text, ISpanTokenizer tokenizer)
+    {
+        var buffer = ArrayPool<NormalizedTerm>.Shared.Rent(text.Length);
+        int written = 0;
+
+        try
+        {
+            int count = tokenizer.TokenizeNormalized(text.AsSpan(), buffer);
+
+            if (count < 0)
+            {
+                written = text.Length;
+                return null;
+            }
+
+            written = count;
+
+            if (count > FeatureSet.SmallSetCapacity)
+                return null;
+
+            var names = new string[count];
+            var counts = new double[count];
+            int unique = 0;
+
+            for (int i = 0; i < count; i++)
+            {
+                var term = buffer[i];
+                ReadOnlySpan<char> span = term.View(text.AsSpan());
+                int found = -1;
+
+                for (int j = 0; j < unique; j++)
+                {
+                    if (names[j].AsSpan().SequenceEqual(span))
+                    {
+                        found = j;
+                        break;
+                    }
+                }
+
+                if (found < 0)
+                {
+                    names[unique] = term.Materialized ?? span.ToString();
+                    counts[unique] = 1;
+                    unique++;
+                }
+                else
+                {
+                    counts[found]++;
+                }
+            }
+
+            if (unique != count)
+            {
+                names = names[..unique];
+                counts = counts[..unique];
+            }
+
+            return FeatureSet.FromSmallCounts(names, counts);
         }
         finally
         {
