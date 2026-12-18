@@ -1276,6 +1276,7 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
         if (tokenizer is ISpanTokenizer spanTok && !string.IsNullOrEmpty(text))
         {
             var buffer = ArrayPool<NormalizedTerm>.Shared.Rent(text.Length);
+            int written = 0;
 
             try
             {
@@ -1283,6 +1284,12 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
 
                 if (count >= 0)
                 {
+                    // The builder only writes the count entries; clear just those references on
+                    // return instead of the whole character-sized rent. On decline (-1) the contract
+                    // does not say how much a foreign tokenizer may have touched, so clear the rent
+                    // bound conservatively.
+                    written = count;
+
                     for (int i = 0; i < count; i++)
                     {
                         var span = buffer[i].View(text.AsSpan());
@@ -1291,10 +1298,12 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
 
                     return count;
                 }
+
+                written = text.Length;
             }
             finally
             {
-                buffer.AsSpan(0, text.Length).Clear();
+                buffer.AsSpan(0, written).Clear();
                 ArrayPool<NormalizedTerm>.Shared.Return(buffer);
             }
         }
