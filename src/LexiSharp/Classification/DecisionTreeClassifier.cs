@@ -284,6 +284,215 @@ public sealed class DecisionTreeClassifier<TItem>
         }
     }
 
+    /// <summary>
+    /// Trains the tree from a forest's resolved feature snapshot. The forest has already mapped
+    /// every feature name to an id and resolved its numeric value; this path filters the snapshot
+    /// by the tree's feature subset instead of enumerating and hashing feature names again.
+    /// </summary>
+    internal void TrainFromSnapshot(FeatureSnapshot snapshot, TItem[] items, bool[]? allowedFeatures)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        ArgumentNullException.ThrowIfNull(items);
+
+        _reinforcement.Clear();
+        _learned.Clear();
+        ValidateClassWeights();
+
+        var categories = new SortedSet<string>(StringComparer.Ordinal);
+        SnapshotPendingItem[] pending =
+            ArrayPool<SnapshotPendingItem>.Shared.Rent(Math.Max(items.Length, 4));
+        int pendingCount = 0;
+        int[] flat = Array.Empty<int>();
+        double[] flatValues = Array.Empty<double>();
+        TrainingItem[]? training = null;
+        int[]? forestToTreeId = null;
+
+        try
+        {
+            for (int i = 0; i < items.Length; i++)
+            {
+                string? category = _categoryOf(items[i]);
+
+                if (string.IsNullOrEmpty(category))
+                    continue;
+
+                double weight = _weightOf(items[i]);
+
+                if (!double.IsFinite(weight) || weight < 0)
+                    throw new ArgumentException("Sample weights must be finite and non-negative.", nameof(items));
+
+                double classWeight = _options.ClassWeights is { } weights
+                    && weights.TryGetValue(category, out double configured)
+                        ? configured
+                        : 1.0;
+                double effectiveWeight = weight * classWeight;
+
+                if (!double.IsFinite(effectiveWeight))
+                    throw new ArgumentException("The effective sample weight must be finite.");
+
+                if (effectiveWeight == 0)
+                    continue;
+
+                categories.Add(category);
+                pending[pendingCount++] = new SnapshotPendingItem(category, i, effectiveWeight);
+            }
+
+            _categories = categories.ToArray();
+            _categoryIndex = new Dictionary<string, int>(_categories.Count, StringComparer.Ordinal);
+
+            for (int i = 0; i < _categories.Count; i++)
+                _categoryIndex[_categories[i]] = i;
+
+            if (pendingCount == 0)
+            {
+                _root = null;
+                _featuresById = Array.Empty<string>();
+                _featureCosts = Array.Empty<double>();
+                return;
+            }
+
+            int forestFeatureCount = snapshot.Names.Length;
+
+            if (forestFeatureCount > 0)
+            {
+                forestToTreeId = ArrayPool<int>.Shared.Rent(forestFeatureCount);
+                Array.Fill(forestToTreeId, -1, 0, forestFeatureCount);
+            }
+
+            int[] featureIds = snapshot.FeatureIds;
+            double[] featureValues = snapshot.FeatureValues;
+            int[] itemStarts = snapshot.ItemStarts;
+            int[] itemCounts = snapshot.ItemCounts;
+            int[] map = forestToTreeId ?? Array.Empty<int>();
+            int initialCapacity = Math.Min(pendingCount, 64);
+            var featuresById = new List<string>(initialCapacity);
+            var documentFrequency = new List<int>(initialCapacity);
+
+            for (int k = 0; k < pendingCount; k++)
+            {
+                int itemIndex = pending[k].ItemIndex;
+                int start = itemStarts[itemIndex];
+                int end = start + itemCounts[itemIndex];
+
+                for (int i = start; i < end; i++)
+                {
+                    int forestId = featureIds[i];
+
+                    if (allowedFeatures is not null && !allowedFeatures[forestId])
+                        continue;
+
+                    int treeId = map[forestId];
+
+                    if (treeId < 0)
+                    {
+                        treeId = featuresById.Count;
+                        map[forestId] = treeId;
+                        featuresById.Add(snapshot.Names[forestId]);
+                        documentFrequency.Add(0);
+                    }
+
+                    documentFrequency[treeId]++;
+                }
+            }
+
+            _featuresById = featuresById.ToArray();
+            _featureCosts = Array.Empty<double>();
+            ResolveQuestionCosts();
+
+            var candidate = new bool[_featuresById.Length];
+
+            for (int id = 0; id < documentFrequency.Count; id++)
+                candidate[id] = documentFrequency[id] >= _options.MinDocumentFrequency;
+
+            int total = 0;
+
+            for (int k = 0; k < pendingCount; k++)
+            {
+                int itemIndex = pending[k].ItemIndex;
+                int start = itemStarts[itemIndex];
+                int end = start + itemCounts[itemIndex];
+
+                for (int i = start; i < end; i++)
+                {
+                    int forestId = featureIds[i];
+
+                    if (allowedFeatures is not null && !allowedFeatures[forestId])
+                        continue;
+
+                    if (candidate[map[forestId]])
+                        total++;
+                }
+            }
+
+            flat = total == 0 ? Array.Empty<int>() : ArrayPool<int>.Shared.Rent(total);
+            flatValues = total == 0 ? Array.Empty<double>() : ArrayPool<double>.Shared.Rent(total);
+            training = ArrayPool<TrainingItem>.Shared.Rent(pendingCount);
+            int write = 0;
+
+            for (int k = 0; k < pendingCount; k++)
+            {
+                SnapshotPendingItem item = pending[k];
+                int itemIndex = item.ItemIndex;
+                int start = itemStarts[itemIndex];
+                int end = start + itemCounts[itemIndex];
+                int sliceStart = write;
+                int sliceCount = 0;
+
+                for (int i = start; i < end; i++)
+                {
+                    int forestId = featureIds[i];
+
+                    if (allowedFeatures is not null && !allowedFeatures[forestId])
+                        continue;
+
+                    int treeId = map[forestId];
+
+                    if (!candidate[treeId])
+                        continue;
+
+                    flat[write] = treeId;
+                    flatValues[write] = featureValues[i];
+                    write++;
+                    sliceCount++;
+                }
+
+                training[k] = new TrainingItem(
+                    _categoryIndex[item.Category],
+                    sliceStart,
+                    sliceCount,
+                    item.Weight);
+            }
+
+            var scratch = new SplitScratch(_featuresById.Length);
+
+            try
+            {
+                _root = Build(training, pendingCount, flat, flatValues, depth: 0, scratch);
+            }
+            finally
+            {
+                scratch.Release();
+            }
+        }
+        finally
+        {
+            if (training is not null)
+                ArrayPool<TrainingItem>.Shared.Return(training);
+
+            if (flat.Length > 0)
+                ArrayPool<int>.Shared.Return(flat);
+
+            if (flatValues.Length > 0)
+                ArrayPool<double>.Shared.Return(flatValues);
+
+            if (forestToTreeId is not null)
+                ArrayPool<int>.Shared.Return(forestToTreeId);
+
+            Array.Clear(pending, 0, pendingCount);
+            ArrayPool<SnapshotPendingItem>.Shared.Return(pending);
+        }
+    }
+
     private void ValidateClassWeights()
     {
         if (_options.ClassWeights is not { } classWeights)
@@ -1396,6 +1605,8 @@ public sealed class DecisionTreeClassifier<TItem>
         double Weight);
 
     private readonly record struct PendingItem(string Category, IFeatureSet Features, double Weight);
+
+    private readonly record struct SnapshotPendingItem(string Category, int ItemIndex, double Weight);
 
     private readonly record struct TrainingItem(
         int CategoryIndex,

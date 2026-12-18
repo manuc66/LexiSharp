@@ -78,40 +78,44 @@ public sealed class RandomForestClassifier<TItem>
     {
         ArgumentNullException.ThrowIfNull(items);
 
-        var (materialized, categories, vocabulary) = Materialize(items);
+        using var snapshot = new FeatureSnapshot();
+        var (materialized, categories) = Materialize(items, snapshot);
         _categories = categories;
         _trees.Clear();
 
         if (materialized.Count == 0)
             return;
 
+        int vocabularyCount = snapshot.Names.Length;
+
         // A corpus with no features is not a corpus with no labels: each tree becomes a leaf that
         // reports the prior, which is what the single tree and the linear model already do.
-        int subsetSize = vocabulary.Count == 0
+        int subsetSize = vocabularyCount == 0
             ? 0
             : Math.Clamp(
-                (int)Math.Ceiling(vocabulary.Count * _options.FeatureSubsetFraction),
+                (int)Math.Ceiling(vocabularyCount * _options.FeatureSubsetFraction),
                 1,
-                vocabulary.Count);
+                vocabularyCount);
         Item[] itemArray = materialized.ToArray();
         var weights = new double[itemArray.Length];
-        var indices = new int[vocabulary.Count];
+        var indices = new int[vocabularyCount];
 
         for (int i = 0; i < indices.Length; i++)
             indices[i] = i;
 
         for (int treeIndex = 0; treeIndex < _options.Trees; treeIndex++)
-            _trees.Add(BuildTree(itemArray, weights, indices, vocabulary, subsetSize, treeIndex));
+            _trees.Add(BuildTree(itemArray, weights, indices, snapshot, subsetSize, treeIndex));
     }
 
-    private (List<Item> Items, string[] Categories, List<string> Vocabulary) Materialize(
-        IEnumerable<TItem> items)
+    private (List<Item> Items, string[] Categories) Materialize(
+        IEnumerable<TItem> items,
+        FeatureSnapshot snapshot)
     {
         int capacity = items.TryGetNonEnumeratedCount(out int count) ? count : 0;
         var materialized = new List<Item>(capacity);
         var categories = new SortedSet<string>(StringComparer.Ordinal);
         var vocabulary = new List<string>();
-        var vocabularySeen = new HashSet<string>(StringComparer.Ordinal);
+        var vocabularyIds = new Dictionary<string, int>(Math.Min(capacity, 64), StringComparer.Ordinal);
 
         foreach (var value in items)
         {
@@ -131,22 +135,32 @@ public sealed class RandomForestClassifier<TItem>
             categories.Add(category);
             IFeatureSet features = _features.FeaturesOf(value);
             materialized.Add(new Item(category, features, weight));
+            snapshot.StartItem();
 
             foreach (string feature in features.Features)
             {
-                if (vocabularySeen.Add(feature))
+                if (!vocabularyIds.TryGetValue(feature, out int featureId))
+                {
+                    featureId = vocabulary.Count;
+                    vocabularyIds.Add(feature, featureId);
                     vocabulary.Add(feature);
+                }
+
+                snapshot.AddFeature(featureId, features.NumericValue(feature) ?? double.NaN);
             }
+
+            snapshot.EndItem();
         }
 
-        return (materialized, categories.ToArray(), vocabulary);
+        snapshot.Names = vocabulary.ToArray();
+        return (materialized, categories.ToArray());
     }
 
     private DecisionTreeClassifier<Item> BuildTree(
         Item[] itemArray,
         double[] weights,
         int[] indices,
-        List<string> vocabulary,
+        FeatureSnapshot snapshot,
         int subsetSize,
         int treeIndex)
     {
@@ -157,7 +171,7 @@ public sealed class RandomForestClassifier<TItem>
         for (int i = 0; i < itemArray.Length; i++)
             weights[random.Next(itemArray.Length)]++;
 
-        HashSet<string>? allowed = SelectFeatures(random, indices, vocabulary, subsetSize);
+        bool[]? allowed = SelectFeatures(random, indices, snapshot.Names.Length, subsetSize);
 
         for (int i = 0; i < itemArray.Length; i++)
             itemArray[i].Weight = itemArray[i].BaseWeight * weights[i];
@@ -177,17 +191,17 @@ public sealed class RandomForestClassifier<TItem>
                 ClassWeights = _options.ClassWeights,
             });
 
-        tree.Train(itemArray, allowed);
+        tree.TrainFromSnapshot(snapshot, itemArray, allowed);
         return tree;
     }
 
-    private static HashSet<string>? SelectFeatures(
+    private static bool[]? SelectFeatures(
         Random random,
         int[] indices,
-        List<string> vocabulary,
+        int vocabularyCount,
         int subsetSize)
     {
-        if (subsetSize <= 0 || subsetSize >= vocabulary.Count)
+        if (subsetSize <= 0 || subsetSize >= vocabularyCount)
             return null;
 
         // A partial Fisher-Yates over a permutation reused across trees: the prefix is a
@@ -198,10 +212,10 @@ public sealed class RandomForestClassifier<TItem>
             (indices[i], indices[j]) = (indices[j], indices[i]);
         }
 
-        var allowed = new HashSet<string>(subsetSize, StringComparer.Ordinal);
+        var allowed = new bool[vocabularyCount];
 
         for (int i = 0; i < subsetSize; i++)
-            allowed.Add(vocabulary[indices[i]]);
+            allowed[indices[i]] = true;
 
         return allowed;
     }

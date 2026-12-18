@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using LexiSharp.Classification;
 using LexiSharp.Core;
 using Xunit;
@@ -84,6 +85,54 @@ public class RandomForestClassifierTests
             Assert.Equal(left[i].Category, right[i].Category);
             Assert.Equal(left[i].Probability, right[i].Probability, precision: 12);
         }
+    }
+
+    [Fact]
+    public void Train_SharedFeatureSnapshot_PinsTreeOrderSeedAndTieBreakProbabilities()
+    {
+        var corpus = new[]
+        {
+            new SearchDocument("1", "red apple", Category: "A"),
+            new SearchDocument("2", "red apple juice", Category: "A"),
+            new SearchDocument("3", "red car", Category: "B"),
+            new SearchDocument("4", "green apple", Category: "B"),
+            new SearchDocument("5", "green car", Category: "B"),
+            new SearchDocument("6", "green juice", Category: "B"),
+        };
+        var options = new RandomForestOptions
+        {
+            Trees = 5,
+            MaxDepth = 3,
+            MinDocumentsPerLeaf = 1,
+            MinDocumentFrequency = 1,
+            FeatureSubsetFraction = 0.5,
+            Seed = 3,
+        };
+
+        var first = new RandomForestClassifier(options: options);
+        first.Train(corpus);
+        var second = new RandomForestClassifier(options: options);
+        second.Train(corpus);
+
+        using var firstModel = new MemoryStream();
+        ClassificationModelSerializer.Save(first, firstModel);
+        using var secondModel = new MemoryStream();
+        ClassificationModelSerializer.Save(second, secondModel);
+        byte[] firstBytes = firstModel.ToArray();
+
+        Assert.Equal(firstBytes, secondModel.ToArray());
+        Assert.Equal(
+            "74393AF597D0B9489086B5036FDE6D25634043ECE7316E6C0E908537A8E8C98C",
+            Convert.ToHexString(SHA256.HashData(firstBytes)));
+
+        var results = first.Predict("red apple", limit: 3);
+        Assert.Equal(new[] { "B", "A" }, results.Select(result => result.Category));
+        Assert.Equal(0.6000000000000001, results[0].Probability, precision: 12);
+        Assert.Equal(0.4, results[1].Probability, precision: 12);
+
+        var otherSeed = new RandomForestClassifier(options: options with { Seed = 4 });
+        otherSeed.Train(corpus);
+        Assert.Equal("A", otherSeed.PredictBest("red apple"));
     }
 
     [Fact]
