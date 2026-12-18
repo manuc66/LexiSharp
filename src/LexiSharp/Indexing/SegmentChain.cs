@@ -313,7 +313,7 @@ internal sealed class SegmentChain : IReadOnlyTextIndex, IAccumulatingIndex, ICa
     /// switch-over.
     /// </remarks>
     public SegmentTextIndex Flush(long journalSequence = 0) =>
-        new(SegmentWriter.Write((ITextIndex)new SegmentFlushSource(this), journalSequence));
+        new(SegmentWriter.Write((ITextIndex)new SegmentFlushSource(this), journalSequence), _tokenizer);
 
     /// <summary>
     /// Collapses the chain to one segment and returns it, leaving this chain untouched.

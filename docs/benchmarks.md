@@ -1577,13 +1577,13 @@ is what the durability story is worth: a restart re-reads 57.5 MB instead of re-
 
 **Write-path allocation, profiled on the 20,000 x 124-token / 100,000-term shape (journal disabled).**
 `GC.GetAllocatedBytesForCurrentThread` is deterministic here; wall times were measured on the same
-host and are only indicative because the host is shared. Three passes cut the overlay build and the
+host and are only indicative because the host is shared. Several passes cut the overlay build and the
 commit:
 
 | Operation | Before | After | What moved |
 |---|---:|---:|---|
 | `store.Index` | 170.13 MB | **133.2 MB** (-36.9 MB, -21.7 %) | reusable touched scratch (-20.3 MB), postings merged into the term entry instead of a second dictionary (-7.7 MB), then term-level positions/postings arrays pooled on growth (-8.8 to -9.0 MB); the body is tokenized once instead of twice and fields twice instead of three times |
-| `Commit` (index already built) | 136.20 MB | **65.34 MB** (-70.9 MB, -52.0 %) | array mode adopts the segment bytes it just wrote rather than `File.ReadAllBytes`ing them again (-57.9 MB); flush resolution passes spans to the segment/overlay instead of materializing 200,000 term strings (-8.0 MB); the overlay-only vocabulary is sorted from one array and the writer sorts that array in place instead of building two 100,000-entry lists (-5.0 MB) |
+| `Commit` (index already built) | 136.20 MB | **62.82 MB** (-73.4 MB, -53.9 %) | array mode adopts the segment bytes it just wrote rather than `File.ReadAllBytes`ing them again (-57.9 MB); flush resolution passes spans to the segment/overlay instead of materializing 200,000 term strings (-8.0 MB); the overlay-only vocabulary is sorted from one array and the writer sorts that array in place instead of building two 100,000-entry lists (-5.0 MB); array mode reuses the flush index and the writer drops its duplicate length and term-offset arrays (-2.5 MB) |
 
 The overlay's new `PooledList<T>` keeps 4- and 8-element arrays plain (a rare term pays no more than
 the list it replaced) and returns arrays of 16 elements and up to `ArrayPool` on growth, or when a term
@@ -1596,6 +1596,12 @@ The vocabulary copy was the next-largest piece of the commit's overhead above th
 and then copy that list to an array, and `SegmentWriter.Plan` copied that array into another growing
 list. Sorting one array directly and sorting the flush source's one-shot array in place takes
 `Commit` from 70.33 MB to **65.34 MB** (-5.0 MB, -7.1 %); the segment stays byte-identical.
+The remaining commit overhead above the segment is now mostly arrays the writer needs while building
+it. Array mode without a decoded cache now keeps the `SegmentTextIndex` the flush already built over
+the same bytes instead of opening a second id map and 20,000 id strings (the chain passes its tokenizer
+to the flush), and `SegmentWriter.Build` uses the plan's postings lengths directly and computes each
+term-table offset by walking the known entry sizes, dropping two 100,000-int arrays: **65.34 → 62.82 MB**
+(-2.5 MB, -3.9 %), leaving 4.93 MB above the 57.89 MB segment.
 
 The segment is byte-for-byte the same size, **57,887,222 B**. Warm timings moved in the same direction
 but stayed host-bound: `Index` read ~1.6-2.0 s before against ~1.0-1.6 s after, and warm `Commit` read

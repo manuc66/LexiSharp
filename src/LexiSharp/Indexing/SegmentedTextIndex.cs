@@ -714,11 +714,26 @@ public sealed class SegmentedTextIndex : ITextIndex, IVocabularyIndex, IAccumula
         // bytes a fresh File.ReadAllBytes would return, so it adopts that array instead of reading the
         // file a second time — one segment-sized allocation (58 MB on the 20k x 124 corpus) and one
         // disk pass removed from every commit. The array is immutable, so sharing it with the writer
-        // that produced it is safe; mapped mode still maps the file so the heap stays small.
-        var handle = _mode == SegmentSourceMode.Mapped
-            ? OpenSegment(target, _tokenizer, _mode, _decodedCacheEntries)
-            : OpenSegmentFromBytes(bytes);
-        _chain = new SegmentChain([handle.Index], _tokenizer);
+        // that produced it is safe; mapped mode still maps the file so the heap stays small. When no
+        // decoded cache is configured, the index the flush already built over those bytes is reused
+        // as-is, avoiding a second id map and id strings; its tokenizer is now the chain's.
+        SegmentHandle handle;
+
+        if (_mode == SegmentSourceMode.Mapped)
+        {
+            handle = OpenSegment(target, _tokenizer, _mode, _decodedCacheEntries);
+        }
+        else if (_decodedCacheEntries is null)
+        {
+            handle = new SegmentHandle(merged, null);
+        }
+        else
+        {
+            handle = OpenSegmentFromBytes(bytes);
+        }
+
+        if (!ReferenceEquals(handle.Index, merged))
+            _chain = new SegmentChain([handle.Index], _tokenizer);
 
         if (handle.Owner is not null)
             _owners.Add(handle.Owner);

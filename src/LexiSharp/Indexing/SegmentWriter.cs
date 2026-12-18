@@ -283,7 +283,6 @@ internal static class SegmentWriter
 
         // Postings: one region per term, in dictionary order.
         var postingsOffsets = new int[terms.Length];
-        var postingsLengths = new int[terms.Length];
         var frequencies = new int[terms.Length];
 
         for (int i = 0; i < terms.Length; i++)
@@ -303,7 +302,6 @@ internal static class SegmentWriter
             int size = plan.PostingsSizes[i];
 
             postingsOffsets[i] = HeaderBytes + body.Position;
-            postingsLengths[i] = size;
             frequencies[i] = view.Count;
 
             int written = PostingBlocks.Write(
@@ -326,25 +324,29 @@ internal static class SegmentWriter
             body.Position += written;
         }
 
-        // Terms: entries first, then their table.
-        var termOffsets = new int[terms.Length];
+        // Terms: entries first, then their table. The table holds each entry's offset; walking the
+        // known entry sizes afterwards computes them without a per-term offset array.
+        int termsEntriesStart = body.Position;
 
         for (int i = 0; i < terms.Length; i++)
         {
-            termOffsets[i] = HeaderBytes + body.Position;
             body.WriteTermEntry(
                 terms[i],
                 frequencies[i],
                 postingsOffsets[i],
-                postingsLengths[i],
+                plan.PostingsSizes[i],
                 plan.MaxFrequencies[i],
                 plan.MinLengths[i]);
         }
 
         long termsTableOffset = HeaderBytes + body.Position;
+        int entryOffset = HeaderBytes + termsEntriesStart;
 
-        foreach (int offset in termOffsets)
-            body.WriteInt32(offset);
+        for (int i = 0; i < terms.Length; i++)
+        {
+            body.WriteInt32(entryOffset);
+            entryOffset += TermEntrySize(terms[i]);
+        }
 
         // The header is written last and in place: its offsets are the ones the body planned, and it is
         // the only part of the file that is known once the rest of it exists.
