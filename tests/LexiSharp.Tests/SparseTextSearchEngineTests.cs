@@ -360,6 +360,42 @@ public class SparseTextSearchEngineTests
     /// Import takes a copy of the vector, so a caller that keeps and mutates its dictionary after
     /// the call cannot change what the engine scores or exports.
     /// </summary>
+    /// <summary>
+    /// Import resolves terms to dense ids while sizing the postings. A duplicate document id is
+    /// still replaced in sequence, its now-unused terms are pruned, and the freed ordinal is
+    /// reused just like the public Add/Remove path.
+    /// </summary>
+    [Fact]
+    public void Import_ReplacingDuplicateDocumentDropsUnusedTermsAndReusesItsOrdinal()
+    {
+        var engine = new SparseTextSearchEngine(new StubSparseProvider(text => new Dictionary<string, float>
+        {
+            [text[2..]] = 1f,
+        }));
+
+        engine.Import(new[]
+        {
+            new SparseIndexEntry(Doc("d1", "d1"), new Dictionary<string, float> { ["old"] = 1f, ["shared"] = 1f }),
+            new SparseIndexEntry(Doc("d2", "d2"), new Dictionary<string, float> { ["shared"] = 1f }),
+            new SparseIndexEntry(Doc("d1", "d1"), new Dictionary<string, float> { ["fresh"] = 1f, ["shared"] = 1f }),
+        });
+
+        Assert.Equal(2, engine.Count);
+        Assert.Equal(2, engine.VocabularySize); // "old" only lived on the replaced vector
+        Assert.Empty(engine.Search("q-old"));
+
+        IReadOnlyDictionary<string, float> exported = Assert.Single(
+            engine.Export(),
+            entry => entry.Document.Id == "d1").Weights;
+        Assert.Equal(new[] { "fresh", "shared" }, exported.Keys.Order(StringComparer.Ordinal).ToArray());
+
+        engine.Remove("d1");
+
+        Assert.Equal(1, engine.VocabularySize); // "fresh" went away with d1; "shared" stays on d2
+        Assert.Empty(engine.Search("q-fresh"));
+        Assert.Single(engine.Search("q-shared"), result => result.DocumentId == "d2");
+    }
+
     [Fact]
     public void Import_CopiesTheVectorSoLaterMutationDoesNotReachTheEngine()
     {

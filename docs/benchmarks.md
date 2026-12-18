@@ -2289,6 +2289,7 @@ the import's wall time, its process CPU and its managed allocation. At 50,000 do
 | dictionary copy + postings (before) | 775.8 MB | 15,516 B | 3.3–5.0 s CPU |
 | aligned arrays, doubling postings | 371.6 MB | 7,431 B | 2.9–3.9 s CPU |
 | aligned arrays, exact posting sizing | **200.4 MB** | **4,008 B** | **2.6–2.7 s CPU** |
+| dense term ids, one string lookup per posting | **165.5 MB** | **3,310 B** | **2.2–2.4 s wall / 2.6–2.8 s CPU** |
 
 The per-document dictionary copy was a second `Dictionary<string,float>` per document, re-hashing
 all 173 terms only to filter invalid weights and to own the vector. The engine now stores each
@@ -2304,6 +2305,17 @@ avoids: **371.6 → 200.4 MB** and **2.9–3.9 → 2.6–2.7 s** CPU. What remai
 (~104 MB), the exact postings (~69 MB) and the index's bookkeeping (~9 MB). CPU is process CPU on
 this host, wall time on a shared one, so read the ranges and the deterministic byte counts, not the
 last digit.
+
+The next pass gave each distinct term a dense id (`term → id`, `id → term`) and replaced the
+stored `string[]` with an `int[]`. Import resolves every term once while it filters and copies the
+vectors, increments a `List<int>` count instead of re-hashing the string into a second dictionary,
+then appends each posting through the id; the old path hashed every term twice (counting and
+`AddVector`), 17.3 M lookups for the 50k x 173 shape. On the same host, before → after, three warm
+runs each: **200.6 → 165.5 MB** (-35.1 MB, mostly the 8-byte string references becoming 4-byte ids)
+and **2.42–2.49 → 2.16–2.38 s** wall (**2.86–2.92 → 2.59–2.84 s** CPU). A stale id cannot leak into a
+removed term: import defers pruning dead terms until all entries are stored, and public removal
+frees an id only after the last posting that referenced it is gone. `Export` recovers the names
+from the dense table, so the public entry shape and term order are unchanged.
 
 **Removal at the same size (`--remove`).** The old removal scanned each posting list to close the
 gap: O(df) per term, and df is what the vocabulary density decides. On 1,000,000 documents × 50

@@ -79,10 +79,10 @@ public sealed class SparseTextSearchEngine : ITextSearchEngine, IQuerySyntaxSupp
     private readonly Dictionary<string, SparseVector> _vectorsByDocument =
         new(StringComparer.Ordinal);
 
-    /// <summary>A stored vector as aligned arrays: the terms in the order the provider produced them.</summary>
-    private sealed class SparseVector(string[] terms, float[] weights)
+    /// <summary>A stored vector as aligned arrays: the dense term ids in the order the provider produced them.</summary>
+    private sealed class SparseVector(int[] termIds, float[] weights)
     {
-        public string[] Terms { get; } = terms;
+        public int[] TermIds { get; } = termIds;
 
         public float[] Weights { get; } = weights;
     }
@@ -92,7 +92,17 @@ public sealed class SparseTextSearchEngine : ITextSearchEngine, IQuerySyntaxSupp
     /// <summary>First capacity of a posting list created by <see cref="Add"/>, which has no count to size from.</summary>
     private const int ExpectedPostingCapacity = 4;
 
-    private readonly Dictionary<string, PostingList> _postings = new(StringComparer.Ordinal);
+    /// <summary>Term string → dense id into <see cref="_termNames"/> and <see cref="_postingLists"/>.</summary>
+    private readonly Dictionary<string, int> _termIds = new(StringComparer.Ordinal);
+
+    /// <summary>Dense term id → its spelling, or <c>null</c> when the slot was freed.</summary>
+    private readonly List<string?> _termNames = [];
+
+    /// <summary>Dense term id → its posting list, or <c>null</c> when the slot was freed.</summary>
+    private readonly List<PostingList?> _postingLists = [];
+
+    /// <summary>Term ids freed by a removal, reused before the dense tables grow.</summary>
+    private readonly List<int> _freeTermIds = [];
 
     // Memoized query embeddings, invalidated on every mutation, mirroring the dense engine's
     // cache: with a real provider a repeated query is a model call or an HTTP round trip, and
@@ -127,7 +137,7 @@ public sealed class SparseTextSearchEngine : ITextSearchEngine, IQuerySyntaxSupp
     public int Count => _documents.Count;
 
     /// <summary>Number of distinct terms with at least one posting.</summary>
-    public int VocabularySize => _postings.Count;
+    public int VocabularySize => _termIds.Count;
 
     /// <inheritdoc />
     public void Index(IEnumerable<SearchDocument> documents)
@@ -165,7 +175,16 @@ public sealed class SparseTextSearchEngine : ITextSearchEngine, IQuerySyntaxSupp
     public bool Remove(string documentId)
     {
         ArgumentNullException.ThrowIfNull(documentId);
+        return RemoveDocument(documentId, pruneTerms: true);
+    }
 
+    /// <summary>
+    /// Removes a document and its postings. <paramref name="pruneTerms"/> is false during
+    /// <see cref="Import"/>: prepared vectors already carry dense term ids, so a term whose last
+    /// posting was just tombstoned must keep its slot until the import ends.
+    /// </summary>
+    private bool RemoveDocument(string documentId, bool pruneTerms)
+    {
         if (!_documents.Remove(documentId))
             return false;
 
@@ -176,15 +195,29 @@ public sealed class SparseTextSearchEngine : ITextSearchEngine, IQuerySyntaxSupp
 
         if (_vectorsByDocument.Remove(documentId, out var vector))
         {
-            foreach (string term in vector.Terms)
+            int[] termIds = vector.TermIds;
+
+            for (int i = 0; i < termIds.Length; i++)
             {
-                if (!_postings.TryGetValue(term, out var postings))
+                int termId = termIds[i];
+                var postings = _postingLists[termId];
+
+                if (postings is null)
                     continue;
 
                 postings.Remove(ordinal);
 
-                if (postings.LiveCount == 0)
-                    _postings.Remove(term);
+                if (pruneTerms && postings.LiveCount == 0)
+                {
+                    string? term = _termNames[termId];
+
+                    if (term is not null)
+                        _termIds.Remove(term);
+
+                    _postingLists[termId] = null;
+                    _termNames[termId] = null;
+                    _freeTermIds.Add(termId);
+                }
             }
         }
 
@@ -203,7 +236,10 @@ public sealed class SparseTextSearchEngine : ITextSearchEngine, IQuerySyntaxSupp
         _byOrdinal.Clear();
         _freeOrdinals.Clear();
         _vectorsByDocument.Clear();
-        _postings.Clear();
+        _termIds.Clear();
+        _termNames.Clear();
+        _postingLists.Clear();
+        _freeTermIds.Clear();
     }
 
     /// <summary>
@@ -236,28 +272,74 @@ public sealed class SparseTextSearchEngine : ITextSearchEngine, IQuerySyntaxSupp
         // The list is materialized because that count is a second enumeration; the entries array
         // the callers pass is already one, and a lazy source is cheaper to hold than to re-read.
         IReadOnlyList<SparseIndexEntry> list = entries as IReadOnlyList<SparseIndexEntry> ?? [.. entries];
-        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
 
+        // Validation happens before Clear so an invalid entry leaves the previous corpus intact.
         foreach (var entry in list)
         {
             ArgumentNullException.ThrowIfNull(entry);
             ArgumentNullException.ThrowIfNull(entry.Document);
             ArgumentNullException.ThrowIfNull(entry.Weights);
-
-            foreach (var (term, weight) in entry.Weights)
-            {
-                if (IsStorable(term, weight))
-                    counts[term] = counts.TryGetValue(term, out int count) ? count + 1 : 1;
-            }
         }
 
         Clear();
 
-        foreach (var (term, count) in counts)
-            _postings[term] = new PostingList(count);
+        // Each term is resolved to its dense id once, while the vectors are filtered and copied.
+        // The old second walk (AddVector re-hashing every term to find its posting list) doubled
+        // the string lookups: 17.3 M hashes for the 50k x 173 shape. Storing ids instead of
+        // strings also drops the per-document string-reference arrays and the caller's string
+        // instances they kept alive.
+        var counts = new List<int>();
+        var prepared = new SparseVector[list.Count];
 
-        foreach (var entry in list)
-            AddVector(entry.Document, entry.Weights);
+        for (int e = 0; e < list.Count; e++)
+        {
+            var entry = list[e];
+            int count = entry.Weights.Count;
+            int[] termIds = count > 0 ? new int[count] : Array.Empty<int>();
+            float[] weights = count > 0 ? new float[count] : Array.Empty<float>();
+            int kept = 0;
+
+            foreach (var (term, weight) in entry.Weights)
+            {
+                if (!IsStorable(term, weight))
+                    continue;
+
+                int termId = InternTerm(term);
+
+                if (termId == counts.Count)
+                    counts.Add(1);
+                else
+                    counts[termId]++;
+
+                termIds[kept] = termId;
+                weights[kept] = weight;
+                kept++;
+            }
+
+            if (kept != termIds.Length)
+            {
+                Array.Resize(ref termIds, kept);
+                Array.Resize(ref weights, kept);
+            }
+
+            prepared[e] = kept == 0 ? EmptyVector : new SparseVector(termIds, weights);
+        }
+
+        for (int termId = 0; termId < counts.Count; termId++)
+            _postingLists[termId] = new PostingList(counts[termId]);
+
+        for (int e = 0; e < list.Count; e++)
+        {
+            var document = list[e].Document;
+
+            if (_documents.ContainsKey(document.Id))
+                RemoveDocument(document.Id, pruneTerms: false);
+
+            AppendVector(document, prepared[e]);
+        }
+
+        // Variants that appeared only on a replaced duplicate document are empty now.
+        PruneDeadTerms();
     }
 
     /// <inheritdoc />
@@ -389,16 +471,15 @@ public sealed class SparseTextSearchEngine : ITextSearchEngine, IQuerySyntaxSupp
         return Rank(queryVector, options, default, writeInto: false).AsList();
     }
 
-    private static void FoldEntry(
+    private void FoldEntry(
         string term,
         float queryWeight,
-        ScoreAccumulator scores,
-        Dictionary<string, PostingList> postingsByTerm)
+        ScoreAccumulator scores)
     {
         if (!float.IsFinite(queryWeight) || queryWeight <= 0)
             return;
 
-        if (!postingsByTerm.TryGetValue(term, out var postings))
+        if (!_termIds.TryGetValue(term, out int termId) || _postingLists[termId] is not { } postings)
             return;
 
         if (postings.HasTombstones)
@@ -438,12 +519,12 @@ public sealed class SparseTextSearchEngine : ITextSearchEngine, IQuerySyntaxSupp
         if (queryVector is Dictionary<string, float> dictionary)
         {
             foreach (var (term, queryWeight) in dictionary)
-                FoldEntry(term, queryWeight, scores, _postings);
+                FoldEntry(term, queryWeight, scores);
         }
         else
         {
             foreach (var (term, queryWeight) in queryVector)
-                FoldEntry(term, queryWeight, scores, _postings);
+                FoldEntry(term, queryWeight, scores);
         }
 
         // The window is sized to the page the caller asked for, never to the candidate set. A
@@ -519,6 +600,49 @@ public sealed class SparseTextSearchEngine : ITextSearchEngine, IQuerySyntaxSupp
         public IReadOnlyList<SearchResult> AsList() => _array ?? Array.Empty<SearchResult>();
     }
 
+    private int InternTerm(string term)
+    {
+        if (_termIds.TryGetValue(term, out int termId))
+            return termId;
+
+        if (_freeTermIds.Count > 0)
+        {
+            termId = _freeTermIds[^1];
+            _freeTermIds.RemoveAt(_freeTermIds.Count - 1);
+            _termNames[termId] = term;
+            _postingLists[termId] = null;
+        }
+        else
+        {
+            termId = _termNames.Count;
+            _termNames.Add(term);
+            _postingLists.Add(null);
+        }
+
+        _termIds[term] = termId;
+
+        return termId;
+    }
+
+    /// <summary>Releases the term slots an import left without live postings.</summary>
+    private void PruneDeadTerms()
+    {
+        for (int termId = 0; termId < _postingLists.Count; termId++)
+        {
+            if (_postingLists[termId] is not { LiveCount: 0 })
+                continue;
+
+            string? term = _termNames[termId];
+
+            if (term is not null)
+                _termIds.Remove(term);
+
+            _postingLists[termId] = null;
+            _termNames[termId] = null;
+            _freeTermIds.Add(termId);
+        }
+    }
+
     private void AddVector(SearchDocument document, IReadOnlyDictionary<string, float>? vector)
     {
         _queryEmbeddingCache.Clear();
@@ -526,6 +650,40 @@ public sealed class SparseTextSearchEngine : ITextSearchEngine, IQuerySyntaxSupp
         if (_documents.ContainsKey(document.Id))
             Remove(document.Id);
 
+        // A dictionary cannot repeat a key, so the stored vector needs no deduplication; it does
+        // need the invalid weights dropped and a copy the caller cannot mutate afterwards. Two
+        // aligned arrays do that without re-hashing every term into a second dictionary.
+        int[] termIds = Array.Empty<int>();
+        float[] weights = Array.Empty<float>();
+
+        if (vector is { Count: > 0 })
+        {
+            termIds = new int[vector.Count];
+            weights = new float[vector.Count];
+            int kept = 0;
+
+            foreach (var (term, weight) in vector)
+            {
+                if (!IsStorable(term, weight))
+                    continue;
+
+                termIds[kept] = InternTerm(term);
+                weights[kept] = weight;
+                kept++;
+            }
+
+            if (kept != termIds.Length)
+            {
+                Array.Resize(ref termIds, kept);
+                Array.Resize(ref weights, kept);
+            }
+        }
+
+        AppendVector(document, termIds.Length == 0 ? EmptyVector : new SparseVector(termIds, weights));
+    }
+
+    private void AppendVector(SearchDocument document, SparseVector vector)
+    {
         int ordinal;
 
         if (_freeOrdinals.Count > 0)
@@ -543,47 +701,24 @@ public sealed class SparseTextSearchEngine : ITextSearchEngine, IQuerySyntaxSupp
         _documents[document.Id] = document;
         _ordinals[document.Id] = ordinal;
 
-        // A dictionary cannot repeat a key, so the stored vector needs no deduplication; it does
-        // need the invalid weights dropped and a copy the caller cannot mutate afterwards. Two
-        // aligned arrays do that without re-hashing every term into a second dictionary.
-        string[] terms = Array.Empty<string>();
-        float[] weights = Array.Empty<float>();
+        int[] termIds = vector.TermIds;
+        float[] weights = vector.Weights;
 
-        if (vector is { Count: > 0 })
+        for (int i = 0; i < termIds.Length; i++)
         {
-            terms = new string[vector.Count];
-            weights = new float[vector.Count];
-            int kept = 0;
+            int termId = termIds[i];
+            var postings = _postingLists[termId];
 
-            foreach (var (term, weight) in vector)
-            {
-                if (!IsStorable(term, weight))
-                    continue;
-
-                terms[kept] = term;
-                weights[kept] = weight;
-                kept++;
-            }
-
-            if (kept != terms.Length)
-            {
-                Array.Resize(ref terms, kept);
-                Array.Resize(ref weights, kept);
-            }
-        }
-
-        for (int i = 0; i < terms.Length; i++)
-        {
-            if (!_postings.TryGetValue(terms[i], out var postings))
+            if (postings is null)
             {
                 postings = new PostingList(ExpectedPostingCapacity);
-                _postings[terms[i]] = postings;
+                _postingLists[termId] = postings;
             }
 
             postings.Add(ordinal, weights[i]);
         }
 
-        _vectorsByDocument[document.Id] = terms.Length == 0 ? EmptyVector : new SparseVector(terms, weights);
+        _vectorsByDocument[document.Id] = termIds.Length == 0 ? EmptyVector : vector;
     }
 
     private SearchDocument? DocumentAt(int ordinal) =>
@@ -594,12 +729,12 @@ public sealed class SparseTextSearchEngine : ITextSearchEngine, IQuerySyntaxSupp
     private static bool IsStorable(string term, float weight) =>
         !string.IsNullOrEmpty(term) && float.IsFinite(weight) && weight > 0;
 
-    private static IReadOnlyDictionary<string, float> Materialize(SparseVector vector)
+    private IReadOnlyDictionary<string, float> Materialize(SparseVector vector)
     {
-        var weights = new Dictionary<string, float>(vector.Terms.Length, StringComparer.Ordinal);
+        var weights = new Dictionary<string, float>(vector.TermIds.Length, StringComparer.Ordinal);
 
-        for (int i = 0; i < vector.Terms.Length; i++)
-            weights[vector.Terms[i]] = vector.Weights[i];
+        for (int i = 0; i < vector.TermIds.Length; i++)
+            weights[_termNames[vector.TermIds[i]]!] = vector.Weights[i];
 
         return weights;
     }
