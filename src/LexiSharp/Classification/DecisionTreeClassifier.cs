@@ -202,70 +202,85 @@ public sealed class DecisionTreeClassifier<TItem>
         ValidateClassWeights();
 
         var categories = new SortedSet<string>(StringComparer.Ordinal);
-        List<PendingItem> pending = Materialize(items, categories);
-        _categories = categories.ToArray();
-        _categoryIndex = new Dictionary<string, int>(_categories.Count, StringComparer.Ordinal);
-
-        for (int i = 0; i < _categories.Count; i++)
-            _categoryIndex[_categories[i]] = i;
-
-        if (pending.Count == 0)
-        {
-            _root = null;
-            _featuresById = Array.Empty<string>();
-            _featureCosts = Array.Empty<double>();
-            return;
-        }
-
-        var (featuresById, documentFrequency, allFeatureIds, allFeatureCounts) =
-            BuildVocabulary(pending, featureSubset);
-        _featuresById = featuresById.ToArray();
-        _featureCosts = Array.Empty<double>();
-        ResolveQuestionCosts();
-
-        var candidate = new bool[_featuresById.Length];
-
-        for (int id = 0; id < documentFrequency.Count; id++)
-            candidate[id] = documentFrequency[id] >= _options.MinDocumentFrequency;
-
+        PendingItem[] pending = Materialize(items, categories, out int pendingCount);
         int[] flat = Array.Empty<int>();
         double[] flatValues = Array.Empty<double>();
+        TrainingItem[]? training = null;
 
         try
         {
-            List<TrainingItem> training = BuildTrainingItems(
-                pending,
-                allFeatureIds,
-                allFeatureCounts,
-                candidate,
-                out flat,
-                out flatValues);
+            _categories = categories.ToArray();
+            _categoryIndex = new Dictionary<string, int>(_categories.Count, StringComparer.Ordinal);
 
-            // The build reads the flat ids and the names, so the source's feature sets are no
-            // longer needed once the slices exist.
-            pending.Clear();
+            for (int i = 0; i < _categories.Count; i++)
+                _categoryIndex[_categories[i]] = i;
 
-            var scratch = new SplitScratch(_featuresById.Length);
+            if (pendingCount == 0)
+            {
+                _root = null;
+                _featuresById = Array.Empty<string>();
+                _featureCosts = Array.Empty<double>();
+                return;
+            }
+
+            var (featuresById, documentFrequency, allFeatureIds, allFeatureCounts) =
+                BuildVocabulary(pending, pendingCount, featureSubset);
+            _featuresById = featuresById.ToArray();
+            _featureCosts = Array.Empty<double>();
+            ResolveQuestionCosts();
+
+            var candidate = new bool[_featuresById.Length];
+
+            for (int id = 0; id < documentFrequency.Count; id++)
+                candidate[id] = documentFrequency[id] >= _options.MinDocumentFrequency;
 
             try
             {
-                _root = Build(training, flat, flatValues, depth: 0, scratch);
+                training = BuildTrainingItems(
+                    pending,
+                    pendingCount,
+                    allFeatureIds,
+                    allFeatureCounts,
+                    candidate,
+                    out flat,
+                    out flatValues);
+
+                // The build reads the flat ids and the names, so the source's feature sets are no
+                // longer needed once the slices exist.
+                Array.Clear(pending, 0, pendingCount);
+
+                var scratch = new SplitScratch(_featuresById.Length);
+
+                try
+                {
+                    _root = Build(training, pendingCount, flat, flatValues, depth: 0, scratch);
+                }
+                finally
+                {
+                    scratch.Release();
+                }
             }
             finally
             {
-                scratch.Release();
+                if (training is not null)
+                    ArrayPool<TrainingItem>.Shared.Return(training);
+
+                if (allFeatureIds.Length > 0)
+                    ArrayPool<int>.Shared.Return(allFeatureIds);
+
+                if (flat.Length > 0)
+                    ArrayPool<int>.Shared.Return(flat);
+
+                if (flatValues.Length > 0)
+                    ArrayPool<double>.Shared.Return(flatValues);
             }
         }
         finally
         {
-            if (allFeatureIds.Length > 0)
-                ArrayPool<int>.Shared.Return(allFeatureIds);
-
-            if (flat.Length > 0)
-                ArrayPool<int>.Shared.Return(flat);
-
-            if (flatValues.Length > 0)
-                ArrayPool<double>.Shared.Return(flatValues);
+            // PendingItem holds the feature-set references; clear them before the buffer goes back
+            // to the shared pool, or the pool would keep a corpus alive between trainings.
+            Array.Clear(pending, 0, pendingCount);
+            ArrayPool<PendingItem>.Shared.Return(pending);
         }
     }
 
@@ -281,39 +296,62 @@ public sealed class DecisionTreeClassifier<TItem>
         }
     }
 
-    private List<PendingItem> Materialize(IEnumerable<TItem> items, SortedSet<string> categories)
+    private PendingItem[] Materialize(
+        IEnumerable<TItem> items,
+        SortedSet<string> categories,
+        out int pendingCount)
     {
-        var pending = new List<PendingItem>(
-            items.TryGetNonEnumeratedCount(out int capacity) ? capacity : 0);
+        int capacity = items.TryGetNonEnumeratedCount(out int count) ? count : 0;
+        PendingItem[] pending = ArrayPool<PendingItem>.Shared.Rent(Math.Max(capacity, 4));
+        int write = 0;
 
-        foreach (var item in items)
+        try
         {
-            string? category = _categoryOf(item);
+            foreach (var item in items)
+            {
+                string? category = _categoryOf(item);
 
-            if (string.IsNullOrEmpty(category))
-                continue;
+                if (string.IsNullOrEmpty(category))
+                    continue;
 
-            double weight = _weightOf(item);
+                double weight = _weightOf(item);
 
-            if (!double.IsFinite(weight) || weight < 0)
-                throw new ArgumentException("Sample weights must be finite and non-negative.", nameof(items));
+                if (!double.IsFinite(weight) || weight < 0)
+                    throw new ArgumentException("Sample weights must be finite and non-negative.", nameof(items));
 
-            double classWeight = _options.ClassWeights is { } weights
-                && weights.TryGetValue(category, out double configured)
-                    ? configured
-                    : 1.0;
-            double effectiveWeight = weight * classWeight;
+                double classWeight = _options.ClassWeights is { } weights
+                    && weights.TryGetValue(category, out double configured)
+                        ? configured
+                        : 1.0;
+                double effectiveWeight = weight * classWeight;
 
-            if (!double.IsFinite(effectiveWeight))
-                throw new ArgumentException("The effective sample weight must be finite.");
+                if (!double.IsFinite(effectiveWeight))
+                    throw new ArgumentException("The effective sample weight must be finite.");
 
-            if (effectiveWeight == 0)
-                continue;
+                if (effectiveWeight == 0)
+                    continue;
 
-            categories.Add(category);
-            pending.Add(new PendingItem(category, _features.FeaturesOf(item), effectiveWeight));
+                if (write == pending.Length)
+                {
+                    PendingItem[] larger = ArrayPool<PendingItem>.Shared.Rent(pending.Length * 2);
+                    Array.Copy(pending, larger, write);
+                    Array.Clear(pending, 0, write);
+                    ArrayPool<PendingItem>.Shared.Return(pending);
+                    pending = larger;
+                }
+
+                categories.Add(category);
+                pending[write++] = new PendingItem(category, _features.FeaturesOf(item), effectiveWeight);
+            }
+        }
+        catch
+        {
+            Array.Clear(pending, 0, write);
+            ArrayPool<PendingItem>.Shared.Return(pending);
+            throw;
         }
 
+        pendingCount = write;
         return pending;
     }
 
@@ -322,7 +360,8 @@ public sealed class DecisionTreeClassifier<TItem>
         List<int> Frequency,
         int[] AllFeatureIds,
         int[] AllFeatureCounts) BuildVocabulary(
-        List<PendingItem> pending,
+        PendingItem[] pending,
+        int pendingCount,
         IReadOnlySet<string>? featureSubset)
     {
         // The corpus vocabulary is assigned an integer id once. The split search then compares
@@ -331,25 +370,25 @@ public sealed class DecisionTreeClassifier<TItem>
         // Capacity is a document count, not a vocabulary size: a 10k-document corpus usually has
         // tens of features, and sizing three vocabulary structures for every document allocated
         // hundreds of KB per tree that the dictionary then mostly left empty.
-        int initialCapacity = Math.Min(pending.Count, 64);
+        int initialCapacity = Math.Min(pendingCount, 64);
         var featureIds = new Dictionary<string, int>(initialCapacity, StringComparer.Ordinal);
         var featuresById = new List<string>(initialCapacity);
         var documentFrequency = new List<int>(initialCapacity);
         int total = 0;
 
-        foreach (PendingItem item in pending)
-            total += item.Features.Features.Count;
+        for (int i = 0; i < pendingCount; i++)
+            total += pending[i].Features.Features.Count;
 
         int[] allFeatureIds = total == 0
             ? Array.Empty<int>()
             : ArrayPool<int>.Shared.Rent(total);
-        var allFeatureCounts = new int[pending.Count];
+        var allFeatureCounts = new int[pendingCount];
 
         try
         {
             int offset = 0;
 
-            for (int itemIndex = 0; itemIndex < pending.Count; itemIndex++)
+            for (int itemIndex = 0; itemIndex < pendingCount; itemIndex++)
             {
                 int count = 0;
 
@@ -404,8 +443,9 @@ public sealed class DecisionTreeClassifier<TItem>
         }
     }
 
-    private List<TrainingItem> BuildTrainingItems(
-        List<PendingItem> pending,
+    private TrainingItem[] BuildTrainingItems(
+        PendingItem[] pending,
+        int pendingCount,
         int[] allFeatureIds,
         int[] allFeatureCounts,
         bool[] candidate,
@@ -415,37 +455,34 @@ public sealed class DecisionTreeClassifier<TItem>
         // Each document owns a slice of one flat int[]: its candidate feature ids. Two passes
         // (count, then fill) avoid a per-document array object, and the ids are the ones
         // BuildVocabulary already resolved, so this pass does no string hashing.
-        var counts = new int[pending.Count];
         int total = 0;
         int read = 0;
 
-        for (int i = 0; i < pending.Count; i++)
+        for (int i = 0; i < pendingCount; i++)
         {
-            int count = 0;
             int end = read + allFeatureCounts[i];
 
             for (int j = read; j < end; j++)
             {
                 if (candidate[allFeatureIds[j]])
-                    count++;
+                    total++;
             }
 
-            counts[i] = count;
-            total += count;
             read = end;
         }
 
         flat = total == 0 ? Array.Empty<int>() : ArrayPool<int>.Shared.Rent(total);
         flatValues = total == 0 ? Array.Empty<double>() : ArrayPool<double>.Shared.Rent(total);
 
-        var training = new List<TrainingItem>(pending.Count);
+        var training = ArrayPool<TrainingItem>.Shared.Rent(pendingCount);
         read = 0;
         int write = 0;
 
-        for (int i = 0; i < pending.Count; i++)
+        for (int i = 0; i < pendingCount; i++)
         {
             PendingItem item = pending[i];
             int start = write;
+            int count = 0;
             int end = read + allFeatureCounts[i];
 
             for (int j = read; j < end; j++)
@@ -458,13 +495,14 @@ public sealed class DecisionTreeClassifier<TItem>
                 flat[write] = id;
                 flatValues[write] = item.Features.NumericValue(_featuresById[id]) ?? double.NaN;
                 write++;
+                count++;
             }
 
-            training.Add(new TrainingItem(
+            training[i] = new TrainingItem(
                 _categoryIndex[item.Category],
                 start,
-                counts[i],
-                item.Weight));
+                count,
+                item.Weight);
 
             read = end;
         }
@@ -709,71 +747,92 @@ public sealed class DecisionTreeClassifier<TItem>
     }
 
     private DecisionTreeNode Build(
-        List<TrainingItem> items,
+        TrainingItem[] items,
+        int itemCount,
         int[] featureIds,
         double[] featureValues,
         int depth,
         SplitScratch scratch)
     {
-        double[] counts = CountByCategory(items, out double totalWeight);
+        double[] counts = CountByCategory(items, itemCount, out double totalWeight);
 
-        if (depth >= _options.MaxDepth || items.Count < 2 * _options.MinDocumentsPerLeaf)
-            return MakeLeaf(counts, totalWeight, items.Count);
+        if (depth >= _options.MaxDepth || itemCount < 2 * _options.MinDocumentsPerLeaf)
+            return MakeLeaf(counts, totalWeight, itemCount);
 
         SplitChoice? best = FindBestSplit(
-            items, featureIds, featureValues, counts, totalWeight, scratch);
+            items, itemCount, featureIds, featureValues, counts, totalWeight, scratch);
 
         if (best is null)
-            return MakeLeaf(counts, totalWeight, items.Count);
+            return MakeLeaf(counts, totalWeight, itemCount);
 
         SplitChoice choice = best.Value;
         string feature = _featuresById[choice.FeatureId];
         FeatureQuestion question = double.IsNaN(choice.Threshold)
             ? new FeaturePresenceQuestion(feature)
             : new NumericThresholdQuestion(feature, choice.Threshold);
-        var trueItems = new List<TrainingItem>(choice.DocumentsTrue);
-        var falseItems = new List<TrainingItem>(choice.DocumentsFalse);
 
-        foreach (var item in items)
+        // A split partitions the node into two child arrays. They used to be two fresh
+        // List<TrainingItem> per node, which made every level of the tree allocate a corpus-sized
+        // array again (~1.4 MB per 10k-document tree at depth 6); the shared pool makes the
+        // recursive build allocate no item arrays after warmup.
+        TrainingItem[] trueItems = ArrayPool<TrainingItem>.Shared.Rent(choice.DocumentsTrue);
+        TrainingItem[] falseItems = ArrayPool<TrainingItem>.Shared.Rent(choice.DocumentsFalse);
+        int trueCount = 0;
+        int falseCount = 0;
+
+        try
         {
-            bool hasFeature = double.IsNaN(choice.Threshold)
-                ? Array.IndexOf(featureIds, choice.FeatureId, item.FeatureStart, item.FeatureCount) >= 0
-                : HasNumericAtLeast(
-                    featureIds,
-                    featureValues,
-                    choice.FeatureId,
-                    choice.Threshold,
-                    item.FeatureStart,
-                    item.FeatureCount);
+            for (int i = 0; i < itemCount; i++)
+            {
+                TrainingItem item = items[i];
+                bool hasFeature = double.IsNaN(choice.Threshold)
+                    ? Array.IndexOf(featureIds, choice.FeatureId, item.FeatureStart, item.FeatureCount) >= 0
+                    : HasNumericAtLeast(
+                        featureIds,
+                        featureValues,
+                        choice.FeatureId,
+                        choice.Threshold,
+                        item.FeatureStart,
+                        item.FeatureCount);
 
-            (hasFeature ? trueItems : falseItems).Add(item);
+                if (hasFeature)
+                    trueItems[trueCount++] = item;
+                else
+                    falseItems[falseCount++] = item;
+            }
+
+            var metrics = new DecisionSplitMetrics(
+                choice.Gain,
+                choice.GainRatio,
+                choice.ImpurityBefore,
+                choice.ImpurityAfter,
+                choice.DocumentsTrue,
+                choice.DocumentsFalse,
+                choice.WeightTrue,
+                choice.WeightFalse,
+                choice.Cost);
+
+            return new DecisionBranch(
+                question,
+                Build(trueItems, trueCount, featureIds, featureValues, depth + 1, scratch),
+                Build(falseItems, falseCount, featureIds, featureValues, depth + 1, scratch),
+                metrics);
         }
-
-        var metrics = new DecisionSplitMetrics(
-            choice.Gain,
-            choice.GainRatio,
-            choice.ImpurityBefore,
-            choice.ImpurityAfter,
-            choice.DocumentsTrue,
-            choice.DocumentsFalse,
-            choice.WeightTrue,
-            choice.WeightFalse,
-            choice.Cost);
-
-        return new DecisionBranch(
-            question,
-            Build(trueItems, featureIds, featureValues, depth + 1, scratch),
-            Build(falseItems, featureIds, featureValues, depth + 1, scratch),
-            metrics);
+        finally
+        {
+            ArrayPool<TrainingItem>.Shared.Return(trueItems);
+            ArrayPool<TrainingItem>.Shared.Return(falseItems);
+        }
     }
 
-    private double[] CountByCategory(List<TrainingItem> items, out double totalWeight)
+    private double[] CountByCategory(TrainingItem[] items, int itemCount, out double totalWeight)
     {
         var counts = new double[_categories.Count];
         totalWeight = 0;
 
-        foreach (var item in items)
+        for (int i = 0; i < itemCount; i++)
         {
+            TrainingItem item = items[i];
             counts[item.CategoryIndex] += item.Weight;
             totalWeight += item.Weight;
         }
@@ -782,7 +841,8 @@ public sealed class DecisionTreeClassifier<TItem>
     }
 
     private SplitChoice? FindBestSplit(
-        List<TrainingItem> items,
+        TrainingItem[] items,
+        int itemCount,
         int[] featureIds,
         double[] featureValues,
         double[] parentCounts,
@@ -794,12 +854,12 @@ public sealed class DecisionTreeClassifier<TItem>
         scratch.ResetNode();
 
         Dictionary<int, List<NumericPoint>>? numericPoints =
-            AccumulateNode(items, featureIds, featureValues, scratch, version, classCount);
+            AccumulateNode(items, itemCount, featureIds, featureValues, scratch, version, classCount);
         double impurityBefore = Impurity(parentCounts, parentWeight);
         bool gini = _options.Criterion == SplitCriterion.Gini;
 
         var (best, bestScore) = EvaluatePresence(
-            items,
+            itemCount,
             scratch,
             parentCounts,
             parentWeight,
@@ -813,7 +873,7 @@ public sealed class DecisionTreeClassifier<TItem>
         {
             (best, _) = EvaluateNumeric(
                 numericPoints,
-                items.Count,
+                itemCount,
                 parentWeight,
                 parentCounts,
                 classCount,
@@ -827,7 +887,8 @@ public sealed class DecisionTreeClassifier<TItem>
     }
 
     private static Dictionary<int, List<NumericPoint>>? AccumulateNode(
-        List<TrainingItem> items,
+        TrainingItem[] items,
+        int itemCount,
         int[] featureIds,
         double[] featureValues,
         SplitScratch scratch,
@@ -844,8 +905,9 @@ public sealed class DecisionTreeClassifier<TItem>
         // feature per node: the counts for feature slot s live at
         // [s * classCount, (s + 1) * classCount). Feature ids are ints here, so the innermost loop
         // does no string hashing; the version stamp replaces clearing a vocabulary-sized map.
-        foreach (var item in items)
+        for (int itemIndex = 0; itemIndex < itemCount; itemIndex++)
         {
+            TrainingItem item = items[itemIndex];
             int end = item.FeatureStart + item.FeatureCount;
 
             for (int i = item.FeatureStart; i < end; i++)
@@ -896,7 +958,7 @@ public sealed class DecisionTreeClassifier<TItem>
     }
 
     private (SplitChoice? Best, double Score) EvaluatePresence(
-        List<TrainingItem> items,
+        int itemCount,
         SplitScratch scratch,
         double[] parentCounts,
         double parentWeight,
@@ -913,7 +975,7 @@ public sealed class DecisionTreeClassifier<TItem>
         {
             int slot = slotByFeature[featureId];
             int documentsTrue = documentCounts[slot];
-            int documentsFalse = items.Count - documentsTrue;
+            int documentsFalse = itemCount - documentsTrue;
 
             if (documentsTrue < _options.MinDocumentsPerLeaf || documentsFalse < _options.MinDocumentsPerLeaf)
                 continue;

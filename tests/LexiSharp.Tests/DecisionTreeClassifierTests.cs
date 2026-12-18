@@ -110,6 +110,31 @@ public class DecisionTreeClassifierTests
     }
 
     [Fact]
+    public void Train_AcceptsALazySequenceThatGrowsThePendingBuffer()
+    {
+        static IEnumerable<SearchDocument> Items()
+        {
+            for (int i = 0; i < 12; i++)
+            {
+                bool firstTopic = i < 6;
+
+                yield return new SearchDocument(
+                    i.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    firstTopic ? "alpha common" : "beta common",
+                    Category: firstTopic ? "A" : "B");
+            }
+        }
+
+        var classifier = new DecisionTreeClassifier(
+            options: new DecisionTreeOptions { MinDocumentsPerLeaf = 1, MinDocumentFrequency = 1 });
+        classifier.Train(Items());
+
+        Assert.Equal(new[] { "A", "B" }, classifier.Categories);
+        Assert.Equal("A", classifier.PredictBest("alpha"));
+        Assert.Equal("B", classifier.PredictBest("beta"));
+    }
+
+    [Fact]
     public void Categories_AreSortedOrdinal()
     {
         var classifier = Trained();

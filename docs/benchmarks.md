@@ -2384,6 +2384,19 @@ the tree's training reads **36.2 ms instead of 53.2 ms** and allocates **22.37 M
 pass plus pooling the flat arrays removed the second hash and the per-run allocations. Prediction
 reads **3.95 µs instead of 4.51 µs** and allocates 5.45 KB instead of 7.13 KB.
 
+The tree's remaining per-training allocation was its own working set: `List<PendingItem>`,
+`List<TrainingItem>`, the per-document candidate counts, and — the largest — two fresh item lists
+for every split, which made each depth allocate a corpus-sized array again. Those buffers are now
+rented from `ArrayPool` (the pending array is cleared before return because it holds the feature
+sets) and the single-use count array is gone. On the 10,000-document / 30-token corpus above,
+using `GC.GetAllocatedBytesForCurrentThread` and the same options, one tree falls from
+**14.71 MB to 12.74 MB**, and a 10-tree forest (default 30 % feature subset) from **29.49 MB to
+16.15 MB** — of which **12.33 MB** is the feature source materialized once. After the first tree,
+the forest's per-tree increment falls from **~1.61 MB to ~0.28 MB**. Timings on the same noisy
+host are only indicative: median 10-tree training reads ~150 ms before against ~140 ms after,
+while prediction and the trained model are unchanged. The pool is warm after the first call, so
+the deterministic byte counts are the figure to read.
+
 The divider got the same integer-id treatment. Every feature is resolved to an id once, the ids
 are reordered so that ordinal name order is integer order (the split tie-break stays the same),
 and the node walk, the postings and the score are integer loops over flat arrays instead of
