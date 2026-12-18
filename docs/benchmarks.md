@@ -289,6 +289,33 @@ candidate lists regardless and a caller-buffer page would save only the final ar
 dotnet run --project bench/LexiSharp.Benchmarks -c Release -- --filter '*OutputBufferBenchmarks*'
 ```
 
+### Then quoted and operator queries stopped building tokenizer lists (2026-12-19)
+
+The plain query path already resolves normalized terms as spans of the query. The parser now uses
+the same `ISpanTokenizer.TokenizeNormalized` path for quoted phrases and free segments: only the
+strings the `ParsedQuery` result must carry are materialized, the intermediate `List<string>` a
+tokenizer call built is gone, a single phrase reuses its term array as `AllTerms`, and the operator
+parser allocates its free/required/prohibited/phrase/expansion lists and scope state only when an
+atom lands in them. The tokenizer's ordinary path remains the fallback for analyses that decline the
+span contract (stemmer, n-grams, joiners, possessives).
+
+Corpus and query shapes of `QueryAllocationBreakdownBenchmarks` (10,000 × 50 words, BM25,
+`SearchInto` with `Limit: 10`), `GC.GetAllocatedBytesForCurrentThread` warm; bytes per call:
+
+| Query | `Parse` before | `Parse` after | `SearchInto` before | `SearchInto` after |
+|---|---:|---:|---:|---:|
+| plain `search engine` | 392 B | **248 B** | 0 B | 0 B |
+| phrase `"search engine"` | 552 B | **280 B** | 856 B | **576 B** |
+| phrase + free `"search engine" ranking` | 848 B | **400 B** | 1,160 B | **704 B** |
+| two phrases `"search engine" "index query"` | 1,000 B | **480 B** | 1,320 B | **792 B** |
+| required `+needleterm` | 960 B | **296 B** | 1,233 B | **544 B** |
+| prohibited `-needleterm` | 928 B | **296 B** | 1,024 B | **392 B** |
+| mix `+search -engine` | 1,232 B | **448 B** | 1,480 B | **696 B** |
+| prefix `needle*` | 968 B | **368 B** | 2,464 B | **1,883 B** |
+
+`QueryAllocationBreakdownTests.PhraseAndOperatorParsingStayWithinTheirBudgets` pins the quoted and
+operator parser rows at 420 B a parse.
+
 ### Then the absent-term shortcut
 
 A query none of whose terms the vocabulary holds cannot match a document, yet it used to be the

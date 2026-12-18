@@ -97,6 +97,26 @@ public class QueryAllocationBreakdownTests
     }
 
     [Fact]
+    public void PhraseAndOperatorParsingStayWithinTheirBudgets()
+    {
+        const long ParseBudget = 420;
+
+        long phrase = BytesPerCall(() => QueryParser.Parse("\"needleterm body42\"", Tokenizer.Default));
+        long required = BytesPerCall(() => QueryParser.Parse("+needleterm", Tokenizer.Default));
+        long prohibited = BytesPerCall(() => QueryParser.Parse("-needleterm", Tokenizer.Default));
+
+        Assert.True(
+            phrase <= ParseBudget,
+            $"a quoted-phrase parse allocated {phrase} bytes, over the {ParseBudget}-byte budget");
+        Assert.True(
+            required <= ParseBudget,
+            $"a required-operator parse allocated {required} bytes, over the {ParseBudget}-byte budget");
+        Assert.True(
+            prohibited <= ParseBudget,
+            $"a prohibited-operator parse allocated {prohibited} bytes, over the {ParseBudget}-byte budget");
+    }
+
+    [Fact]
     public void AQueryStaysWithinItsBudget()
     {
         var engine = BuildEngine();

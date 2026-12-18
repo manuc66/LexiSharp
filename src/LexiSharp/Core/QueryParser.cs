@@ -1,3 +1,4 @@
+using System.Buffers;
 using LexiSharp.Linguistics;
 
 namespace LexiSharp.Core;
@@ -272,7 +273,7 @@ public static class QueryParser
 
         if (IsPlain(query, fields))
         {
-            var plainTerms = tokenizer.Tokenize(query);
+            var plainTerms = TokenizeTerms(query, tokenizer);
             return new ParsedQuery(
                 plainTerms,
                 Array.Empty<IReadOnlyList<string>>(),
@@ -287,14 +288,7 @@ public static class QueryParser
             return ParseQuotesOnly(query, tokenizer);
         }
 
-        var freeTerms = new List<string>();
-        var requiredTerms = new List<string>();
-        var prohibitedTerms = new List<string>();
-        var phrases = new List<IReadOnlyList<string>>();
-        var requiredPhrases = new List<IReadOnlyList<string>>();
-        var prohibitedPhrases = new List<IReadOnlyList<string>>();
-        var expansions = new List<QueryExpansion>();
-        var scope = new ScopeState();
+        var state = new ParseState();
 
         int freeStart = 0;
         int phraseStart = 0;
@@ -313,10 +307,7 @@ public static class QueryParser
                 var operatorBeforeQuote = TakeTrailingScope(ref segment, fields, out var fieldBeforeQuote);
 
                 if (segment.Length > 0)
-                {
-                    AppendFreeSegment(
-                        freeTerms, requiredTerms, prohibitedTerms, expansions, scope, segment, tokenizer, fields);
-                }
+                    AppendFreeSegment(ref state, segment, tokenizer, fields);
 
                 inPhrase = true;
                 phraseStart = i + 1;
@@ -325,8 +316,11 @@ public static class QueryParser
             }
             else
             {
-                AppendPhrase(phraseOperator, phraseField, phrases, requiredPhrases, prohibitedPhrases, scope,
-                    tokenizer.Tokenize(query[phraseStart..i]));
+                AppendPhrase(
+                    phraseOperator,
+                    phraseField,
+                    ref state,
+                    TokenizeTerms(query[phraseStart..i], tokenizer));
                 inPhrase = false;
                 phraseOperator = QueryTermOperator.None;
                 phraseField = null;
@@ -336,40 +330,119 @@ public static class QueryParser
 
         if (inPhrase)
         {
-            AppendPhrase(phraseOperator, phraseField, phrases, requiredPhrases, prohibitedPhrases, scope,
-                tokenizer.Tokenize(query[phraseStart..]));
+            AppendPhrase(
+                phraseOperator,
+                phraseField,
+                ref state,
+                TokenizeTerms(query[phraseStart..], tokenizer));
         }
         else if (freeStart < query.Length)
         {
-            AppendFreeSegment(
-                freeTerms, requiredTerms, prohibitedTerms, expansions, scope,
-                query[freeStart..], tokenizer, fields);
+            AppendFreeSegment(ref state, query[freeStart..], tokenizer, fields);
         }
 
-        var allTerms = new List<string>(freeTerms.Count + requiredTerms.Count);
+        IReadOnlyList<string> freeResult = state.FreeTerms is { } freeTerms
+            ? freeTerms
+            : Array.Empty<string>();
+        IReadOnlyList<string> requiredResult = state.RequiredTerms is { } requiredTerms
+            ? requiredTerms
+            : Array.Empty<string>();
+        IReadOnlyList<string> prohibitedResult = state.ProhibitedTerms is { } prohibitedTerms
+            ? prohibitedTerms
+            : Array.Empty<string>();
+        IReadOnlyList<IReadOnlyList<string>> phraseResult = state.Phrases is { } phrases
+            ? phrases
+            : Array.Empty<IReadOnlyList<string>>();
+        IReadOnlyList<IReadOnlyList<string>> requiredPhraseResult = state.RequiredPhrases is { } requiredPhrases
+            ? requiredPhrases
+            : Array.Empty<IReadOnlyList<string>>();
+        IReadOnlyList<IReadOnlyList<string>> prohibitedPhraseResult = state.ProhibitedPhrases is { } prohibitedPhrases
+            ? prohibitedPhrases
+            : Array.Empty<IReadOnlyList<string>>();
+        IReadOnlyList<QueryExpansion> expansionResult = state.Expansions is { } expansionList
+            ? expansionList
+            : Array.Empty<QueryExpansion>();
 
-        allTerms.AddRange(freeTerms);
-        allTerms.AddRange(requiredTerms);
+        int allCount = freeResult.Count + requiredResult.Count;
 
-        foreach (var phrase in phrases)
-            Append(allTerms, phrase);
-
-        foreach (var phrase in requiredPhrases)
-            Append(allTerms, phrase);
-
-        return new ParsedQuery(freeTerms, phrases, allTerms, expansions)
+        if (state.Phrases is { } phraseList)
         {
-            RequiredTerms = requiredTerms,
-            ProhibitedTerms = prohibitedTerms,
-            RequiredPhrases = requiredPhrases,
-            ProhibitedPhrases = prohibitedPhrases,
-            ScopedTerms = scope.Scoring,
-            RequiredScopedTerms = scope.Required,
-            ProhibitedScopedTerms = scope.Prohibited,
-            ScopedPhrases = scope.Phrases,
-            RequiredScopedPhrases = scope.RequiredPhrases,
-            ProhibitedScopedPhrases = scope.ProhibitedPhrases,
+            for (int p = 0; p < phraseList.Count; p++)
+                allCount += phraseList[p].Count;
+        }
+
+        if (state.RequiredPhrases is { } requiredPhraseList)
+        {
+            for (int p = 0; p < requiredPhraseList.Count; p++)
+                allCount += requiredPhraseList[p].Count;
+        }
+
+        IReadOnlyList<string> allTerms;
+
+        if (allCount == 0)
+        {
+            allTerms = Array.Empty<string>();
+        }
+        else if (state.Phrases is null && state.RequiredPhrases is null)
+        {
+            if (requiredResult.Count == 0)
+            {
+                allTerms = freeResult;
+            }
+            else if (freeResult.Count == 0)
+            {
+                allTerms = requiredResult;
+            }
+            else
+            {
+                var all = new string[allCount];
+                CopyTo(freeResult, all, 0);
+                CopyTo(requiredResult, all, freeResult.Count);
+                allTerms = all;
+            }
+        }
+        else
+        {
+            var all = new string[allCount];
+            int at = CopyTo(freeResult, all, 0);
+            at = CopyTo(requiredResult, all, at);
+
+            if (state.Phrases is { } plainPhrases)
+            {
+                for (int p = 0; p < plainPhrases.Count; p++)
+                    at = CopyTo(plainPhrases[p], all, at);
+            }
+
+            if (state.RequiredPhrases is { } qualifiedPhrases)
+            {
+                for (int p = 0; p < qualifiedPhrases.Count; p++)
+                    at = CopyTo(qualifiedPhrases[p], all, at);
+            }
+
+            allTerms = all;
+        }
+
+        return new ParsedQuery(freeResult, phraseResult, allTerms, expansionResult)
+        {
+            RequiredTerms = requiredResult,
+            ProhibitedTerms = prohibitedResult,
+            RequiredPhrases = requiredPhraseResult,
+            ProhibitedPhrases = prohibitedPhraseResult,
+            ScopedTerms = state.Scope?.Scoring ?? (IReadOnlyList<FieldScopedTerm>)Array.Empty<FieldScopedTerm>(),
+            RequiredScopedTerms = state.Scope?.Required ?? (IReadOnlyList<FieldScopedTerm>)Array.Empty<FieldScopedTerm>(),
+            ProhibitedScopedTerms = state.Scope?.Prohibited ?? (IReadOnlyList<FieldScopedTerm>)Array.Empty<FieldScopedTerm>(),
+            ScopedPhrases = state.Scope?.Phrases ?? (IReadOnlyList<FieldScopedPhrase>)Array.Empty<FieldScopedPhrase>(),
+            RequiredScopedPhrases = state.Scope?.RequiredPhrases ?? (IReadOnlyList<FieldScopedPhrase>)Array.Empty<FieldScopedPhrase>(),
+            ProhibitedScopedPhrases = state.Scope?.ProhibitedPhrases ?? (IReadOnlyList<FieldScopedPhrase>)Array.Empty<FieldScopedPhrase>(),
         };
+    }
+
+    private static int CopyTo(IReadOnlyList<string> source, string[] destination, int at)
+    {
+        for (int i = 0; i < source.Count; i++)
+            destination[at++] = source[i];
+
+        return at;
     }
 
     /// <summary>
@@ -448,37 +521,64 @@ public static class QueryParser
     /// </summary>
     private static ParsedQuery ParseQuotesOnly(ReadOnlySpan<char> query, ITokenizer tokenizer)
     {
-        List<string>? freeTerms = null;
-        List<IReadOnlyList<string>>? phrases = null;
-        int allCount = 0;
+        IReadOnlyList<string>? singleFree = null;
+        List<string>? multipleFree = null;
+        IReadOnlyList<string>? singlePhrase = null;
+        List<IReadOnlyList<string>>? multiplePhrases = null;
+        int freeCount = 0;
+        int phraseCount = 0;
 
         void AddFree(ReadOnlySpan<char> segment)
         {
             if (segment.Length == 0)
                 return;
 
-            IReadOnlyList<string> terms = tokenizer.Tokenize(segment);
+            IReadOnlyList<string> terms = TokenizeTerms(segment, tokenizer);
 
             if (terms.Count == 0)
                 return;
 
-            freeTerms ??= new List<string>(terms.Count);
-            for (int i = 0; i < terms.Count; i++)
-                freeTerms.Add(terms[i]);
+            if (singleFree is null && multipleFree is null)
+            {
+                singleFree = terms;
+            }
+            else
+            {
+                if (multipleFree is null)
+                {
+                    multipleFree = new List<string>(freeCount + terms.Count);
+                    for (int i = 0; i < singleFree!.Count; i++)
+                        multipleFree.Add(singleFree[i]);
+                    singleFree = null;
+                }
 
-            allCount += terms.Count;
+                for (int i = 0; i < terms.Count; i++)
+                    multipleFree.Add(terms[i]);
+            }
+
+            freeCount += terms.Count;
         }
 
         void AddPhrase(ReadOnlySpan<char> segment)
         {
-            IReadOnlyList<string> terms = tokenizer.Tokenize(segment);
+            IReadOnlyList<string> terms = TokenizeTerms(segment, tokenizer);
 
             if (terms.Count == 0)
                 return;
 
-            phrases ??= new List<IReadOnlyList<string>>();
-            phrases.Add(terms);
-            allCount += terms.Count;
+            if (singlePhrase is null && multiplePhrases is null)
+            {
+                singlePhrase = terms;
+            }
+            else
+            {
+                if (multiplePhrases is null)
+                    multiplePhrases = new List<IReadOnlyList<string>>(2) { singlePhrase! };
+                multiplePhrases.Add(terms);
+                singlePhrase = null;
+            }
+
+            phraseCount += terms.Count;
         }
 
         int freeStart = 0;
@@ -509,34 +609,73 @@ public static class QueryParser
         else if (freeStart < query.Length)
             AddFree(query[freeStart..]);
 
-        IReadOnlyList<string> freeResult = freeTerms is not null
-            ? freeTerms
-            : Array.Empty<string>();
-        IReadOnlyList<IReadOnlyList<string>> phraseResult = phrases is not null
-            ? phrases
-            : Array.Empty<IReadOnlyList<string>>();
+        IReadOnlyList<string> freeResult = multipleFree is not null
+            ? multipleFree
+            : singleFree ?? Array.Empty<string>();
+        IReadOnlyList<IReadOnlyList<string>> phraseResult;
+
+        if (multiplePhrases is not null)
+        {
+            phraseResult = multiplePhrases;
+        }
+        else if (singlePhrase is not null)
+        {
+            phraseResult = new IReadOnlyList<string>[] { singlePhrase };
+        }
+        else
+        {
+            phraseResult = Array.Empty<IReadOnlyList<string>>();
+        }
 
         IReadOnlyList<string> allTerms;
+        int allCount = freeCount + phraseCount;
 
         if (allCount == 0)
         {
             allTerms = Array.Empty<string>();
         }
-        else if (phrases is null && freeTerms is not null)
+        else if (multipleFree is not null && multiplePhrases is null)
         {
-            allTerms = freeTerms;
+            allTerms = multipleFree;
+        }
+        else if (multiplePhrases is null && freeCount == 0 && singlePhrase is not null)
+        {
+            allTerms = singlePhrase;
+        }
+        else if (multiplePhrases is null && singleFree is not null && phraseCount == 0)
+        {
+            allTerms = singleFree;
         }
         else
         {
-            var all = new List<string>(allCount);
+            var all = new string[allCount];
+            int at = 0;
 
-            if (freeTerms is not null)
-                all.AddRange(freeTerms);
-
-            if (phrases is not null)
+            if (multipleFree is not null)
             {
-                foreach (IReadOnlyList<string> phrase in phrases)
-                    Append(all, phrase);
+                for (int i = 0; i < multipleFree.Count; i++)
+                    all[at++] = multipleFree[i];
+            }
+            else if (singleFree is not null)
+            {
+                for (int i = 0; i < singleFree.Count; i++)
+                    all[at++] = singleFree[i];
+            }
+
+            if (multiplePhrases is not null)
+            {
+                for (int p = 0; p < multiplePhrases.Count; p++)
+                {
+                    IReadOnlyList<string> phrase = multiplePhrases[p];
+
+                    for (int i = 0; i < phrase.Count; i++)
+                        all[at++] = phrase[i];
+                }
+            }
+            else if (singlePhrase is not null)
+            {
+                for (int i = 0; i < singlePhrase.Count; i++)
+                    all[at++] = singlePhrase[i];
             }
 
             allTerms = all;
@@ -547,6 +686,54 @@ public static class QueryParser
             phraseResult,
             allTerms,
             Array.Empty<QueryExpansion>());
+    }
+
+    /// <summary>
+    /// Tokenizes one query segment. A span tokenizer hands back slices of the query; only the terms
+    /// the result must carry as strings are materialized, and no intermediate list is built for
+    /// them. A tokenizer whose analysis replaces terms declines, and the ordinary path is used.
+    /// </summary>
+    private static IReadOnlyList<string> TokenizeTerms(ReadOnlySpan<char> segment, ITokenizer tokenizer)
+    {
+        if (segment.IsEmpty)
+            return Array.Empty<string>();
+
+        if (tokenizer is not ISpanTokenizer spanTokenizer)
+            return tokenizer.Tokenize(segment);
+
+        var buffer = ArrayPool<NormalizedTerm>.Shared.Rent(segment.Length + 1);
+        int written = 0;
+
+        try
+        {
+            int count = spanTokenizer.TokenizeNormalized(segment, buffer);
+
+            if (count < 0)
+            {
+                written = buffer.Length;
+                return tokenizer.Tokenize(segment);
+            }
+
+            written = count;
+
+            if (count == 0)
+                return Array.Empty<string>();
+
+            var terms = new string[count];
+
+            for (int i = 0; i < count; i++)
+            {
+                var term = buffer[i];
+                terms[i] = term.Materialized ?? term.View(segment).ToString();
+            }
+
+            return terms;
+        }
+        finally
+        {
+            buffer.AsSpan(0, written).Clear();
+            ArrayPool<NormalizedTerm>.Shared.Return(buffer);
+        }
     }
 
     private static void Append(List<string> target, IReadOnlyList<string> terms)
@@ -660,12 +847,25 @@ public static class QueryParser
     /// segment is walked one whitespace-delimited token at a time, so a <c>-</c> inside a word or
     /// a colon that does not separate a known field stays literal.
     /// </summary>
+    /// <summary>
+    /// The collections one query parse builds, each allocated only when an atom actually lands in
+    /// it. Before this every operator or expansion query paid for seven empty lists plus the six
+    /// inside <see cref="ScopeState"/>, which was most of the parse cost of `+term` and `term*`.
+    /// </summary>
+    private struct ParseState
+    {
+        public List<string>? FreeTerms;
+        public List<string>? RequiredTerms;
+        public List<string>? ProhibitedTerms;
+        public List<IReadOnlyList<string>>? Phrases;
+        public List<IReadOnlyList<string>>? RequiredPhrases;
+        public List<IReadOnlyList<string>>? ProhibitedPhrases;
+        public List<QueryExpansion>? Expansions;
+        public ScopeState? Scope;
+    }
+
     private static void AppendFreeSegment(
-        List<string> freeTerms,
-        List<string> requiredTerms,
-        List<string> prohibitedTerms,
-        List<QueryExpansion> expansions,
-        ScopeState scope,
+        ref ParseState state,
         ReadOnlySpan<char> segment,
         ITokenizer tokenizer,
         IReadOnlySet<string>? fields)
@@ -675,7 +875,7 @@ public static class QueryParser
 
         if (!ContainsOperatorToken(segment) && !ContainsFieldScope(segment, fields))
         {
-            AppendFree(freeTerms, expansions, segment, tokenizer, field: null);
+            AppendFree(state.FreeTerms ??= new List<string>(), ref state, segment, tokenizer, field: null);
             return;
         }
 
@@ -706,23 +906,25 @@ public static class QueryParser
             if (TrySplitFieldScope(token, fields, out string field, out var scopedToken))
             {
                 var literal = new List<string>(4);
-                int firstScopedExpansion = expansions.Count;
-                AppendFree(literal, expansions, scopedToken, tokenizer, field);
-                ApplyOperator(expansions, firstScopedExpansion, termOperator);
-                scope.Add(literal, termOperator, field);
+                int firstScopedExpansion = state.Expansions?.Count ?? 0;
+                AppendFree(literal, ref state, scopedToken, tokenizer, field);
+                ApplyOperator(ref state, firstScopedExpansion, termOperator);
+                (state.Scope ??= new ScopeState()).Add(literal, termOperator, field);
                 continue;
             }
 
-            var target = termOperator switch
-            {
-                QueryTermOperator.Required => requiredTerms,
-                QueryTermOperator.Prohibited => prohibitedTerms,
-                _ => freeTerms,
-            };
+            List<string> target;
 
-            int firstExpansion = expansions.Count;
-            AppendFree(target, expansions, token, tokenizer, field: null);
-            ApplyOperator(expansions, firstExpansion, termOperator);
+            if (termOperator == QueryTermOperator.Required)
+                target = state.RequiredTerms ??= new List<string>();
+            else if (termOperator == QueryTermOperator.Prohibited)
+                target = state.ProhibitedTerms ??= new List<string>();
+            else
+                target = state.FreeTerms ??= new List<string>();
+
+            int firstExpansion = state.Expansions?.Count ?? 0;
+            AppendFree(target, ref state, token, tokenizer, field: null);
+            ApplyOperator(ref state, firstExpansion, termOperator);
         }
     }
 
@@ -731,9 +933,9 @@ public static class QueryParser
     /// with nothing after it stamps nothing: the expansions were already made without one.
     /// </summary>
     private static void ApplyOperator(
-        List<QueryExpansion> expansions, int firstExpansion, QueryTermOperator termOperator)
+        ref ParseState state, int firstExpansion, QueryTermOperator termOperator)
     {
-        if (termOperator == QueryTermOperator.None)
+        if (termOperator == QueryTermOperator.None || state.Expansions is not { } expansions)
             return;
 
         for (int e = firstExpansion; e < expansions.Count; e++)
@@ -749,7 +951,7 @@ public static class QueryParser
     /// </summary>
     private static void AppendFree(
         List<string> terms,
-        List<QueryExpansion> expansions,
+        ref ParseState state,
         ReadOnlySpan<char> segment,
         ITokenizer tokenizer,
         string? field)
@@ -759,7 +961,7 @@ public static class QueryParser
 
         if (!ContainsExpansionMarker(segment))
         {
-            Append(terms, tokenizer.Tokenize(segment));
+            Append(terms, TokenizeTerms(segment, tokenizer));
             return;
         }
 
@@ -775,13 +977,13 @@ public static class QueryParser
             }
 
             if (runStart > plainStart)
-                Append(terms, tokenizer.Tokenize(segment[plainStart..runStart]));
+                Append(terms, TokenizeTerms(segment[plainStart..runStart], tokenizer));
 
-            var baseTerms = tokenizer.Tokenize(segment[runStart..i]);
+            var baseTerms = TokenizeTerms(segment[runStart..i], tokenizer);
 
             if (baseTerms.Count == 1)
             {
-                expansions.Add(new QueryExpansion(
+                (state.Expansions ??= new List<QueryExpansion>()).Add(new QueryExpansion(
                     baseTerms[0],
                     segment[i] == '*' ? QueryExpansionKind.Prefix : QueryExpansionKind.Fuzzy,
                     maxEdits)
@@ -792,7 +994,7 @@ public static class QueryParser
             else
             {
                 // Not a usable base (e.g. a dropped single character): keep the atom as plain text.
-                Append(terms, tokenizer.Tokenize(segment[runStart..atomEnd]));
+                Append(terms, TokenizeTerms(segment[runStart..atomEnd], tokenizer));
             }
 
             plainStart = atomEnd;
@@ -800,7 +1002,7 @@ public static class QueryParser
         }
 
         if (plainStart < segment.Length)
-            Append(terms, tokenizer.Tokenize(segment[plainStart..]));
+            Append(terms, TokenizeTerms(segment[plainStart..], tokenizer));
     }
 
     /// <summary>
@@ -861,10 +1063,7 @@ public static class QueryParser
     private static void AppendPhrase(
         QueryTermOperator termOperator,
         string? field,
-        List<IReadOnlyList<string>> phrases,
-        List<IReadOnlyList<string>> requiredPhrases,
-        List<IReadOnlyList<string>> prohibitedPhrases,
-        ScopeState scope,
+        ref ParseState state,
         IReadOnlyList<string> terms)
     {
         if (terms.Count == 0)
@@ -872,16 +1071,18 @@ public static class QueryParser
 
         if (field is not null)
         {
-            scope.AddPhrase(field, termOperator, terms);
+            (state.Scope ??= new ScopeState()).AddPhrase(field, termOperator, terms);
             return;
         }
 
-        var target = termOperator switch
-        {
-            QueryTermOperator.Required => requiredPhrases,
-            QueryTermOperator.Prohibited => prohibitedPhrases,
-            _ => phrases,
-        };
+        List<IReadOnlyList<string>> target;
+
+        if (termOperator == QueryTermOperator.Required)
+            target = state.RequiredPhrases ??= new List<IReadOnlyList<string>>();
+        else if (termOperator == QueryTermOperator.Prohibited)
+            target = state.ProhibitedPhrases ??= new List<IReadOnlyList<string>>();
+        else
+            target = state.Phrases ??= new List<IReadOnlyList<string>>();
 
         target.Add(terms);
     }
@@ -965,19 +1166,19 @@ public static class QueryParser
     private sealed class ScopeState
     {
         /// <summary>Scoped terms that score, including required ones and phrase terms.</summary>
-        public List<FieldScopedTerm> Scoring { get; } = [];
+        public List<FieldScopedTerm>? Scoring { get; private set; }
 
         /// <summary>Scoped terms written with <c>+</c>.</summary>
-        public List<FieldScopedTerm> Required { get; } = [];
+        public List<FieldScopedTerm>? Required { get; private set; }
 
         /// <summary>Scoped terms written with <c>-</c>.</summary>
-        public List<FieldScopedTerm> Prohibited { get; } = [];
+        public List<FieldScopedTerm>? Prohibited { get; private set; }
 
-        public List<FieldScopedPhrase> Phrases { get; } = [];
+        public List<FieldScopedPhrase>? Phrases { get; private set; }
 
-        public List<FieldScopedPhrase> RequiredPhrases { get; } = [];
+        public List<FieldScopedPhrase>? RequiredPhrases { get; private set; }
 
-        public List<FieldScopedPhrase> ProhibitedPhrases { get; } = [];
+        public List<FieldScopedPhrase>? ProhibitedPhrases { get; private set; }
 
         /// <summary>
         /// Records the terms one scoped token produced: prohibited ones gate only, required ones
@@ -990,12 +1191,12 @@ public static class QueryParser
                 var term = new FieldScopedTerm(field, terms[i]);
 
                 if (termOperator != QueryTermOperator.Prohibited)
-                    Scoring.Add(term);
+                    (Scoring ??= new List<FieldScopedTerm>()).Add(term);
 
                 if (termOperator == QueryTermOperator.Required)
-                    Required.Add(term);
+                    (Required ??= new List<FieldScopedTerm>()).Add(term);
                 else if (termOperator == QueryTermOperator.Prohibited)
-                    Prohibited.Add(term);
+                    (Prohibited ??= new List<FieldScopedTerm>()).Add(term);
             }
         }
 
@@ -1005,17 +1206,21 @@ public static class QueryParser
             // an unscoped phrase does.
             if (termOperator != QueryTermOperator.Prohibited)
             {
+                var scoring = Scoring ??= new List<FieldScopedTerm>();
+
                 for (int i = 0; i < terms.Count; i++)
-                    Scoring.Add(new FieldScopedTerm(field, terms[i]));
+                    scoring.Add(new FieldScopedTerm(field, terms[i]));
             }
 
             var phrase = new FieldScopedPhrase(field, terms) { Operator = termOperator };
-            var target = termOperator switch
-            {
-                QueryTermOperator.Required => RequiredPhrases,
-                QueryTermOperator.Prohibited => ProhibitedPhrases,
-                _ => Phrases,
-            };
+            List<FieldScopedPhrase> target;
+
+            if (termOperator == QueryTermOperator.Required)
+                target = RequiredPhrases ??= new List<FieldScopedPhrase>();
+            else if (termOperator == QueryTermOperator.Prohibited)
+                target = ProhibitedPhrases ??= new List<FieldScopedPhrase>();
+            else
+                target = Phrases ??= new List<FieldScopedPhrase>();
 
             target.Add(phrase);
         }
@@ -1028,7 +1233,7 @@ public static class QueryParser
 
         // Mirror Parse's rule with the default tokenizer as a proxy for "will any backend
         // produce a token from this": punctuation-only interiors impose no constraint.
-        if (Tokenizer.Default.Tokenize(interior).Count == 0)
+        if (TokenizeTerms(interior, Tokenizer.Default).Count == 0)
             return;
 
         phrases.Add(interior.ToString());
