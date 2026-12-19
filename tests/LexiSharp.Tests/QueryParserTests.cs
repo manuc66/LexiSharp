@@ -7,6 +7,15 @@ namespace LexiSharp.Tests;
 public class QueryParserTests
 {
     [Fact]
+    public void Parse_FreeTermsAroundOnePhrase_AllTermsKeepBothParts()
+    {
+        var parsed = QueryParser.Parse("free \"quoted phrase\" tail words", Tokenizer.Default);
+
+        Assert.Equal(new[] { "free", "tail", "words" }, parsed.FreeTerms);
+        Assert.Equal(new[] { "free", "tail", "words", "quoted", "phrase" }, parsed.AllTerms);
+    }
+
+    [Fact]
     public void Parse_WithoutQuotes_MatchesPlainTokenization()
     {
         const string query = "Neural, network!";

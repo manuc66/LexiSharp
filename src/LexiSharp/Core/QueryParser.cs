@@ -634,7 +634,7 @@ public static class QueryParser
         {
             allTerms = Array.Empty<string>();
         }
-        else if (multipleFree is not null && multiplePhrases is null)
+        else if (multipleFree is not null && phraseCount == 0)
         {
             allTerms = multipleFree;
         }
