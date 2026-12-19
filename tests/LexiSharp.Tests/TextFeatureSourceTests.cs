@@ -1,5 +1,6 @@
 using LexiSharp.Classification;
 using LexiSharp.Core;
+using LexiSharp.Linguistics;
 using Xunit;
 
 namespace LexiSharp.Tests;
@@ -79,5 +80,23 @@ public class TextFeatureSourceTests
 
             Assert.Equal(expected[index], actual);
         });
+    }
+
+    [Fact]
+    public void LongDocument_BeyondSmallSetThreshold_FeatureSetsMatchTheTokenizer()
+    {
+        string text = string.Join(" ", Enumerable.Range(0, 120).Select(i => "term" + i));
+        var document = new SearchDocument("long", text + " term1 term1");
+        var tokenizer = Tokenizer.Default;
+
+        var binary = new TextFeatureSource().FeaturesOf(document);
+        var expected = tokenizer.Tokenize(text + " term1 term1").Distinct(StringComparer.Ordinal).ToArray();
+        Assert.Equal(expected.OrderBy(x => x, StringComparer.Ordinal), binary.Features.OrderBy(x => x, StringComparer.Ordinal));
+        Assert.Equal(FeatureKind.Binary, binary.Kind("term1"));
+
+        var counted = new TextFeatureSource(emitTermFrequency: true).FeaturesOf(document);
+        Assert.Equal(FeatureKind.Count, counted.Kind("term1"));
+        Assert.Equal(3, counted.NumericValue("term1"));
+        Assert.Equal(1, counted.NumericValue("term119"));
     }
 }

@@ -204,6 +204,10 @@ public sealed class FeatureSet : IFeatureSet
             unknown: null);
     }
 
+    /// <summary>Creates a binary set from a trusted producer's already-distinct hash set.</summary>
+    internal static FeatureSet FromNamesSet(HashSet<string> names) =>
+        new(small: null, large: names, numeric: null, counts: null, unknown: null);
+
     /// <summary>Creates a binary feature set from names; duplicates collapse.</summary>
     /// <param name="features">The feature names. Each must be non-empty.</param>
     public FeatureSet(IEnumerable<string> features)
@@ -770,7 +774,24 @@ public sealed class TextFeatureSource : IFeatureSource<SearchDocument>
             written = count;
 
             if (count > FeatureSet.SmallSetCapacity)
-                return null;
+            {
+                var set = new HashSet<string>(StringComparer.Ordinal);
+                var setLookup = set.GetAlternateLookup<ReadOnlySpan<char>>();
+
+                for (int i = 0; i < count; i++)
+                {
+                    var term = buffer[i];
+                    ReadOnlySpan<char> span = term.View(text.AsSpan());
+                    if (setLookup.Contains(span))
+                        continue;
+
+                    set.Add(term.Materialized is { } materialized
+                        ? InternTerm(materialized)
+                        : InternTerm(span));
+                }
+
+                return FeatureSet.FromNamesSet(set);
+            }
 
             var names = new string[count];
             int unique = 0;
@@ -826,7 +847,20 @@ public sealed class TextFeatureSource : IFeatureSource<SearchDocument>
             written = count;
 
             if (count > FeatureSet.SmallSetCapacity)
-                return null;
+            {
+                var largeCounts = new Dictionary<string, double>(StringComparer.Ordinal);
+
+                for (int i = 0; i < count; i++)
+                {
+                    var term = buffer[i];
+                    string canonical = term.Materialized is { } materialized
+                        ? InternTerm(materialized)
+                        : InternTerm(term.View(text.AsSpan()));
+                    largeCounts[canonical] = largeCounts.TryGetValue(canonical, out double prior) ? prior + 1 : 1;
+                }
+
+                return FeatureSet.FromCounts(largeCounts);
+            }
 
             var names = new string[count];
             var counts = new double[count];
