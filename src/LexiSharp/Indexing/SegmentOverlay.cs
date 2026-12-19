@@ -138,19 +138,70 @@ internal sealed class SegmentOverlay
 
         public void Add(T item)
         {
-            if (_items is null)
+            EnsureCapacity(Count + 1);
+            _items![Count++] = item;
+        }
+
+        public void Insert(int index, T item)
+        {
+            if (index == Count)
             {
-                _items = Allocate(4);
-            }
-            else if (Count == _items.Length)
-            {
-                T[] larger = Allocate(_items.Length * 2);
-                Array.Copy(_items, larger, Count);
-                Return(_items);
-                _items = larger;
+                Add(item);
+                return;
             }
 
-            _items[Count++] = item;
+            EnsureCapacity(Count + 1);
+
+            if (index < Count)
+                Array.Copy(_items!, index, _items!, index + 1, Count - index);
+
+            _items![index] = item;
+            Count++;
+        }
+
+        /// <summary>
+        /// Moves the last <paramref name="count"/> items to <paramref name="index"/>, shifting
+        /// everything between them right. Used when a document reuses a freed ordinal below the
+        /// last posting already in the list: its positions were appended during tokenization and
+        /// must travel with the posting to the ordered slot.
+        /// </summary>
+        public void MoveTailTo(int index, int count)
+        {
+            int tailStart = Count - count;
+
+            if (count <= 0 || index >= tailStart)
+                return;
+
+            T[] rented = ArrayPool<T>.Shared.Rent(count);
+
+            try
+            {
+                Array.Copy(_items!, tailStart, rented, 0, count);
+                Array.Copy(_items!, index, _items!, index + count, tailStart - index);
+                Array.Copy(rented, 0, _items!, index, count);
+            }
+            finally
+            {
+                ArrayPool<T>.Shared.Return(rented);
+            }
+        }
+
+        private void EnsureCapacity(int capacity)
+        {
+            if (_items is null)
+            {
+                _items = Allocate(Math.Max(4, capacity));
+                return;
+            }
+
+            if (capacity <= _items.Length)
+                return;
+
+            int length = Math.Max(capacity, _items.Length * 2);
+            T[] larger = Allocate(length);
+            Array.Copy(_items, larger, Count);
+            Return(_items);
+            _items = larger;
         }
 
         public void RemoveAt(int index) => RemoveRange(index, 1);
@@ -315,7 +366,30 @@ internal sealed class SegmentOverlay
         for (int i = 0; i < touchedCount; i++)
         {
             var entry = touched[i];
-            entry.Postings.Add((ordinal, entry.CurrentFrequency));
+            int frequency = entry.CurrentFrequency;
+            var postings = entry.Postings;
+
+            if (postings.Count == 0 || postings[postings.Count - 1].Ordinal < ordinal)
+            {
+                postings.Add((ordinal, frequency));
+                continue;
+            }
+
+            // A freed ordinal below the last stored one makes this a sorted insertion, not an
+            // append. Positions were appended in token order, so move that document's block to the
+            // same slot or RemovePostings/CollectGlobalPostings would pair the wrong positions with
+            // the postings.
+            int at = 0;
+            int positionOffset = 0;
+
+            while (at < postings.Count && postings[at].Ordinal < ordinal)
+            {
+                positionOffset += postings[at].Frequency;
+                at++;
+            }
+
+            entry.Positions.MoveTailTo(positionOffset, frequency);
+            postings.Insert(at, (ordinal, frequency));
         }
 
         Array.Clear(touched, 0, touchedCount);

@@ -968,4 +968,56 @@ public class SegmentedTextIndexTests
                 BitConverter.DoubleToInt64Bits(actual[i].Score));
         }
     }
+
+    [Fact]
+    public void ChurnReusingFreedOrdinalsCommitsAndReopensWithTheSamePage()
+    {
+        string directory = NewDirectory();
+
+        try
+        {
+            var store = new SegmentedTextIndex(directory);
+            var live = new InMemoryTextIndex();
+            var documents = Enumerable.Range(0, 8)
+                .Select(i => new SearchDocument("doc-" + i, $"shared term{i} shared"))
+                .ToArray();
+
+            foreach (var document in documents)
+            {
+                store.Add(document);
+                live.Add(document);
+            }
+
+            foreach (int index in new[] { 1, 3, 5, 6 })
+            {
+                string id = "doc-" + index;
+                Assert.True(store.Remove(id));
+                Assert.True(live.Remove(id));
+            }
+
+            foreach (int index in new[] { 1, 3, 5, 6 })
+            {
+                var replacement = new SearchDocument("doc-" + index, $"replacement shared term{index} shared");
+                store.Add(replacement);
+                live.Add(replacement);
+            }
+
+            var committed = store.Commit();
+            var reopened = new SegmentedTextIndex(directory);
+            var expected = new RankedTextSearchEngine(live, new Bm25Scorer());
+            var committedEngine = new RankedTextSearchEngine(committed, new Bm25Scorer());
+            var reopenedEngine = new RankedTextSearchEngine(reopened, new Bm25Scorer());
+
+            foreach (string query in new[] { "shared", "term3", "replacement" })
+            {
+                AssertSamePage(query, expected.Search(query), committedEngine.Search(query));
+                AssertSamePage(query, expected.Search(query), reopenedEngine.Search(query));
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(directory))
+                Directory.Delete(directory, recursive: true);
+        }
+    }
 }
