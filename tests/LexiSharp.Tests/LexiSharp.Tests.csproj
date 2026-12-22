@@ -27,6 +27,12 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The WASM sample's loader is plain BCL code; compiling the one file here tests its file
+         resolution and the pinned demo URL without referencing the Blazor project. -->
+    <Compile Include="../../samples/LexiSharp.WasmDemo/WasmCheckpoint.cs" Link="WasmCheckpoint.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <None Include="TestData/**" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../LexiSharp.Onnx.Tests/fixtures/vocab.txt" Link="fixtures/vocab.txt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../LexiSharp.Onnx.Tests/fixtures/tiny-sp.model" Link="fixtures/tiny-sp.model" CopyToOutputDirectory="PreserveNewest" />

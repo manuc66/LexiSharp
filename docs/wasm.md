@@ -52,14 +52,24 @@ limited to the 26 documents whose vectors were generated.
 
 ### Loading a checkpoint in the tab
 
-No checkpoint ships with this site. A Model2Vec folder (for example `minishlab/potion-base-8M`:
-`config.json`, `tokenizer.json` or `vocab.txt`, `model.safetensors`) deployed under `/wasm/models/`
-is loaded by opening `/wasm/?model=models/<name>`, or the same files can be picked from disk in
-the page's panel. The tab fetches or reads the bytes, builds the tokenizer and calls
-`StaticEmbeddingModel.FromBytes`, then tokenizes, pools and compares vectors itself: the corpus is
-embedded in the tab, the precomputed "similar" vectors are replaced with live ones, and the
-`dense` and `hybrid` retrieval lanes join BM25. The model is a ~29 MB download for `potion-base-8M`,
-which is why it is opt-in rather than the default.
+No checkpoint ships with this site. The page's panel has a **Load potion-base-8M from Hugging
+Face** button — or open `/wasm/?model=hf` — that downloads `minishlab/potion-base-8M` at the pinned
+commit `bf8b056651a2c21b8d2565580b8569da283cab23` straight into the tab. Hugging Face serves the
+files with CORS headers, so the ~29 MB reaches the browser from its CDN without a LexiSharp server
+in between; pinning the commit keeps the bytes, and the `EmbeddingSignature`, stable across visits.
+
+A Model2Vec folder (`config.json`, `tokenizer.json` or `vocab.txt`, `model.safetensors`) can also
+be deployed under `/wasm/models/` and opened as `/wasm/?model=models/<name>`, or the same files can
+be picked from disk in the page's panel. In every case the tab reads the bytes, builds the tokenizer
+and calls `StaticEmbeddingModel.FromBytes`, then tokenizes, pools and compares vectors itself: the
+corpus is embedded in the tab, the precomputed "similar" vectors are replaced with live ones, and
+the `dense` and `hybrid` retrieval lanes join BM25. The status line reports the measured download
+size, download time, parse time and corpus-embedding time of the visit. The model is a ~29 MB
+download for `potion-base-8M`, which is why it is opt-in rather than the default.
+
+In a local headless Chromium run on 2026-12-23, `/wasm/?model=hf` fetched 29.5 MB in 2.4 s, parsed
+the checkpoint in 1.5 s and embedded the 26 documents in 31 ms. Those figures describe that run (the
+page prints its own live timings), not a spec.
 
 ## What it does not cover
 

@@ -59,7 +59,8 @@ var model = StaticEmbeddingModel.FromBytes(weights, config, tokenizer);
 
 `FromBytes` produces the same properties, embeddings and `EmbeddingSignature` as a directory load
 of the same files. Use `StaticEmbeddingTokenizer.FromVocabulary` for a `vocab.txt` checkpoint.
-`samples/LexiSharp.WasmDemo` does exactly this behind `?model=<dir>` and a file picker.
+`samples/LexiSharp.WasmDemo` does exactly this behind its Hugging Face button / `?model=hf`, a
+served `?model=<dir>` folder and a file picker.
 
 The tokenizer follows the Model2Vec reference pipeline: literal added special tokens, BERT
 normalization (control removal, CJK spacing, lowercasing and diacritic stripping), whitespace and

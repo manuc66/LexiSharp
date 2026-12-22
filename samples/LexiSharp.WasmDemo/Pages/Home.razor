@@ -57,6 +57,10 @@
     .wasm-model-status { color: #1d4ed8; font-size: 12.5px; margin: 8px 0 0; }
     .wasm-model-error { color: #b91c1c; font-size: 12.5px; margin: 8px 0 0; }
     .wasm-model-files { font-size: 12.5px; }
+    .wasm-model-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .wasm-model-button { padding: 7px 12px; border: 1px solid #2563eb; border-radius: 9px; background: #2563eb; color: white; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+    .wasm-model-button:hover { background: #1d4ed8; }
+    .wasm-model-button:disabled { opacity: .55; cursor: default; }
     .wasm-model-modes { margin: 12px 0 0; }
     .wasm-chip-active { border-color: #2563eb; background: #eff6ff; color: #1d4ed8; font-weight: 600; }
 </style>
@@ -75,12 +79,16 @@
         }
     </div>
     <p class="wasm-model-note">
-        No checkpoint ships with this demo. A Model2Vec folder (<code>config.json</code>,
-        <code>tokenizer.json</code> or <code>vocab.txt</code>, <code>model.safetensors</code>) served
-        under the site is loaded with <code>?model=models/&lt;name&gt;</code>; you can also pick the
-        checkpoint files from disk below. The files are parsed and executed in this tab.
+        No checkpoint ships with this demo. Load <code>minishlab/potion-base-8M</code> directly from
+        Hugging Face (a pinned commit, ~29 MB, fetched by the browser — nothing is uploaded) or
+        pick a local checkpoint below. A folder served under the site is loaded with
+        <code>?model=models/&lt;name&gt;</code>; <code>?model=hf</code> loads the Hugging Face
+        checkpoint on page open. The files are parsed and executed in this tab.
     </p>
-    <div class="wasm-model-files">
+    <div class="wasm-model-files wasm-model-actions">
+        <button class="wasm-model-button" @onclick="LoadDemoModelAsync" disabled="@_loadingModel">
+            @(_loadingModel ? "Downloading…" : "Load potion-base-8M from Hugging Face (~29 MB)")
+        </button>
         <InputFile OnChange="OnCheckpointFilesSelected" multiple accept=".json,.safetensors,.txt" />
     </div>
     @if (_modelStatus is not null)
@@ -300,6 +308,7 @@ else if (!string.IsNullOrWhiteSpace(Query))
     private string _mode = "lexical";
     private string? _modelStatus;
     private string? _modelError;
+    private bool _loadingModel;
     private bool _liveEmbeddings;
     private string? _embeddingSignature;
     private double _embedMs;
@@ -346,7 +355,11 @@ else if (!string.IsNullOrWhiteSpace(Query))
         await LoadEmbeddingsAsync();
 
         string? requestedModel = QueryValue(Nav.Uri, "model");
-        if (!string.IsNullOrWhiteSpace(requestedModel))
+        if (string.Equals(requestedModel, "hf", StringComparison.OrdinalIgnoreCase))
+        {
+            await LoadDemoModelAsync();
+        }
+        else if (!string.IsNullOrWhiteSpace(requestedModel))
         {
             try
             {
@@ -447,6 +460,7 @@ else if (!string.IsNullOrWhiteSpace(Query))
         _modelStatus = $"Loading checkpoint from {directory}/ …";
         string prefix = directory + "/";
 
+        Stopwatch download = Stopwatch.StartNew();
         var files = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase)
         {
             ["config.json"] = await Http.GetByteArrayAsync(prefix + "config.json"),
@@ -462,8 +476,73 @@ else if (!string.IsNullOrWhiteSpace(Query))
         }
 
         files["model.safetensors"] = await Http.GetByteArrayAsync(prefix + "model.safetensors");
+        download.Stop();
 
-        InstallModel(WasmCheckpoint.FromFiles(files));
+        long bytes = 0;
+        foreach (byte[] file in files.Values)
+            bytes += file.Length;
+
+        Stopwatch parse = Stopwatch.StartNew();
+        StaticEmbeddingModel model = WasmCheckpoint.FromFiles(files);
+        parse.Stop();
+
+        InstallModel(model, parse.Elapsed.TotalMilliseconds, download.Elapsed.TotalMilliseconds, bytes);
+    }
+
+    /// <summary>
+    /// Downloads the pinned demo checkpoint directly from Hugging Face into the tab. The repository
+    /// sends CORS headers, so the bytes come straight from its CDN to the browser: no LexiSharp
+    /// server is involved, and neither the corpus nor any query leaves the tab.
+    /// </summary>
+    private async Task LoadDemoModelAsync()
+    {
+        if (_loadingModel)
+            return;
+
+        _loadingModel = true;
+        _modelError = null;
+        _modelStatus = $"Downloading {WasmCheckpoint.DemoRepository} from Hugging Face…";
+
+        try
+        {
+            Stopwatch download = Stopwatch.StartNew();
+            var files = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+            long bytes = 0;
+
+            foreach (string fileName in WasmCheckpoint.DemoFiles)
+            {
+                byte[] content = await Http.GetByteArrayAsync(
+                    WasmCheckpoint.FileUrl(WasmCheckpoint.DemoRepository, WasmCheckpoint.DemoRevision, fileName));
+
+                files[fileName] = content;
+                bytes += content.Length;
+            }
+
+            download.Stop();
+
+            Stopwatch parse = Stopwatch.StartNew();
+            StaticEmbeddingModel model = WasmCheckpoint.FromFiles(files);
+            parse.Stop();
+
+            InstallModel(model, parse.Elapsed.TotalMilliseconds, download.Elapsed.TotalMilliseconds, bytes);
+            Search();
+        }
+        catch (Exception exception) when (
+            exception is HttpRequestException
+                or IOException
+                or InvalidDataException
+                or NotSupportedException
+                or ArgumentException
+                or JsonException
+                or TaskCanceledException)
+        {
+            _modelStatus = null;
+            _modelError = $"Could not download the demo checkpoint from Hugging Face: {exception.Message}";
+        }
+        finally
+        {
+            _loadingModel = false;
+        }
     }
 
     private async Task OnCheckpointFilesSelected(InputFileChangeEventArgs args)
@@ -489,7 +568,11 @@ else if (!string.IsNullOrWhiteSpace(Query))
                 return;
             }
 
-            InstallModel(WasmCheckpoint.FromFiles(files));
+            Stopwatch parse = Stopwatch.StartNew();
+            StaticEmbeddingModel model = WasmCheckpoint.FromFiles(files);
+            parse.Stop();
+
+            InstallModel(model, parse.Elapsed.TotalMilliseconds);
             Search();
         }
         catch (Exception exception) when (
@@ -509,7 +592,11 @@ else if (!string.IsNullOrWhiteSpace(Query))
     /// dense/hybrid retrieval lanes and the "similar" panel. Retrieval switches to hybrid, the
     /// same default as <c>lexisharp search --model</c>.
     /// </summary>
-    private void InstallModel(StaticEmbeddingModel model)
+    private void InstallModel(
+        StaticEmbeddingModel model,
+        double parseMs,
+        double downloadMs = 0,
+        long downloadBytes = 0)
     {
         Stopwatch stopwatch = Stopwatch.StartNew();
 
@@ -549,9 +636,19 @@ else if (!string.IsNullOrWhiteSpace(Query))
                 sourceNames: new[] { "lexical", "semantic" });
 
         _modelError = null;
+
+        string transfer = downloadBytes > 0
+            ? string.Create(
+                CultureInfo.InvariantCulture,
+                $"{downloadBytes / (1024.0 * 1024.0):0.0} MB downloaded in {downloadMs:0} ms, ")
+            : string.Empty;
+
         _modelStatus =
-            $"Loaded {model.Name} ({model.Dimension} dimensions, signature {_embeddingSignature}) and " +
-            $"embedded {_documents.Count} documents in {_embedMs.ToString("0.###", CultureInfo.InvariantCulture)} ms.";
+            $"Loaded {model.Name} ({model.Dimension} dimensions, signature {_embeddingSignature}): " +
+            transfer +
+            string.Create(
+                CultureInfo.InvariantCulture,
+                $"parsed in {parseMs:0.###} ms, {_documents.Count} documents embedded in {_embedMs:0.###} ms.");
     }
 
     private static string? QueryValue(string uri, string key)

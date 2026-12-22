@@ -13,6 +13,40 @@ internal static class WasmCheckpoint
     /// <summary>Upper bound on one checkpoint file read from disk (<c>model.safetensors</c> is ~29 MB for potion-base-8M).</summary>
     public const long MaxFileBytes = 256L * 1024 * 1024;
 
+    /// <summary>Repository the one-click demo downloads its checkpoint from.</summary>
+    public const string DemoRepository = "minishlab/potion-base-8M";
+
+    /// <summary>
+    /// Commit of <see cref="DemoRepository"/> the demo pins. A branch name would make the demo
+    /// change under its own feet; a commit gives the same bytes, and the same
+    /// <c>EmbeddingSignature</c>, on every visit.
+    /// </summary>
+    public const string DemoRevision = "bf8b056651a2c21b8d2565580b8569da283cab23";
+
+    /// <summary>The three checkpoint files the demo fetches, in download order.</summary>
+    public static IReadOnlyList<string> DemoFiles { get; } = ["config.json", "tokenizer.json", "model.safetensors"];
+
+    /// <summary>
+    /// Builds the Hugging Face URL of one file of a pinned checkpoint. The repository returns the
+    /// bytes with the caller's origin in <c>access-control-allow-origin</c>, so the browser can
+    /// fetch them directly without a proxy.
+    /// </summary>
+    public static Uri FileUrl(string repository, string revision, string fileName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(repository);
+        ArgumentException.ThrowIfNullOrWhiteSpace(revision);
+        ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
+
+        string[] parts = repository.Split('/');
+        if (parts.Length != 2 || parts.Any(part => part.Length == 0))
+            throw new ArgumentException("A Hugging Face repository must be '<owner>/<name>'.", nameof(repository));
+
+        string ownerAndName = string.Join('/', parts.Select(Uri.EscapeDataString));
+
+        return new Uri(
+            $"https://huggingface.co/{ownerAndName}/resolve/{Uri.EscapeDataString(revision)}/{Uri.EscapeDataString(fileName)}");
+    }
+
     /// <summary>
     /// Resolves <c>model.safetensors</c>, <c>config.json</c> and <c>tokenizer.json</c> (or
     /// <c>vocab.txt</c>) from <paramref name="files"/> and loads the model.

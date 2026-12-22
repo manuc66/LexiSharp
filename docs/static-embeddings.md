@@ -89,7 +89,7 @@ keeps its model-free default when the option is omitted. No checkpoint is bundle
 | `bench/LexiSharp.Eval` | `--static-model <dir>` | adds the `Dense <provider>` and `Hybrid BM25+<provider> RRF` rows next to the BM25/BEIR rows, so a static model is measured on the same corpus and qrels |
 | `samples/LexiSharp.RagDemo` | `--model <dir>` + `--mode lexical\|dense\|hybrid` | swaps the deterministic hashing embedder for the static model in the MMR stage and adds the dense/hybrid retrieval lanes; default is `lexical` without a model and `hybrid` with one, packing unchanged |
 | `samples/LexiSharp.Demo` | `--model <dir>` | swaps the hashing embedder in the dense, hybrid, MMR and cascade lanes and in the centroid/nearest-neighbour classifiers; `/api/meta` reports the provider name, dimension and signature |
-| `samples/LexiSharp.WasmDemo` | `?model=<relative dir>` or file picker | loads a served or picked checkpoint with `StaticEmbeddingModel.FromBytes` inside the tab: live vectors replace `embeddings.json`, and `dense`/`hybrid` retrieval lanes join `lexical`; without it the page stays precomputed + BM25 |
+| `samples/LexiSharp.WasmDemo` | button, `?model=hf`, `?model=<relative dir>`, or file picker | loads a pinned or picked checkpoint with `StaticEmbeddingModel.FromBytes` inside the tab: live vectors replace `embeddings.json`, and `dense`/`hybrid` retrieval lanes join `lexical`; without it the page stays precomputed + BM25 |
 
 `lexisharp search`, `lexisharp benchmark`, the demos and the evaluation harness all validate the
 checkpoint directory before indexing, and report a missing or malformed model as a normal error
@@ -104,8 +104,13 @@ and loads it with `HttpClient`. That remains the default: the page runs BM25 and
 A Blazor WebAssembly tab has no file system, so the package exposes
 `StaticEmbeddingModel.FromBytes(safetensors, configJson, tokenizer)` next to the directory
 constructor; it takes the same files' bytes and yields the same properties, embeddings and
-`EmbeddingSignature`. The demo uses it in two ways:
+`EmbeddingSignature`. The demo uses it in three ways:
 
+- **Pinned Hugging Face download.** The panel's button, or `?model=hf`, fetches
+  `minishlab/potion-base-8M` at commit `bf8b056651a2c21b8d2565580b8569da283cab23` from Hugging
+  Face's CORS-enabled CDN straight into the tab. No LexiSharp server is involved; the pin keeps the
+  bytes and the `EmbeddingSignature` stable. The page reports the measured download, parse and
+  embedding times.
 - **Served checkpoint.** Copy a Model2Vec folder under `wwwroot/models/<name>/` (the path is
   git-ignored, so no checkpoint enters the repository) and open `?model=models/<name>`. The page
   fetches `config.json`, `tokenizer.json` (or `vocab.txt`) and `model.safetensors`, loads them in
@@ -113,7 +118,7 @@ constructor; it takes the same files' bytes and yields the same properties, embe
   the `dense` and `hybrid` (BM25 + static RRF) retrieval lanes next to `lexical` — the same three
   lanes as `lexisharp search --mode`.
 - **Picked files.** The same page accepts the checkpoint files through a file input, so a local
-  checkpoint can be tried without serving it. Nothing leaves the tab either way.
+  checkpoint can be tried without serving it. Nothing leaves the tab in any of the three cases.
 
 The payload cost is the host's choice: `potion-base-8M` is a ~29 MB download, which is why the
 default stays on the small precomputed file and no checkpoint is bundled.
