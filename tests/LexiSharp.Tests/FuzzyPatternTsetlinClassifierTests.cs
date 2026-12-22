@@ -298,6 +298,26 @@ public class FuzzyPatternTsetlinClassifierTests
     }
 
     [Fact]
+    public void SparseFeedback_ClassifiesTheToyCorpusAndPersists()
+    {
+        FuzzyPatternTsetlinOptions options = FastOptions(seed: 11) with { FeedbackCandidateLimit = 32 };
+        var classifier = new FuzzyPatternTsetlinClassifier(options: options);
+        classifier.Train(Corpus);
+
+        Assert.Equal("A", classifier.PredictBest("alpha three"));
+        Assert.Equal("B", classifier.PredictBest("beta one"));
+        Assert.Equal("C", classifier.PredictBest("gamma two"));
+
+        using var stream = new MemoryStream();
+        ClassificationModelSerializer.Save(classifier, stream);
+        stream.Position = 0;
+        var loaded = (FuzzyPatternTsetlinClassifier)ClassificationModelSerializer.Load(stream);
+
+        Assert.Equal(classifier.Predict("alpha three", 3), loaded.Predict("alpha three", 3));
+        Assert.Equal(classifier.Describe(), loaded.Describe());
+    }
+
+    [Fact]
     public void InvalidOptions_Throw()
     {
         Assert.Throws<ArgumentException>(() => new FuzzyPatternTsetlinClassifier(
@@ -306,6 +326,8 @@ public class FuzzyPatternTsetlinClassifierTests
             options: new FuzzyPatternTsetlinOptions { Epochs = 0 }));
         Assert.Throws<ArgumentException>(() => new FuzzyPatternTsetlinClassifier(
             options: new FuzzyPatternTsetlinOptions { Temperature = 0 }));
+        Assert.Throws<ArgumentException>(() => new FuzzyPatternTsetlinClassifier(
+            options: new FuzzyPatternTsetlinOptions { FeedbackCandidateLimit = -1 }));
     }
 
     [Fact]

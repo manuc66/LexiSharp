@@ -58,6 +58,14 @@ public sealed record FuzzyPatternTsetlinOptions
     /// <summary>Softmax temperature used to turn clause votes into probabilities. Must be finite and positive. Default: <c>1</c>.</summary>
     public double Temperature { get; init; } = 1.0;
 
+    /// <summary>
+    /// Candidate pool for sparse feedback: 0 (default) scans every feature in the clause state
+    /// arrays; a positive value updates only present features, included literals and the top
+    /// <c>FeedbackCandidateLimit</c> features by document frequency. Covers all features when the
+    /// limit is at least <see cref="MaxFeatures"/>. Must be non-negative.
+    /// </summary>
+    public int FeedbackCandidateLimit { get; init; }
+
     /// <summary>Seed for the epoch shuffle and clause feedback. Default: <c>7</c>.</summary>
     public int Seed { get; init; } = 7;
 
@@ -75,5 +83,6 @@ public sealed record FuzzyPatternTsetlinOptions
         && MaxFeatures >= 1
         && double.IsFinite(Temperature)
         && Temperature > 0
+        && FeedbackCandidateLimit >= 0
         && Seed >= 0;
 }

@@ -73,6 +73,10 @@ public sealed class FuzzyPatternTsetlinClassifier : IExplainableTextClassifier
     private string[] _featuresById = Array.Empty<string>();
     private Dictionary<string, int> _featureIds = new(StringComparer.Ordinal);
     private int[] _documentFrequency = Array.Empty<int>();
+    private int[] _candidateFeatures = Array.Empty<int>();
+    private int[] _scopeMarks = Array.Empty<int>();
+    private readonly List<int> _scope = new();
+    private int _scopeMarker;
     private Clause[][] _categoryClauses = Array.Empty<Clause[]>();
     private int _documentCount;
     private bool _trained;
@@ -230,6 +234,7 @@ public sealed class FuzzyPatternTsetlinClassifier : IExplainableTextClassifier
             _documentFrequency[_featureIds[feature]] = documentFrequencies[feature];
 
         _documentCount = rawDocuments.Count;
+        RebuildCandidateFeatures();
         _categoryClauses = new Clause[_categories.Length][];
 
         for (int c = 0; c < _categories.Length; c++)
@@ -247,14 +252,19 @@ public sealed class FuzzyPatternTsetlinClassifier : IExplainableTextClassifier
         foreach (RawDocument document in rawDocuments)
         {
             bool[] vector = new bool[vocabulary.Length];
+            var present = new List<int>(document.Features.Length);
 
             foreach (string feature in document.Features)
             {
-                if (_featureIds.TryGetValue(feature, out int id))
+                if (_featureIds.TryGetValue(feature, out int id) && !vector[id])
+                {
                     vector[id] = true;
+                    present.Add(id);
+                }
             }
 
-            items.Add(new TrainingItem(_categoryIndex[document.Category], vector));
+            present.Sort();
+            items.Add(new TrainingItem(_categoryIndex[document.Category], vector, present.ToArray()));
         }
 
         int[] order = new int[items.Count];
@@ -273,12 +283,12 @@ public sealed class FuzzyPatternTsetlinClassifier : IExplainableTextClassifier
             {
                 TrainingItem item = items[index];
 
-                FeedbackCategory(item.CategoryIndex, positive: true, item.Vector);
+                FeedbackCategory(item.CategoryIndex, positive: true, item.Vector, item.Present);
 
                 for (int c = 0; c < _categoryClauses.Length; c++)
                 {
                     if (c != item.CategoryIndex)
-                        FeedbackCategory(c, positive: false, item.Vector);
+                        FeedbackCategory(c, positive: false, item.Vector, item.Present);
                 }
             }
         }
@@ -409,6 +419,24 @@ public sealed class FuzzyPatternTsetlinClassifier : IExplainableTextClassifier
         return builder.ToString();
     }
 
+    private void RebuildCandidateFeatures()
+    {
+        _scopeMarks = new int[_featuresById.Length];
+
+        if (_options.FeedbackCandidateLimit <= 0 || _featuresById.Length == 0)
+        {
+            _candidateFeatures = Array.Empty<int>();
+            return;
+        }
+
+        int limit = Math.Min(_options.FeedbackCandidateLimit, _featuresById.Length);
+        _candidateFeatures = Enumerable.Range(0, _featuresById.Length)
+            .OrderByDescending(feature => _documentFrequency[feature])
+            .ThenBy(feature => feature)
+            .Take(limit)
+            .ToArray();
+    }
+
     private static double ChiSquareScore(
         int[] featureCategoryCounts,
         int[] categoryDocumentCounts,
@@ -456,6 +484,7 @@ public sealed class FuzzyPatternTsetlinClassifier : IExplainableTextClassifier
         writer.Write(_options.MaxFuzzyFailures);
         writer.Write(_options.MaxFeatures);
         writer.Write(_options.Temperature);
+        writer.Write(_options.FeedbackCandidateLimit);
         writer.Write(_options.Seed);
         writer.Write(_options.Shuffle);
 
@@ -500,6 +529,7 @@ public sealed class FuzzyPatternTsetlinClassifier : IExplainableTextClassifier
             MaxFuzzyFailures = reader.ReadInt32(),
             MaxFeatures = reader.ReadInt32(),
             Temperature = reader.ReadDouble(),
+            FeedbackCandidateLimit = reader.ReadInt32(),
             Seed = reader.ReadInt32(),
             Shuffle = reader.ReadBoolean(),
         };
@@ -558,6 +588,7 @@ public sealed class FuzzyPatternTsetlinClassifier : IExplainableTextClassifier
         if (_documentCount < 0)
             throw new InvalidDataException("The stored document count is negative.");
 
+        RebuildCandidateFeatures();
         _trained = reader.ReadBoolean();
 
         if (!_trained)
@@ -719,7 +750,7 @@ public sealed class FuzzyPatternTsetlinClassifier : IExplainableTextClassifier
         return score;
     }
 
-    private void FeedbackCategory(int categoryIndex, bool positive, bool[] vector)
+    private void FeedbackCategory(int categoryIndex, bool positive, bool[] vector, int[] present)
     {
         int score = ScoreCategory(categoryIndex, vector);
         int v = Math.Clamp(score, -_options.VoteMargin, _options.VoteMargin);
@@ -748,18 +779,46 @@ public sealed class FuzzyPatternTsetlinClassifier : IExplainableTextClassifier
                 bool empty = clause.PositiveLiterals.Count == 0 && clause.NegativeLiterals.Count == 0;
 
                 if (vote > 0 || empty)
-                    FeedbackTypeI(clause, vector);
+                    FeedbackTypeI(clause, vector, present);
                 else
                     FeedbackTypeIb(clause);
             }
             else if (vote > 0)
             {
-                FeedbackTypeII(clause, vector);
+                FeedbackTypeII(clause, vector, present);
             }
         }
     }
 
-    private void FeedbackTypeI(Clause clause, bool[] vector)
+    private void FeedbackTypeI(Clause clause, bool[] vector, int[] present)
+    {
+        if (_options.FeedbackCandidateLimit <= 0)
+        {
+            DenseTypeI(clause, vector);
+            return;
+        }
+
+        int maxLiterals = _options.MaxClauseLiterals;
+        List<int> scope = BuildScope(clause, vector, present);
+
+        foreach (int feature in scope)
+        {
+            if (vector[feature])
+            {
+                bool allowInclude = clause.PositiveLiterals.Count + clause.NegativeLiterals.Count < maxLiterals;
+                IncrementState(clause.Positive, clause.PositiveLiterals, feature, allowInclude);
+                DecrementState(clause.Negative, clause.NegativeLiterals, feature);
+            }
+            else
+            {
+                bool allowInclude = clause.PositiveLiterals.Count + clause.NegativeLiterals.Count < maxLiterals;
+                IncrementState(clause.Negative, clause.NegativeLiterals, feature, allowInclude);
+                DecrementState(clause.Positive, clause.PositiveLiterals, feature);
+            }
+        }
+    }
+
+    private void DenseTypeI(Clause clause, bool[] vector)
     {
         int maxLiterals = _options.MaxClauseLiterals;
 
@@ -803,7 +862,43 @@ public sealed class FuzzyPatternTsetlinClassifier : IExplainableTextClassifier
         }
     }
 
-    private void FeedbackTypeII(Clause clause, bool[] vector)
+    private void FeedbackTypeII(Clause clause, bool[] vector, int[] present)
+    {
+        if (_options.FeedbackCandidateLimit <= 0)
+        {
+            DenseTypeII(clause, vector);
+            return;
+        }
+
+        int maxLiterals = _options.MaxClauseLiterals;
+        List<int> scope = BuildScope(clause, vector, present);
+
+        foreach (int feature in scope)
+        {
+            if (vector[feature])
+            {
+                IncrementFailingState(
+                    clause.Negative,
+                    clause.NegativeLiterals,
+                    feature,
+                    clause,
+                    vector,
+                    maxLiterals);
+            }
+            else
+            {
+                IncrementFailingState(
+                    clause.Positive,
+                    clause.PositiveLiterals,
+                    feature,
+                    clause,
+                    vector,
+                    maxLiterals);
+            }
+        }
+    }
+
+    private void DenseTypeII(Clause clause, bool[] vector)
     {
         int maxLiterals = _options.MaxClauseLiterals;
 
@@ -830,6 +925,45 @@ public sealed class FuzzyPatternTsetlinClassifier : IExplainableTextClassifier
                     maxLiterals);
             }
         }
+    }
+
+    private List<int> BuildScope(Clause clause, bool[] vector, int[] present)
+    {
+        if (_scopeMarker == int.MaxValue)
+        {
+            Array.Clear(_scopeMarks, 0, _scopeMarks.Length);
+            _scopeMarker = 0;
+        }
+
+        _scopeMarker++;
+        int marker = _scopeMarker;
+        _scope.Clear();
+
+        void Add(int feature)
+        {
+            if (_scopeMarks[feature] == marker)
+                return;
+
+            _scopeMarks[feature] = marker;
+            _scope.Add(feature);
+        }
+
+        foreach (int feature in present)
+            Add(feature);
+
+        foreach (int feature in clause.PositiveLiterals)
+            Add(feature);
+
+        foreach (int feature in clause.NegativeLiterals)
+            Add(feature);
+
+        foreach (int feature in _candidateFeatures)
+        {
+            if (!vector[feature])
+                Add(feature);
+        }
+
+        return _scope;
     }
 
     private static void IncrementFailingState(
@@ -984,6 +1118,10 @@ public sealed class FuzzyPatternTsetlinClassifier : IExplainableTextClassifier
         _featuresById = Array.Empty<string>();
         _featureIds = new Dictionary<string, int>(StringComparer.Ordinal);
         _documentFrequency = Array.Empty<int>();
+        _candidateFeatures = Array.Empty<int>();
+        _scopeMarks = Array.Empty<int>();
+        _scope.Clear();
+        _scopeMarker = 0;
         _categoryClauses = Array.Empty<Clause[]>();
         _documentCount = 0;
         _trained = false;
@@ -991,7 +1129,7 @@ public sealed class FuzzyPatternTsetlinClassifier : IExplainableTextClassifier
 
     private sealed record RawDocument(string Category, string[] Features);
 
-    private sealed record TrainingItem(int CategoryIndex, bool[] Vector);
+    private sealed record TrainingItem(int CategoryIndex, bool[] Vector, int[] Present);
 
     private sealed class Clause
     {

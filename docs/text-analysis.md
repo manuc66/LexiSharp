@@ -99,6 +99,10 @@ decision tree (0.3223) but below Naive Bayes (0.7573) and the linear classifier 
 not quote a single lucky seed or pick hyperparameters on the test split; use a validation split
 from train and report the seed mean. The trained clauses and options are saved and loaded by
 `ClassificationModelSerializer` (`LoadFuzzyPatternTsetlin` or the generic `Load`).
+`FeedbackCandidateLimit` (default `0`, exhaustive scans) opts into a sparse feedback prototype
+that updates only present features, included literals and the top frequent candidates. On the
+full validation holdout it read 0.3951 ± 0.0741 against 0.4793 ± 0.0355 for the dense default —
+kept for scale experiments only, not enabled by default.
 
 ### Declining to answer
 

@@ -14,7 +14,10 @@
   `ClassificationModelSerializer` (kind 8, feature-space hash verified on load). On the
   deduplicated full 20 Newsgroups split, a 5-seed run of the defaults reads 0.3994 ± 0.0795
   accuracy (Naive Bayes 0.7573, linear 0.8085, greedy tree 0.3223); single-seed figures vary
-  widely (0.2936–0.5062) — experimental, not a competitive replacement.
+  widely (0.2936–0.5062) — experimental, not a competitive replacement. The experimental
+  `FeedbackCandidateLimit` option (default `0`, exhaustive) narrows clause feedback to present
+  features, included literals and top frequent candidates; on the full validation holdout it
+  read 0.3951 ± 0.0741 against 0.4793 ± 0.0355 for the dense default, so it stays opt-in.
 - **`LexiSharp.StaticEmbeddings`, Model2Vec static embeddings in pure managed code.**
   `StaticEmbeddingModel` reads a Model2Vec checkpoint (`model.safetensors` with `F32`, `F16` or
   `I8` embeddings, optional `weights` and `mapping`; `config.json`; `tokenizer.json` or a

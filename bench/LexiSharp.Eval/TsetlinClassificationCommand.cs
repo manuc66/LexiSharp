@@ -77,7 +77,8 @@ internal static class TsetlinClassificationCommand
             CultureInfo.InvariantCulture,
             $"FPTM config: clauses={options.ClausesPerClass}, epochs={options.Epochs}, margin={options.VoteMargin}, " +
             $"specificity={options.Specificity}, L={options.MaxClauseLiterals}, LF={options.MaxFuzzyFailures}, " +
-            $"max-features={options.MaxFeatures}, per-class={options.PerClass}, seeds={string.Join(',', options.Seeds)}"));
+            $"max-features={options.MaxFeatures}, candidate-limit={options.FeedbackCandidateLimit}, " +
+            $"per-class={options.PerClass}, seeds={string.Join(',', options.Seeds)}"));
         Console.WriteLine();
 
         var rows = new List<TsetlinBenchmarkRow>
@@ -127,6 +128,7 @@ internal static class TsetlinClassificationCommand
                 MaxClauseLiterals = options.MaxClauseLiterals,
                 MaxFuzzyFailures = options.MaxFuzzyFailures,
                 MaxFeatures = options.MaxFeatures,
+                FeedbackCandidateLimit = options.FeedbackCandidateLimit,
                 Seed = seed,
             });
 
@@ -306,6 +308,12 @@ internal static class TsetlinClassificationCommand
                     i++;
                     break;
 
+                case "--candidate-limit" when i + 1 < args.Length
+                    && CommandParsing.TryNonNegativeInt(args[i + 1], out int candidateLimit):
+                    options.FeedbackCandidateLimit = candidateLimit;
+                    i++;
+                    break;
+
                 case "--text" when i + 1 < args.Length
                     && CommandParsing.TryTextMode(args[i + 1], out ClassificationTextMode mode):
                     options.TextMode = mode;
@@ -376,6 +384,8 @@ internal static class TsetlinClassificationCommand
         public int MaxFuzzyFailures { get; set; } = 8;
 
         public int MaxFeatures { get; set; } = 512;
+
+        public int FeedbackCandidateLimit { get; set; }
 
         public bool UseTestSplit { get; set; }
 
