@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using LexiSharp.Core;
 using LexiSharp.Hybrid;
 using LexiSharp.Ranking;
@@ -36,8 +37,9 @@ public sealed record VectorIndexEntry(SearchDocument Document, ReadOnlyMemory<fl
 /// <para>
 /// Because embedding computation is async (often remote) while <see cref="ITextSearchEngine"/> is
 /// synchronous, the wrapper methods (<see cref="Add"/>, <see cref="Search"/>, ...) block on the
-/// underlying async work; prefer <see cref="AddAsync"/> and <see cref="SearchAsync"/>. Mutations
-/// are not thread-safe; synchronize externally.
+/// underlying async work; prefer <see cref="AddAsync"/> and <see cref="SearchAsync"/>. Searches
+/// may run concurrently on a built engine; mutations are not thread-safe, so synchronize them
+/// externally and do not mutate while a search is in flight.
 /// </para>
 /// <para>
 /// Vectors are stored as float32 unless <see cref="InMemoryVectorSearchOptions.Quantization"/> asks
@@ -66,8 +68,11 @@ public sealed class InMemoryVectorSearchEngine : ITextSearchEngine, IQuerySyntax
     private readonly bool _quantized;
 
     // Memoized query embeddings, invalidated on every mutation. Bounded: once full it is cleared
-    // rather than evicted entry-by-entry, which keeps the hot path allocation-free.
+    // rather than evicted entry-by-entry, which keeps the hot path allocation-free. Concurrent
+    // searches may share the engine, so every access is taken under this lock; the provider call
+    // itself stays outside it, and a duplicate computation is harmless.
     private readonly Dictionary<string, float[]> _queryEmbeddingCache = new(StringComparer.Ordinal);
+    private readonly object _queryEmbeddingCacheLock = new();
 
     /// <summary>
     /// The same cache addressed by a query slice, so a plain query served from it never becomes a
@@ -286,7 +291,7 @@ public sealed class InMemoryVectorSearchEngine : ITextSearchEngine, IQuerySyntax
         if (!_slotById.Remove(documentId, out int slot))
             return false;
 
-        _queryEmbeddingCache.Clear();
+        InvalidateQueryCache();
 
         _documents.Remove(documentId);
 
@@ -302,7 +307,7 @@ public sealed class InMemoryVectorSearchEngine : ITextSearchEngine, IQuerySyntax
     {
         _documents.Clear();
         _slotById.Clear();
-        _queryEmbeddingCache.Clear();
+        InvalidateQueryCache();
         _slotDocument = Array.Empty<SearchDocument?>();
         _vectorData = Array.Empty<float>();
         _quantizedData = Array.Empty<sbyte>();
@@ -451,7 +456,7 @@ public sealed class InMemoryVectorSearchEngine : ITextSearchEngine, IQuerySyntax
 
         float[] queryVectorArray;
 
-        if (_queryEmbeddingLookup.TryGetValue(query, out var cachedQueryVector))
+        if (TryGetCachedQuery(query, out float[]? cachedQueryVector))
         {
             queryVectorArray = cachedQueryVector;
         }
@@ -465,11 +470,7 @@ public sealed class InMemoryVectorSearchEngine : ITextSearchEngine, IQuerySyntax
                 .GetResult();
 
             queryVectorArray = computed.ToArray();
-
-            if (_queryEmbeddingCache.Count >= QueryEmbeddingCacheCapacity)
-                _queryEmbeddingCache.Clear();
-
-            _queryEmbeddingCache[text] = queryVectorArray;
+            CacheQuery(text, queryVectorArray);
         }
 
         float queryNorm = ValidateQueryVector(queryVectorArray);
@@ -502,7 +503,7 @@ public sealed class InMemoryVectorSearchEngine : ITextSearchEngine, IQuerySyntax
 
         float[] queryVectorArray;
 
-        if (_queryEmbeddingCache.TryGetValue(query, out var cachedQueryVector))
+        if (TryGetCachedQuery(query, out float[]? cachedQueryVector))
         {
             queryVectorArray = cachedQueryVector;
         }
@@ -513,15 +514,34 @@ public sealed class InMemoryVectorSearchEngine : ITextSearchEngine, IQuerySyntax
                 .ConfigureAwait(false);
 
             queryVectorArray = computed.ToArray();
-
-            if (_queryEmbeddingCache.Count >= QueryEmbeddingCacheCapacity)
-                _queryEmbeddingCache.Clear();
-
-            _queryEmbeddingCache[query] = queryVectorArray;
+            CacheQuery(query, queryVectorArray);
         }
 
         float queryNorm = ValidateQueryVector(queryVectorArray);
         return Scan(queryVectorArray, queryNorm, options, default, writeInto: false).AsList();
+    }
+
+    private bool TryGetCachedQuery(ReadOnlySpan<char> query, [NotNullWhen(true)] out float[]? vector)
+    {
+        lock (_queryEmbeddingCacheLock)
+            return _queryEmbeddingLookup.TryGetValue(query, out vector);
+    }
+
+    private void CacheQuery(string query, float[] vector)
+    {
+        lock (_queryEmbeddingCacheLock)
+        {
+            if (_queryEmbeddingCache.Count >= QueryEmbeddingCacheCapacity)
+                _queryEmbeddingCache.Clear();
+
+            _queryEmbeddingCache[query] = vector;
+        }
+    }
+
+    private void InvalidateQueryCache()
+    {
+        lock (_queryEmbeddingCacheLock)
+            _queryEmbeddingCache.Clear();
     }
 
     private float ValidateQueryVector(float[] queryVectorArray)
@@ -690,7 +710,7 @@ public sealed class InMemoryVectorSearchEngine : ITextSearchEngine, IQuerySyntax
             }
         }
 
-        _queryEmbeddingCache.Clear();
+        InvalidateQueryCache();
 
         if (_documents.ContainsKey(document.Id))
             Remove(document.Id);

@@ -34,6 +34,39 @@ public class VectorQueryEmbeddingCacheTests
         Assert.Equal(2, provider.QueryEmbeddingCalls);
     }
 
+    [Fact]
+    public async Task ConcurrentSearches_ShareQueryCacheWithoutCorruption()
+    {
+        var provider = new CountingEmbeddingProvider(8);
+        var engine = new InMemoryVectorSearchEngine(provider);
+        engine.Add(new SearchDocument("d", "hello world oauth token"));
+        engine.Add(new SearchDocument("e", "another document about sessions"));
+
+        // More distinct queries than the cache holds, so the bounded cache clears repeatedly while
+        // other threads read and write it. Before the cache was synchronized this corrupted the
+        // dictionary or threw "operations that change non-concurrent collections".
+        string[] queries = Enumerable.Range(0, 192).Select(i => $"query {i}").ToArray();
+
+        await Task.WhenAll(queries.Select((query, i) => Task.Run(() =>
+        {
+            if (i % 3 == 0)
+            {
+                Span<SearchResult> buffer = new SearchResult[4];
+                engine.SearchInto(query, buffer);
+            }
+            else
+            {
+                Assert.NotNull(engine.Search(query));
+            }
+        })));
+
+        // The cache is still usable afterwards: a repeated query is served from it.
+        int before = provider.QueryEmbeddingCalls;
+        engine.Search("q");
+        engine.Search("q");
+        Assert.Equal(before + 1, provider.QueryEmbeddingCalls);
+    }
+
     private sealed class CountingEmbeddingProvider : IEmbeddingProvider
     {
         private readonly HashingEmbeddingProvider _inner;
