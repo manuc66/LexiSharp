@@ -4,13 +4,17 @@
 
 - **`FuzzyPatternTsetlinClassifier`, an experimental logic-based text classifier.**
   Implements the Fuzzy-Pattern Tsetlin Machine (propositional clauses over Boolean feature
-  presence, fuzzy failure-tolerant clause votes, Tsetlin-automaton Type I/Ib/II feedback with no
-  gradients, one-vs-rest categories, deterministic for a seed). Exposes `Train`, `Predict`,
+  presence, positive and negative clause pairs so category votes can be signed, fuzzy
+  failure-tolerant clause votes, Tsetlin-automaton Type I/Ib/II feedback with no gradients,
+  one-vs-rest categories, deterministic for a seed). Exposes `Train`, `Predict`,
   `PredictBest`, `Explain`, `Clauses` and `Describe`; vocabulary is capped to the
   `FuzzyPatternTsetlinOptions.MaxFeatures` terms most associated with categories by chi-square.
   `FuzzyPatternTsetlinOptions` exposes clauses per class, epochs, vote margin, specificity,
-  clause-size cap, fuzzy tolerance, temperature and seed. Not persisted by
-  `ClassificationModelSerializer` yet.
+  clause-size cap, fuzzy tolerance, temperature and seed. Persisted by
+  `ClassificationModelSerializer` (kind 8, feature-space hash verified on load). On the
+  deduplicated full 20 Newsgroups split, a 5-seed run of the defaults reads 0.3994 ± 0.0795
+  accuracy (Naive Bayes 0.7573, linear 0.8085, greedy tree 0.3223); single-seed figures vary
+  widely (0.2936–0.5062) — experimental, not a competitive replacement.
 - **`LexiSharp.StaticEmbeddings`, Model2Vec static embeddings in pure managed code.**
   `StaticEmbeddingModel` reads a Model2Vec checkpoint (`model.safetensors` with `F32`, `F16` or
   `I8` embeddings, optional `weights` and `mapping`; `config.json`; `tokenizer.json` or a

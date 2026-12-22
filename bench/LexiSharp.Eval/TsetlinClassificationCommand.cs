@@ -1,0 +1,388 @@
+using System.Diagnostics;
+using System.Globalization;
+using LexiSharp.Classification;
+using LexiSharp.Core;
+
+namespace LexiSharp.Eval;
+
+/// <summary>One classifier's measured result on the fixed benchmark split.</summary>
+internal sealed record TsetlinBenchmarkRow(
+    string Name,
+    double Accuracy,
+    double TrainMilliseconds,
+    double PredictMilliseconds);
+
+/// <summary>
+/// The <c>classification-tsetlin</c> verb: a fixed, reproducible comparison of the Fuzzy-Pattern
+/// Tsetlin Machine against Naive Bayes, the linear classifier and the greedy decision tree on
+/// 20 Newsgroups, plus vocabulary-coverage diagnostics and the seed variance of the Tsetlin
+/// machine.
+/// </summary>
+internal static class TsetlinClassificationCommand
+{
+    private static readonly int[] DefaultSeeds = [7, 11, 42, 99, 123];
+
+    public static async Task<int> RunAsync(string[] args)
+    {
+        var options = new CommandOptions();
+
+        if (!TryParse(args, options))
+            return 2;
+
+        ClassificationCorpus corpus = await TwentyNewsgroups.LoadOrDownloadAsync(
+            options.DataBaseDir,
+            limit: null,
+            options.TextMode);
+
+        List<ClassificationDocument> train = TakePerClass(corpus.Train, options.PerClass);
+        List<ClassificationDocument> test;
+        string evaluationLabel;
+
+        if (options.UseTestSplit)
+        {
+            test = TakePerClass(corpus.Test, options.PerClass);
+            evaluationLabel = "official test split (--test)";
+        }
+        else
+        {
+            ClassificationSplit split = ClassificationEvaluation.HoldOut(
+                train,
+                options.ValidationFraction);
+            train = split.Fit.ToList();
+            test = split.Validation.ToList();
+            evaluationLabel = string.Create(
+                CultureInfo.InvariantCulture,
+                $"validation holdout ({options.ValidationFraction:P0} of train, stratified)");
+        }
+
+        if (train.Count == 0 || test.Count == 0)
+        {
+            Console.Error.WriteLine("classification-tsetlin: the selected split is empty.");
+            return 2;
+        }
+
+        Console.WriteLine(string.Create(
+            CultureInfo.InvariantCulture,
+            $"20 Newsgroups ({corpus.Name}): {train.Count} fit, {test.Count} evaluated, {corpus.Categories.Count} categories"));
+        Console.WriteLine($"Evaluation: {evaluationLabel}");
+
+        if (options.UseTestSplit)
+        {
+            Console.WriteLine(
+                "Warning: --test scores the official test split. Choose configuration on the default " +
+                "validation split first; use this only for the final report.");
+        }
+
+        Console.WriteLine(string.Create(
+            CultureInfo.InvariantCulture,
+            $"FPTM config: clauses={options.ClausesPerClass}, epochs={options.Epochs}, margin={options.VoteMargin}, " +
+            $"specificity={options.Specificity}, L={options.MaxClauseLiterals}, LF={options.MaxFuzzyFailures}, " +
+            $"max-features={options.MaxFeatures}, per-class={options.PerClass}, seeds={string.Join(',', options.Seeds)}"));
+        Console.WriteLine();
+
+        var rows = new List<TsetlinBenchmarkRow>
+        {
+            FromMetrics(ClassificationEvaluation.MeasureNaiveBayes(train, test)),
+            FromMetrics(ClassificationEvaluation.MeasureClassifier(
+                "Linear",
+                train,
+                test,
+                () => new LinearClassifier(),
+                confidence: false)),
+            FromMetrics(ClassificationEvaluation.MeasureDecisionTree(
+                train,
+                test,
+                new DecisionTreeOptions
+                {
+                    MaxDepth = 12,
+                    MinDocumentsPerLeaf = 5,
+                    MinDocumentFrequency = 2,
+                })),
+        };
+
+        Console.WriteLine($"{"model",-22} {"accuracy",10} {"train ms",12} {"predict ms",12}");
+        Console.WriteLine(new string('-', 60));
+
+        foreach (TsetlinBenchmarkRow row in rows)
+        {
+            Console.WriteLine(string.Create(
+                CultureInfo.InvariantCulture,
+                $"{row.Name,-22} {row.Accuracy,10:F4} {row.TrainMilliseconds,12:F0} {row.PredictMilliseconds,12:F0}"));
+        }
+
+        double[] accuracies = new double[options.Seeds.Length];
+        var trainMilliseconds = new double[options.Seeds.Length];
+        var predictMilliseconds = new double[options.Seeds.Length];
+        FuzzyPatternTsetlinClassifier? firstModel = null;
+
+        for (int i = 0; i < options.Seeds.Length; i++)
+        {
+            int seed = options.Seeds[i];
+            var model = new FuzzyPatternTsetlinClassifier(options: new FuzzyPatternTsetlinOptions
+            {
+                ClausesPerClass = options.ClausesPerClass,
+                Epochs = options.Epochs,
+                VoteMargin = options.VoteMargin,
+                Specificity = options.Specificity,
+                MaxClauseLiterals = options.MaxClauseLiterals,
+                MaxFuzzyFailures = options.MaxFuzzyFailures,
+                MaxFeatures = options.MaxFeatures,
+                Seed = seed,
+            });
+
+            var watch = Stopwatch.StartNew();
+            model.Train(train.Select(ToDocument));
+            watch.Stop();
+            trainMilliseconds[i] = watch.Elapsed.TotalMilliseconds;
+
+            watch.Restart();
+            int correct = 0;
+
+            foreach (ClassificationDocument document in test)
+            {
+                if (string.Equals(model.PredictBest(document.Text), document.Category, StringComparison.Ordinal))
+                    correct++;
+            }
+
+            watch.Stop();
+            predictMilliseconds[i] = watch.Elapsed.TotalMilliseconds;
+            accuracies[i] = (double)correct / test.Count;
+            firstModel ??= model;
+
+            Console.WriteLine(string.Create(
+                CultureInfo.InvariantCulture,
+                $"FPTM seed {seed,-10} {accuracies[i],10:F4} {trainMilliseconds[i],12:F0} {predictMilliseconds[i],12:F0}"));
+        }
+
+        double mean = accuracies.Average();
+        double standardDeviation = SampleStandardDeviation(accuracies);
+        Console.WriteLine(new string('-', 60));
+        Console.WriteLine(string.Create(
+            CultureInfo.InvariantCulture,
+            $"{"FPTM mean±sd",-22} {mean,10:F4} ± {standardDeviation:F4}"));
+
+        if (firstModel is not null)
+            PrintCoverage(firstModel, train, test);
+
+        return 0;
+    }
+
+    private static void PrintCoverage(
+        FuzzyPatternTsetlinClassifier model,
+        IReadOnlyList<ClassificationDocument> train,
+        IReadOnlyList<ClassificationDocument> test)
+    {
+        var vocabulary = new HashSet<string>(model.Vocabulary, StringComparer.Ordinal);
+        var features = new TextFeatureSource();
+        var counts = test.Select(document =>
+        {
+            IFeatureSet set = features.FeaturesOf(ToDocument(document));
+            int count = 0;
+
+            foreach (string feature in set.Features)
+            {
+                if (set.State(feature) == FeatureState.Present && vocabulary.Contains(feature))
+                    count++;
+            }
+
+            return count;
+        }).ToList();
+
+        double average = counts.Count == 0 ? 0 : counts.Average();
+        int zero = counts.Count(count => count == 0);
+        int min = counts.Count == 0 ? 0 : counts.Min();
+        int max = counts.Count == 0 ? 0 : counts.Max();
+
+        Console.WriteLine();
+        Console.WriteLine(string.Create(
+            CultureInfo.InvariantCulture,
+            $"Coverage: vocabulary={vocabulary.Count}, selected features present per evaluated document " +
+            $"avg={average:F1}, min={min}, max={max}, zero={zero}/{counts.Count} (fit {train.Count})"));
+    }
+
+    private static SearchDocument ToDocument(ClassificationDocument document) =>
+        new(document.Id, document.Text, Category: document.Category);
+
+    private static TsetlinBenchmarkRow FromMetrics(ClassificationMetrics metrics) =>
+        new(
+            metrics.Method,
+            metrics.Accuracy,
+            metrics.TrainTime.TotalMilliseconds,
+            metrics.PredictTime.TotalMilliseconds);
+
+    private static double SampleStandardDeviation(double[] values)
+    {
+        if (values.Length < 2)
+            return 0;
+
+        double mean = values.Average();
+        double sum = 0;
+
+        foreach (double value in values)
+            sum += (value - mean) * (value - mean);
+
+        return Math.Sqrt(sum / (values.Length - 1));
+    }
+
+    private static List<ClassificationDocument> TakePerClass(
+        IReadOnlyList<ClassificationDocument> documents,
+        int perClass)
+    {
+        if (perClass <= 0)
+            return documents.ToList();
+
+        var selected = new List<ClassificationDocument>();
+
+        foreach (var group in documents
+                     .GroupBy(document => document.Category, StringComparer.Ordinal)
+                     .OrderBy(group => group.Key, StringComparer.Ordinal))
+        {
+            selected.AddRange(group
+                .OrderBy(document => document.Id, StringComparer.Ordinal)
+                .Take(perClass));
+        }
+
+        return selected;
+    }
+
+    private static bool TryParse(string[] args, CommandOptions options)
+    {
+        var seeds = new List<int>();
+
+        for (int i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--data" when i + 1 < args.Length:
+                    options.DataBaseDir = args[++i];
+                    break;
+
+                case "--per-class" when i + 1 < args.Length
+                    && CommandParsing.TryNonNegativeInt(args[i + 1], out int perClass):
+                    options.PerClass = perClass;
+                    i++;
+                    break;
+
+                case "--clauses" when i + 1 < args.Length
+                    && CommandParsing.TryPositiveInt(args[i + 1], out int clauses)
+                    && clauses % 2 == 0:
+                    options.ClausesPerClass = clauses;
+                    i++;
+                    break;
+
+                case "--epochs" when i + 1 < args.Length
+                    && CommandParsing.TryPositiveInt(args[i + 1], out int epochs):
+                    options.Epochs = epochs;
+                    i++;
+                    break;
+
+                case "--margin" when i + 1 < args.Length
+                    && CommandParsing.TryPositiveInt(args[i + 1], out int margin):
+                    options.VoteMargin = margin;
+                    i++;
+                    break;
+
+                case "--specificity" when i + 1 < args.Length
+                    && CommandParsing.TryPositiveInt(args[i + 1], out int specificity):
+                    options.Specificity = specificity;
+                    i++;
+                    break;
+
+                case "--max-literals" when i + 1 < args.Length
+                    && CommandParsing.TryPositiveInt(args[i + 1], out int literals):
+                    options.MaxClauseLiterals = literals;
+                    i++;
+                    break;
+
+                case "--max-failures" when i + 1 < args.Length
+                    && CommandParsing.TryPositiveInt(args[i + 1], out int failures):
+                    options.MaxFuzzyFailures = failures;
+                    i++;
+                    break;
+
+                case "--max-features" when i + 1 < args.Length
+                    && CommandParsing.TryPositiveInt(args[i + 1], out int features):
+                    options.MaxFeatures = features;
+                    i++;
+                    break;
+
+                case "--text" when i + 1 < args.Length
+                    && CommandParsing.TryTextMode(args[i + 1], out ClassificationTextMode mode):
+                    options.TextMode = mode;
+                    i++;
+                    break;
+
+                case "--test":
+                    options.UseTestSplit = true;
+                    break;
+
+                case "--validation" when i + 1 < args.Length
+                    && CommandParsing.TryFraction(args[i + 1], out double validationFraction):
+                    options.ValidationFraction = validationFraction;
+                    i++;
+                    break;
+
+                case "--seeds" when i + 1 < args.Length:
+                    i++;
+                    seeds.Clear();
+
+                    foreach (string part in args[i].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                    {
+                        if (!CommandParsing.TryNonNegativeInt(part, out int seed))
+                        {
+                            Console.Error.WriteLine("classification-tsetlin: --seeds expects comma-separated non-negative integers.");
+                            return false;
+                        }
+
+                        seeds.Add(seed);
+                    }
+
+                    if (seeds.Count == 0)
+                    {
+                        Console.Error.WriteLine("classification-tsetlin: --seeds needs at least one seed.");
+                        return false;
+                    }
+
+                    break;
+
+                default:
+                    Console.Error.WriteLine($"classification-tsetlin: unknown or invalid argument '{args[i]}'.");
+                    return false;
+            }
+        }
+
+        if (seeds.Count > 0)
+            options.Seeds = [.. seeds];
+
+        return true;
+    }
+
+    private sealed class CommandOptions
+    {
+        public string DataBaseDir { get; set; } = Path.Combine(AppContext.BaseDirectory, "../../../data");
+
+        public int PerClass { get; set; } = 100;
+
+        public int ClausesPerClass { get; set; } = 32;
+
+        public int Epochs { get; set; } = 20;
+
+        public int VoteMargin { get; set; } = 10;
+
+        public int Specificity { get; set; } = 32;
+
+        public int MaxClauseLiterals { get; set; } = 8;
+
+        public int MaxFuzzyFailures { get; set; } = 8;
+
+        public int MaxFeatures { get; set; } = 512;
+
+        public bool UseTestSplit { get; set; }
+
+        public double ValidationFraction { get; set; } = 0.15;
+
+        public ClassificationTextMode TextMode { get; set; } = ClassificationTextMode.SubjectAndBody;
+
+        public int[] Seeds { get; set; } = DefaultSeeds;
+    }
+}

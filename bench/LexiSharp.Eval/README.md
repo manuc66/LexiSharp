@@ -117,6 +117,12 @@ dotnet run --project bench/LexiSharp.Eval -c Release -- --dataset nfcorpus --no-
 # Naive Bayes, E5 centroids and their blend on 20 Newsgroups (needs an E5 ONNX export):
 dotnet run --project bench/LexiSharp.Eval -c Release -- classification-centroid \
   --data /path/to/data --model /path/to/e5-export
+
+# Reproducible FPTM benchmark: validation holdout from train by default (test stays locked),
+# baselines, 5-seed mean±sd, train/predict time and coverage:
+dotnet run --project bench/LexiSharp.Eval -c Release -- classification-tsetlin --per-class 100
+# final report on the official test split, only after choosing the configuration:
+dotnet run --project bench/LexiSharp.Eval -c Release -- classification-tsetlin --per-class 0 --test --seeds 7,11,42,99,123
 ```
 
 - Datasets live under `bench/LexiSharp.Eval/data/<name>/` (gitignored).

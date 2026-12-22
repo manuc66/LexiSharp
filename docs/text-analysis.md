@@ -70,6 +70,36 @@ spell-corrected token can carry less evidence than an exact match by passing
 `WeightedToken`s directly. `Predict`/`PredictBest` accept a set of `excludedCategories` to
 hide hot categories at runtime without retraining (probabilities renormalize over the rest).
 
+### Fuzzy-Pattern Tsetlin Machine
+
+`FuzzyPatternTsetlinClassifier` is an experimental, dependency-free classifier that learns
+propositional clauses with Tsetlin automata instead of gradients (the Fuzzy-Pattern Tsetlin
+Machine of Hnilov, 2025). Each category has positive and negative clauses, so its vote is
+signed and other categories can suppress weak matches; it reads Boolean feature presence, votes
+with fuzzy clause matches,
+supports `Explain` and a readable `Describe()` / `Clauses` view, and trains deterministically for
+a seed:
+
+```csharp
+var tsetlin = new FuzzyPatternTsetlinClassifier();
+tsetlin.Train(trainingDocuments);
+
+string? category = tsetlin.PredictBest("cannot connect to the internet");
+ClassificationExplanation? why = tsetlin.Explain("cannot connect to the internet");
+Console.WriteLine(tsetlin.Describe()); // category clauses as feature AND NOT feature rules
+```
+
+Options control the clause pool (`ClausesPerClass`), epochs, vote margin (`VoteMargin`),
+specificity, clause-size cap, fuzzy failure tolerance, vocabulary cap (`MaxFeatures`, selected by
+chi-square association) and softmax `Temperature`. The defaults are an untuned starting point for
+small corpora, not a 20 Newsgroups leaderboard entry; tune them on your data. A 5-seed run on
+the deduplicated full 20 Newsgroups split (`classification-tsetlin --per-class 0`) reads
+**0.3994 ± 0.0795** accuracy for the defaults (per seed 0.2936–0.5062), above the greedy
+decision tree (0.3223) but below Naive Bayes (0.7573) and the linear classifier (0.8085). Do
+not quote a single lucky seed or pick hyperparameters on the test split; use a validation split
+from train and report the seed mean. The trained clauses and options are saved and loaded by
+`ClassificationModelSerializer` (`LoadFuzzyPatternTsetlin` or the generic `Load`).
+
 ### Declining to answer
 
 `Predict` always returns a distribution — the model has a prior whether or not it has seen the

@@ -123,6 +123,7 @@ public static class Program
         "classification-online" => await OnlineClassificationCommand.RunAsync(args[1..]),
         "classification-knn" => await NearestNeighborClassificationCommand.RunAsync(args[1..]),
         "classification-new-class" => await NewClassClassificationCommand.RunAsync(args[1..]),
+        "classification-tsetlin" => await TsetlinClassificationCommand.RunAsync(args[1..]),
         // The classification lane is a separate verb rather than a flag on the retrieval run: it
         // reads a different corpus format, reports different metrics, and has no query set.
         "classification" => await ClassificationCommand.RunAsync(args[1..]),

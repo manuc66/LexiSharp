@@ -12,8 +12,8 @@ namespace LexiSharp.Classification;
 /// <remarks>
 /// <para>
 /// The format carries the trained state only: the tree structure and its questions, the forest's
-/// trees, or the linear model's coefficients, together with the vocabulary, the prediction options
-/// and both ledgers (corrections and learned tokens). It does not carry the
+/// trees, the linear model's coefficients, or the Fuzzy-Pattern Tsetlin clauses, together with the
+/// vocabulary, the prediction options and, where the model has them, its correction ledgers. It does not carry the
 /// <see cref="IFeatureSource{TItem}"/> or the tokenizer, because a delegate is not data; load with
 /// the same source configuration you trained with. The stored feature-space hash identifies the
 /// vocabulary for your own bookkeeping and is verified on load, so a corrupted file is rejected
@@ -44,6 +44,7 @@ public static class ClassificationModelSerializer
         Centroid = 5,
         NaiveBayes = 6,
         NearestNeighbor = 7,
+        FuzzyPatternTsetlin = 8,
     }
 
     /// <summary>Saves a trained model.</summary>
@@ -98,6 +99,12 @@ public static class ClassificationModelSerializer
     /// <param name="model">The model to save.</param>
     /// <param name="destination">The stream to write to; it is left open.</param>
     public static void Save(NearestNeighborClassifier model, Stream destination) =>
+        Save((ITextClassifier)model, destination);
+
+    /// <summary>Saves a Fuzzy-Pattern Tsetlin model.</summary>
+    /// <param name="model">The model to save.</param>
+    /// <param name="destination">The stream to write to; it is left open.</param>
+    public static void Save(FuzzyPatternTsetlinClassifier model, Stream destination) =>
         Save((ITextClassifier)model, destination);
 
     /// <summary>Loads a model, dispatching on the stored kind.</summary>
@@ -165,6 +172,24 @@ public static class ClassificationModelSerializer
         var nnType = Type.GetType("LexiSharp.Classification.NearestNeighborClassifier, LexiSharp");
         var readMethod = nnType!.GetMethod("ReadState", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
         return (NearestNeighborClassifier)readMethod!.Invoke(null, new object?[] { reader, tokenizer, embeddings })!;
+    }
+
+    /// <summary>Loads a Fuzzy-Pattern Tsetlin model.</summary>
+    /// <param name="source">The stream to read; it is left open.</param>
+    /// <param name="features">The feature source to pair with the loaded state; null means a default <see cref="TextFeatureSource"/>.</param>
+    /// <returns>The loaded model.</returns>
+    public static FuzzyPatternTsetlinClassifier LoadFuzzyPatternTsetlin(
+        Stream source,
+        IFeatureSource<SearchDocument>? features = null)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+
+        using var reader = new BinaryReader(source, Encoding.UTF8, leaveOpen: true);
+        ReadHeader(reader, ModelKind.FuzzyPatternTsetlin, out string hash);
+        var model = FuzzyPatternTsetlinClassifier.ReadState(reader, features);
+        VerifyHash(hash, model.FeatureSpaceHash);
+
+        return model;
     }
 
     /// <summary>Loads a decision tree.</summary>
@@ -276,6 +301,11 @@ public static class ClassificationModelSerializer
                 naiveBayes.WriteState(writer);
                 break;
 
+            case FuzzyPatternTsetlinClassifier tsetlin:
+                WriteHeader(writer, ModelKind.FuzzyPatternTsetlin, tsetlin.FeatureSpaceHash);
+                tsetlin.WriteState(writer);
+                break;
+
             case FusedTextClassifier:
             case BlendTextClassifier:
                 throw new NotSupportedException(
@@ -351,6 +381,11 @@ public static class ClassificationModelSerializer
                     model = (ITextClassifier)readMethod!.Invoke(null, new object?[] { reader, null, embeddings })!;
                     actual = string.Empty;
                 }
+                break;
+
+            case ModelKind.FuzzyPatternTsetlin:
+                model = FuzzyPatternTsetlinClassifier.ReadState(reader, features);
+                actual = ((FuzzyPatternTsetlinClassifier)model).FeatureSpaceHash;
                 break;
 
             default:
