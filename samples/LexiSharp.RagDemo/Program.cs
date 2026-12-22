@@ -25,6 +25,7 @@ string notesDirectory = Path.Combine(AppContext.BaseDirectory, "notes");
 int chunkBudget = 160;
 int budget = 600;
 string? modelDirectory = null;
+string? mode = null;
 var queries = new List<string>();
 
 for (int i = 0; i < args.Length; i++)
@@ -39,6 +40,9 @@ for (int i = 0; i < args.Length; i++)
             break;
         case "--model" when i + 1 < args.Length:
             modelDirectory = args[++i];
+            break;
+        case "--mode" when i + 1 < args.Length:
+            mode = args[++i];
             break;
         case "--budget":
             if (i + 1 >= args.Length || !TryPositive(args[i + 1], out int parsedBudget))
@@ -81,6 +85,26 @@ if (!Directory.Exists(notesDirectory))
     return 1;
 }
 
+// Same convention as `lexisharp search`: lexical by default without a model, hybrid when a
+// model is supplied. Dense and hybrid need the model's vectors, so they require --model.
+string retrievalMode = mode ?? (modelDirectory is null ? "lexical" : "hybrid");
+
+if (retrievalMode is not ("lexical" or "dense" or "hybrid"))
+{
+    await Console.Error.WriteLineAsync($"Unknown --mode '{retrievalMode}'. Valid: lexical, dense, hybrid.");
+    await Console.Error.WriteLineAsync();
+    await Console.Error.WriteLineAsync(Usage());
+    return 1;
+}
+
+if (retrievalMode != "lexical" && modelDirectory is null)
+{
+    await Console.Error.WriteLineAsync($"--mode {retrievalMode} requires --model <dir>.");
+    await Console.Error.WriteLineAsync();
+    await Console.Error.WriteLineAsync(Usage());
+    return 1;
+}
+
 // Stage 1 — load. Front matter becomes fields; the body is the indexed text.
 var documents = MarkdownLoader.LoadDirectory(notesDirectory);
 
@@ -117,9 +141,40 @@ catch (Exception exception) when (
     return 1;
 }
 
-// Stage 3 — index the chunks. BM25 sees chunks, so its statistics are chunk statistics.
-ITextSearchEngine bm25 = new RankedTextSearchEngine(new InMemoryTextIndex(), new Bm25Scorer());
-bm25.Index(chunks);
+// Stage 3 — index the chunks. BM25 sees chunks, so its statistics are chunk statistics. Dense
+// and hybrid add a vector lane over the same chunks: cosine over the embedder's vectors, fused
+// with BM25 by reciprocal rank fusion — the same three lanes `lexisharp search --mode` exposes.
+ITextSearchEngine retrieval;
+string lane;
+
+if (retrievalMode == "lexical")
+{
+    var bm25 = new RankedTextSearchEngine(new InMemoryTextIndex(), new Bm25Scorer());
+    bm25.Index(chunks);
+    retrieval = bm25;
+    lane = "lexical BM25";
+}
+else
+{
+    var dense = new InMemoryVectorSearchEngine(embedder);
+    dense.Index(chunks);
+
+    if (retrievalMode == "dense")
+    {
+        retrieval = dense;
+        lane = $"dense {embedder.GetType().Name}";
+    }
+    else
+    {
+        var bm25 = new RankedTextSearchEngine(new InMemoryTextIndex(), new Bm25Scorer());
+        bm25.Index(chunks);
+        retrieval = new HybridTextSearchEngine(
+            new ITextSearchEngine[] { bm25, dense },
+            new ReciprocalRankFusionMerger(),
+            sourceNames: new[] { "lexical", "semantic" });
+        lane = $"hybrid BM25 + {embedder.GetType().Name} RRF";
+    }
+}
 
 // Stage 4 — diversify with MMR over the chosen vectors. A real pipeline can swap the embedder
 // for its own IEmbeddingProvider; the seam is the same.
@@ -129,7 +184,7 @@ var vectors = chunks.ToDictionary(
     StringComparer.Ordinal);
 
 ITextSearchEngine engine = new RerankedTextSearchEngine(
-    bm25,
+    retrieval,
     new MaximalMarginalRelevanceReranker(vectors, lambda: 0.7),
     maxCandidates: 20);
 
@@ -142,6 +197,7 @@ IContextPacker parentPacker = new ParentExpandingContextPacker(
 
 Console.WriteLine($"Loaded {documents.Count} documents from {notesDirectory}");
 Console.WriteLine($"Indexed {chunks.Count} chunks (chunk budget {chunkBudget} characters)");
+Console.WriteLine($"Retrieval: {lane}");
 Console.WriteLine($"Embeddings: {(embedder is StaticEmbeddingModel model ? model.Name + " " + model.EmbeddingSignature : embedder.GetType().Name)} ({embedder.Dimension} dimensions)");
 
 if (queries.Count == 0)
@@ -203,12 +259,17 @@ static string Usage() =>
     """
     Usage: dotnet run --project samples/LexiSharp.RagDemo [--dir <path>] [--query <text> ...]
            [--budget <characters>] [--chunk-budget <characters>] [--model <dir>]
+           [--mode lexical|dense|hybrid]
 
       --dir <path>            Folder of markdown notes to load (default: the bundled notes/).
       --query <text>          Query to run; repeatable. Default: three demo queries.
       --budget <characters>   Context budget for packing (default: 600).
       --chunk-budget <chars>  Chunk budget for SentenceTextChunker (default: 160).
-      --model <dir>           Model2Vec checkpoint folder for MMR vectors (default: hashing vectors).
+      --model <dir>           Model2Vec checkpoint folder for retrieval and MMR vectors
+                              (default: hashing vectors for MMR; lexical retrieval only).
+      --mode <mode>           Retrieval lane: lexical (BM25), dense (vectors), or hybrid
+                              (BM25 + vectors by RRF, requires --model). Default: lexical
+                              without --model, hybrid with it.
 
-    Web requests: none. BM25 retrieval, MMR, character budgets; no model is downloaded.
+    Web requests: none. BM25/dense/hybrid retrieval, MMR, character budgets; no model download.
     """;

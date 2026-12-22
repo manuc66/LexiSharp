@@ -87,7 +87,7 @@ keeps its model-free default when the option is omitted. No checkpoint is bundle
 | `lexisharp mcp` | `--model <dir>` | adds the semantic lane, `search` hybrid/weighted, `similar`, and per-lane `explain` contributions |
 | `lexisharp benchmark` | `--model <dir>` | enables the `static` (`Dense <provider>`) and `hybrid-static` (`Hybrid BM25+<provider> RRF`) configurations, built through `BenchmarkConfig.Dense`/`HybridDense` |
 | `bench/LexiSharp.Eval` | `--static-model <dir>` | adds the `Dense <provider>` and `Hybrid BM25+<provider> RRF` rows next to the BM25/BEIR rows, so a static model is measured on the same corpus and qrels |
-| `samples/LexiSharp.RagDemo` | `--model <dir>` | swaps the deterministic hashing embedder for the static model in the MMR stage; the rest of the pipeline (BM25, packing) is unchanged |
+| `samples/LexiSharp.RagDemo` | `--model <dir>` + `--mode lexical\|dense\|hybrid` | swaps the deterministic hashing embedder for the static model in the MMR stage and adds the dense/hybrid retrieval lanes; default is `lexical` without a model and `hybrid` with one, packing unchanged |
 | `samples/LexiSharp.Demo` | `--model <dir>` | swaps the hashing embedder in the dense, hybrid, MMR and cascade lanes and in the centroid/nearest-neighbour classifiers; `/api/meta` reports the provider name, dimension and signature |
 
 `lexisharp search`, `lexisharp benchmark`, the demos and the evaluation harness all validate the

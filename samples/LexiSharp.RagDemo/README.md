@@ -5,7 +5,8 @@ One runnable pipeline, folder to packed context, with every stage behind its sea
 ```text
 MarkdownLoader.LoadDirectory(notes/)
   -> DocumentChunking.ToSearchDocuments(documents, chunker)   (SentenceTextChunker)
-  -> BM25 over chunks (RankedTextSearchEngine)
+  -> retrieve over chunks: BM25 (RankedTextSearchEngine), dense vectors
+     (InMemoryVectorSearchEngine), or both fused (HybridTextSearchEngine, RRF)
   -> MMR diversity rerank (MaximalMarginalRelevanceReranker over hashing vectors)
   -> pack under a character budget (ContextPacker)
      and, for comparison, expanded to parents (ParentExpandingContextPacker)
@@ -13,10 +14,12 @@ MarkdownLoader.LoadDirectory(notes/)
 
 No download and no network by default: retrieval is BM25, the MMR vectors come from the
 deterministic `HashingEmbeddingProvider`, and budgets are character counts. Pass `--model <dir>`
-with a local Model2Vec checkpoint to switch the MMR vectors to `LexiSharp.StaticEmbeddings`
-(pure managed code, still no network). Swap any stage behind its interface (`ITextChunker`,
-`IEmbeddingProvider`, `IContextPacker`) for a real one — your chunker, your embedder, your token
-counter as `Measure`, your generation model after the pack.
+with a local Model2Vec checkpoint to switch both retrieval and the MMR vectors to
+`LexiSharp.StaticEmbeddings`: `--mode hybrid` (the default with a model) fuses BM25 and the dense
+Cosine lane by Reciprocal Rank Fusion, `--mode dense` uses the embeddings alone, and `--mode
+lexical` keeps BM25 only. Pure managed code, still no network. Swap any stage behind its interface
+(`ITextChunker`, `IEmbeddingProvider`, `IContextPacker`) for a real one — your chunker, your
+embedder, your token counter as `Measure`, your generation model after the pack.
 
 ## Run it
 
@@ -40,8 +43,11 @@ dotnet run --project samples/LexiSharp.RagDemo -- --budget 300 --chunk-budget 80
 - `--query <text>` — repeatable; defaults to three queries over the bundled notes.
 - `--budget <characters>` — packing budget (default 600).
 - `--chunk-budget <characters>` — `SentenceTextChunker` budget (default 160).
-- `--model <dir>` — Model2Vec checkpoint folder for the MMR vectors; omitted, the deterministic
-  hashing embedder is used.
+- `--model <dir>` — Model2Vec checkpoint folder for retrieval and the MMR vectors; omitted, the
+  deterministic hashing embedder is used and retrieval stays lexical.
+- `--mode lexical|dense|hybrid` — retrieval lane: BM25, static embeddings alone, or BM25 + static
+  embeddings by RRF. Defaults to `lexical` without `--model` and `hybrid` with it; `dense` and
+  `hybrid` require `--model`.
 
 ## Reading the stages
 

@@ -35,7 +35,8 @@ testable offline with no model at all.
   WebAssembly. It is optional and wired into the repository's own seams behind an opt-in
   `--model`/`--static-model` directory: `lexisharp search` and `lexisharp mcp` (hybrid RRF),
   `lexisharp benchmark` (`static`, `hybrid-static`), the BEIR harness, and the Rag and server
-  demos. Without the option every one of them keeps its model-free default. See
+  demos (the Rag sample also takes `--mode lexical|dense|hybrid` like the CLI). Without the
+  option every one of them keeps its model-free default. See
   [static embeddings and MCP](static-embeddings.md).
 
 **What is measured here, and what is not.** The BEIR evaluation runs a *real* ONNX model for
