@@ -411,8 +411,9 @@ What that table says:
 
 What it does **not** say:
 
-- the dense and cross-encoder rows are the only ones that use a real model, and both belong
-  to the harness, not to the library. The **dense and fused rows exist on all three corpora**
+- the ONNX dense and cross-encoder rows use a real model that belongs to the harness, not to the
+  library (the static Model2Vec lane below is the one measured through the shipped package). The
+  **dense and fused rows exist on all three corpora**
   (SciFact: 0.655 alone, 0.681/0.686 fused; ArguAna: 0.313 alone, 0.349/0.350 fused), so the
   hybrid payoff is measured three times rather than once. The **cross-encoder** is measured on all
   three, and it pays on one: NFCorpus improves every first stage, SciFact helps query likelihood
@@ -436,6 +437,23 @@ What it does **not** say:
   at **1.0** — `WeightingHelped = false`, so the margin is not the weighting. A tuned **BM25** reads
   0.363 there, so BM25F does beat one on this corpus; on the reference corpus it trails one by 0.011.
   Both are in-sample oracles, and the sign of the comparison is corpus-dependent.
+
+### Static Model2Vec, in-process
+
+`--static-model <dir>` loads a Model2Vec checkpoint through `LexiSharp.StaticEmbeddings` and adds
+`Dense Model2Vec(...)` and `Hybrid BM25+Model2Vec(...) RRF` rows next to the lexical rows. The
+same command was run on the three pinned corpora with `minishlab/potion-base-8M` (Model2Vec(256),
+default analysis, `--no-tuned`, 2026-12-22):
+
+| Corpus | BM25 nDCG@10 | Dense Model2Vec | Hybrid RRF |
+|---|---:|---:|---:|
+| NFCorpus | 0.308 | 0.243 | 0.304 |
+| SciFact | 0.662 | 0.506 | 0.616 |
+| ArguAna | 0.320 | 0.312 | 0.344 |
+
+The dense lane alone trails BM25 on all three; RRF helps ArguAna and is flat or below on the other
+two. The full metric table, command and caveats are in
+[static embeddings](static-embeddings.md#measured-on-the-beir-corpora).
 
 ## The SQL backends, on the same corpora
 

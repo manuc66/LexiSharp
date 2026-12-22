@@ -199,7 +199,8 @@ public sealed class StaticEmbeddingIntegrationsTests
 
         var model = new StaticEmbeddingModel(TinyFixtureDirectory);
         var (results, _, _, _) = Evaluation.Run(
-            corpus, index, topK: 10, limit: null, Tokenizer.Default, tuned: false, staticEmbeddings: model);
+            corpus, index, topK: 10, limit: null, Tokenizer.Default,
+            tuned: false, jobs: 4, staticEmbeddings: model);
 
         string[] names = results.Select(result => result.Name).ToArray();
         Assert.Contains("Dense Model2Vec(4)", names);

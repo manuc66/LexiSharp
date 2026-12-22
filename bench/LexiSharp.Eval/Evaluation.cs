@@ -631,11 +631,30 @@ internal static class Evaluation
             string providerName = staticEmbeddings is ITokenEmbeddingProvider named
                 ? named.Name
                 : staticEmbeddings.GetType().Name;
+
+            // Precompute both sides, exactly as the ONNX dense lane does. The evaluation scores
+            // queries in parallel, and a shared InMemoryVectorSearchEngine caches query vectors in
+            // a plain dictionary; precomputing keeps the static rows free of that mutable cache and
+            // keeps the corpus embedded once per run.
             var staticDocuments = corpus.Documents
-                .Select(document => new SearchDocument(document.Id, CombineTitleAndText(document)))
-                .ToList();
-            var staticEngine = new InMemoryVectorSearchEngine(staticEmbeddings);
-            staticEngine.Index(staticDocuments);
+                .Select(document => staticEmbeddings
+                    .GetTextEmbeddingAsync(CombineTitleAndText(document), EmbeddingUse.Passage)
+                    .GetAwaiter().GetResult()
+                    .ToArray())
+                .ToArray();
+            var staticQueries = new Dictionary<string, float[]>(StringComparer.Ordinal);
+
+            foreach (BeirQuery query in corpus.Queries)
+            {
+                staticQueries[query.Text] = staticEmbeddings
+                    .GetTextEmbeddingAsync(query.Text, EmbeddingUse.Query)
+                    .GetAwaiter().GetResult()
+                    .ToArray();
+            }
+
+            var staticEngine = new DenseTextSearchEngine(
+                corpus,
+                new DenseVectors(staticDocuments, staticQueries, staticEmbeddings.Dimension));
             var bm25 = Ranked(index, new Bm25Scorer(1.5, 0.75), tokenizer);
 
             buildersList.Add(new($"Dense {providerName}", () => staticEngine));

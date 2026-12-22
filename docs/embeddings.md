@@ -40,7 +40,9 @@ testable offline with no model at all.
 
 **What is measured here, and what is not.** The BEIR evaluation runs a *real* ONNX model for
 its dense lane (`multilingual-e5-small`) and reports it next to the lexical engines, so the
-dense path has published numbers. The sparse path is measured from vectors a SPLADE export
+dense path has published numbers; the Model2Vec static lane is measured on the same corpora with
+`potion-base-8M` — it trails BM25 alone and its RRF hybrid helps on ArguAna only, see
+[static embeddings](static-embeddings.md#measured-on-the-beir-corpora). The sparse path is measured from vectors a SPLADE export
 produced offline: the harness loads term weights and runs no model itself, and its rows are
 that producer's. Corpus-derived expansion is **not** an improvement where it has been measured: on the
 reference corpus the `bm25-semantic` lane scores **0.8469** nDCG@5 against plain BM25's

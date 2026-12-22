@@ -106,6 +106,47 @@ the CLI, the server demo and the evaluation harness. A WASM host that wants to l
 checkpoint can still do so behind the same `IEmbeddingProvider` seam once it serves the files to
 the app.
 
+## Measured on the BEIR corpora
+
+`bench/LexiSharp.Eval --static-model <dir>` was run on 2026-12-22 with
+`minishlab/potion-base-8M` (Model2Vec(256), 256 dimensions, signature prefix `657A81AE74B0`),
+default analysis (lowercase, diacritics stripped, no stemming, stop words kept), exponential
+nDCG gains, no tuned rows, and the harness's in-memory corpus index:
+
+```bash
+dotnet run --project bench/LexiSharp.Eval -c Release -- --dataset <name> --no-tuned \
+  --static-model ./models/potion-base-8M
+```
+
+| Corpus | Config | nDCG@10 | MAP@10 | MRR@10 | R@10 |
+|---|---|---:|---:|---:|---:|
+| NFCorpus (323 queries) | BM25 (k1=1.5, b=0.75) | 0.308 | 0.117 | 0.516 | 0.146 |
+| | Dense Model2Vec(256) | 0.243 | 0.076 | 0.437 | 0.108 |
+| | Hybrid BM25+Model2Vec RRF | 0.304 | 0.109 | 0.502 | 0.147 |
+| SciFact (300 queries) | BM25 (k1=1.5, b=0.75) | 0.662 | 0.619 | 0.629 | 0.781 |
+| | Dense Model2Vec(256) | 0.506 | 0.452 | 0.467 | 0.662 |
+| | Hybrid BM25+Model2Vec RRF | 0.616 | 0.558 | 0.569 | 0.782 |
+| ArguAna (1406 queries) | BM25 (k1=1.5, b=0.75) | 0.320 | 0.207 | 0.207 | 0.679 |
+| | Dense Model2Vec(256) | 0.312 | 0.206 | 0.206 | 0.647 |
+| | Hybrid BM25+Model2Vec RRF | 0.344 | 0.226 | 0.226 | 0.717 |
+
+What this says, and what it does not:
+
+- **The static dense lane alone does not replace BM25** on these corpora: it is below BM25 on all
+  three, by 6.5 points nDCG@10 on NFCorpus and 15.6 points on SciFact, and only near it on
+  ArguAna. The package is cheap and runs in-process, but it is a small static model, not a
+  drop-in replacement for a lexical index.
+- **Hybrid RRF pays on ArguAna** (0.320 → 0.344 nDCG@10, R@10 0.679 → 0.717) and is roughly flat
+  on NFCorpus (0.308 → 0.304) and down on SciFact (0.662 → 0.616). This is the same lesson as the
+  rest of the evaluation page: fusion helps where the two lanes disagree, and must be measured
+  on your own corpus rather than assumed.
+- The ONNX `multilingual-e5-small` rows in [the evaluation page](evaluation.md) are higher on
+  SciFact and NFCorpus; Model2Vec trades that quality for a 29 MB checkpoint and no native runtime
+  or download at query time.
+- On NFCorpus the harness flags the default-analysis index as more than 3 % away from the
+  Anserini reference fingerprint, so the rows above are compared **within the same run**; they are
+  not a claim against the published BEIR numbers. The relative ordering is the measurement.
+
 ## The MCP server
 
 ```bash
