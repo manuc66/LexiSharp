@@ -12,14 +12,15 @@
   `FuzzyPatternTsetlinOptions` exposes clauses per class, epochs, vote margin, specificity,
   clause-size cap, fuzzy tolerance, temperature and seed. Persisted by
   `ClassificationModelSerializer` (kind 8, feature-space hash verified on load). On the
-  deduplicated full 20 Newsgroups split, a 5-seed run of the defaults reads 0.3994 ± 0.0795
-  accuracy (Naive Bayes 0.7573, linear 0.8085, greedy tree 0.3223); single-seed figures vary
-  widely (0.2936–0.5062) — experimental, not a competitive replacement. The experimental
-  `FeedbackCandidateLimit` option (default `0`, exhaustive) narrows clause feedback to present
-  features, included literals and top frequent candidates; on the full validation holdout it
-  read 0.3951 ± 0.0741 against 0.4793 ± 0.0355 for the dense default, so it stays opt-in. The
-  validation benchmark reports the probability average over its seed models too: five seeds read
-  0.6288 on the validation holdout against 0.4793 ± 0.0355 single-seed, at five times the cost.
+  full validation holdout (`classification-tsetlin --per-class 0`), a 5-seed run of the
+  defaults reads 0.5056 ± 0.0241 accuracy (Naive Bayes 0.8179, linear 0.8951, greedy tree
+  0.3618); the test split is only read with `--test` on a frozen configuration. Shuffling the
+  non-target category feedback order moved the validation mean from 0.4793 ± 0.0355 to
+  0.5056 ± 0.0241. A probability average of the five seeds reads 0.6488 at five times the cost.
+  The experimental `FeedbackCandidateLimit` option (default `0`, exhaustive) narrows clause
+  feedback to present features, included literals and top frequent candidates; on the full
+  validation holdout it read 0.3498 ± 0.0368 against 0.5056 ± 0.0241 for the dense default, so
+  it stays opt-in.
 - **`LexiSharp.StaticEmbeddings`, Model2Vec static embeddings in pure managed code.**
   `StaticEmbeddingModel` reads a Model2Vec checkpoint (`model.safetensors` with `F32`, `F16` or
   `I8` embeddings, optional `weights` and `mapping`; `config.json`; `tokenizer.json` or a

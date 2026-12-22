@@ -92,19 +92,21 @@ Console.WriteLine(tsetlin.Describe()); // category clauses as feature AND NOT fe
 Options control the clause pool (`ClausesPerClass`), epochs, vote margin (`VoteMargin`),
 specificity, clause-size cap, fuzzy failure tolerance, vocabulary cap (`MaxFeatures`, selected by
 chi-square association) and softmax `Temperature`. The defaults are an untuned starting point for
-small corpora, not a 20 Newsgroups leaderboard entry; tune them on your data. A 5-seed run on
-the deduplicated full 20 Newsgroups split (`classification-tsetlin --per-class 0`) reads
-**0.3994 ± 0.0795** accuracy for the defaults (per seed 0.2936–0.5062), above the greedy
-decision tree (0.3223) but below Naive Bayes (0.7573) and the linear classifier (0.8085). Do
-not quote a single lucky seed or pick hyperparameters on the test split; use a validation split
-from train and report the seed mean. The trained clauses and options are saved and loaded by
-`ClassificationModelSerializer` (`LoadFuzzyPatternTsetlin` or the generic `Load`).
+small corpora, not a 20 Newsgroups leaderboard entry; tune them on your data. On the full
+validation holdout (`classification-tsetlin --per-class 0`) the defaults read
+**0.5056 ± 0.0241** accuracy over five seeds, against Naive Bayes 0.8179, the linear classifier
+0.8951 and the greedy decision tree 0.3618. A probability average of those five seeds reads
+**0.6488** at five times the training cost. Do not quote a single lucky seed or pick
+hyperparameters on the test split; use the default validation split and report the seed mean,
+reserving `--test` for a frozen configuration. The trained clauses and options are saved and
+loaded by `ClassificationModelSerializer` (`LoadFuzzyPatternTsetlin` or the generic `Load`).
 `FeedbackCandidateLimit` (default `0`, exhaustive scans) opts into a sparse feedback prototype
-that updates only present features, included literals and the top frequent candidates. On the
-full validation holdout it read 0.3951 ± 0.0741 against 0.4793 ± 0.0355 for the dense default —
-kept for scale experiments only, not enabled by default. The benchmark also reports a probability
-average over the seed models: on the full validation holdout five seeds read **0.6288** against
-0.4793 ± 0.0355 for a single seed, at five times the training cost (no test split is read).
+that updates only present features, included literals and the top frequent candidates; on the
+full validation holdout it read 0.3498 ± 0.0368 against 0.5056 ± 0.0241 for the dense default,
+so it stays opt-in for scale experiments. Non-target categories are now fed back in shuffled
+order, which moved the single-seed validation mean from 0.4793 ± 0.0355 to 0.5056 ± 0.0241;
+ordering features by chi-square score and making empty clauses vote during feedback both
+regressed and were discarded.
 
 ### Declining to answer
 

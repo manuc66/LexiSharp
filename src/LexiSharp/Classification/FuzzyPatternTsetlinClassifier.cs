@@ -279,17 +279,29 @@ public sealed class FuzzyPatternTsetlinClassifier : IExplainableTextClassifier
             if (_options.Shuffle)
                 Shuffle(order);
 
+            int[] classOrder = new int[Math.Max(0, _categoryClauses.Length - 1)];
+
             foreach (int index in order)
             {
                 TrainingItem item = items[index];
 
                 FeedbackCategory(item.CategoryIndex, positive: true, item.Vector, item.Present);
+                int next = 0;
 
                 for (int c = 0; c < _categoryClauses.Length; c++)
                 {
                     if (c != item.CategoryIndex)
-                        FeedbackCategory(c, positive: false, item.Vector, item.Present);
+                        classOrder[next++] = c;
                 }
+
+                for (int i = classOrder.Length - 1; i > 0; i--)
+                {
+                    int j = _rng.NextInt(i + 1);
+                    (classOrder[i], classOrder[j]) = (classOrder[j], classOrder[i]);
+                }
+
+                for (int i = 0; i < classOrder.Length; i++)
+                    FeedbackCategory(classOrder[i], positive: false, item.Vector, item.Present);
             }
         }
 
