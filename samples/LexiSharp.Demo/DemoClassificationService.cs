@@ -28,7 +28,14 @@ public sealed class DemoClassificationService
     private readonly CorpusDivider _divider;
     private readonly IReadOnlyList<SearchDocument> _documents;
 
-    public DemoClassificationService(DemoCorpusSet corpus, WordSegmentation segmentation)
+    /// <param name="embeddingProvider">
+    /// Optional dense provider for the centroid and nearest-neighbour classifiers. When omitted the
+    /// demo keeps its deterministic hashing embeddings and the lexical nearest neighbour.
+    /// </param>
+    public DemoClassificationService(
+        DemoCorpusSet corpus,
+        WordSegmentation segmentation,
+        IEmbeddingProvider? embeddingProvider = null)
     {
         ArgumentNullException.ThrowIfNull(corpus);
 
@@ -38,7 +45,7 @@ public sealed class DemoClassificationService
             WordSegmentation = segmentation,
         });
 
-        _embeddings = new HashingEmbeddingProvider(256, _tokenizer);
+        _embeddings = embeddingProvider ?? new HashingEmbeddingProvider(256, _tokenizer);
 
         IReadOnlyList<SearchDocument> documents = corpus.Documents;
 
@@ -64,7 +71,11 @@ public sealed class DemoClassificationService
         _centroid = new CentroidClassifier(_embeddings);
         _centroid.Train(documents);
 
-        _nearest = new NearestNeighborClassifier(_tokenizer);
+        // A supplied model also moves nearest-neighbour onto the dense seam; without one the demo
+        // keeps its lexical BM25 neighbour so the two classifiers show different evidence.
+        _nearest = embeddingProvider is null
+            ? new NearestNeighborClassifier(_tokenizer)
+            : new NearestNeighborClassifier(embeddingProvider);
         _nearest.Train(documents);
 
         _blend = new BlendTextClassifier(new[]

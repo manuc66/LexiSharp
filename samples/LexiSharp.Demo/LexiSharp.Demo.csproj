@@ -12,6 +12,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/LexiSharp/LexiSharp.csproj" />
+    <ProjectReference Include="../../src/LexiSharp.StaticEmbeddings/LexiSharp.StaticEmbeddings.csproj" />
   </ItemGroup>
 
   <ItemGroup>

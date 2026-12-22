@@ -17,7 +17,7 @@
     <ToolCommandName>lexisharp</ToolCommandName>
     <PackageId>LexiSharp.Cli</PackageId>
     <Title>LexiSharp.Cli</Title>
-    <Description>Command-line tool for LexiSharp: index a directory into a persistent segment store, search a corpus from the terminal, and run the benchmark, diff and baseline commands. The core library is the LexiSharp package.</Description>
+    <Description>Command-line tool for LexiSharp: index a directory into a persistent segment store, search a corpus from the terminal, serve a corpus over the Model Context Protocol (mcp), and run the benchmark, diff and baseline commands. The core library is the LexiSharp package.</Description>
     <Authors>manu</Authors>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <RepositoryType>git</RepositoryType>
@@ -29,6 +29,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/LexiSharp/LexiSharp.csproj" />
+    <ProjectReference Include="../../src/LexiSharp.StaticEmbeddings/LexiSharp.StaticEmbeddings.csproj" />
     <None Include="README.md" Pack="true" PackagePath="\" />
   </ItemGroup>
 

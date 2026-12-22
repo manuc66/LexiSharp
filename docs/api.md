@@ -277,6 +277,8 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `FeatureSet` | class | `IFeatureSet` | The default IFeatureSet: a set of names with ordinal comparison, optionally with a numeric value attached to some of them. |
 | `FeatureState` | enum | — | What a feature set knows about one feature: it is present, it is known to be absent, or the source could not determine it. A binary question answers no for both… |
 | `FusedTextClassifier` | class | `IIncrementalTextClassifier`, `ITextClassifier` | Blends two text classifiers by probability: (1 - w) · P(first) + w · P(second). |
+| `FuzzyPatternTsetlinClassifier` | class | `IExplainableTextClassifier`, `ITextClassifier` | A Fuzzy-Pattern Tsetlin Machine (FPTM) text classifier: propositional clauses over Boolean features, learned by Tsetlin automata with a fuzzy failure tolerance… |
+| `FuzzyPatternTsetlinOptions` | record | — | Tunable knobs for FuzzyPatternTsetlinClassifier. |
 | `IdfMode` | enum | — | How term evidence is scaled by corpus rarity during classification. Term frequency is always counted from the training corpus; this knob decides whether (and… |
 | `LeadingTokenPrior` | class | `TokenPositionPrior` | A log-prior from the first tokens of a text. |
 | `LinearClassifier` | class | `ITermWeightedClassifier`, `ITextClassifier` | The text convenience over LinearClassifier: a SearchDocument model over Text. |
@@ -327,6 +329,8 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `TokenPosition` | enum | — | Which end of a text a TokenPositionPrior reads. |
 | `TokenPositionPrior` | class | `ITextPriorSource` | A log-prior over categories derived from the tokens at one end of the text: how often a token at that position was seen with each category in the observations,… |
 | `TrailingTokenPrior` | class | `TokenPositionPrior` | A log-prior from the last tokens of a text. |
+| `TsetlinClause` | record | — | A learned Fuzzy-Pattern Tsetlin Machine clause, rendered for inspection. |
+| `TsetlinLiteral` | record | — | One literal of a Tsetlin clause: a feature or its negation. |
 | `UnknownIndicatorSource<TItem>` | class | `IFeatureSource` | Turns every unknown feature into an explicit binary indicator named prefix + feature, so a model that only asks binary questions can learn the difference… |
 | `VocabularyGate` | class | `VocabularyOverlapGate` | Backwards-friendly alias for VocabularyOverlapGate. |
 | `VocabularyOverlapGate` | class | `ITextClassifier` | ITextClassifier decorator that drops categories sharing no token with the query: a model may still return a distribution for an unseen text, and a strong prior… |
@@ -754,4 +758,14 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `PersistentEmbeddingCache` | class | `IDisposable`, `IEmbeddingProvider` | Persists text embeddings on disk, keyed by a hash of the text and role, one file per vector space (provider, model, tokenizer version). It wraps an… |
 | `SentencePieceOnnxTokenizer` | class | `IOnnxTokenizer` | A SentencePiece tokenizer over a checkpoint's sentencepiece.bpe.model (or spiece.model): the tokenizer E5, multilingual MiniLM and most non-BERT encoders… |
 | `SentencePieceOnnxTokenizerOptions` | class | — | Options for SentencePieceOnnxTokenizer: the model decides the pieces, the caller decides the special tokens and the id remapping. |
+
+### `LexiSharp.StaticEmbeddings` package
+
+#### `LexiSharp.StaticEmbeddings`
+
+| Type | Kind | Contracts | What it is |
+| --- | --- | --- | --- |
+| `StaticEmbeddingModel` | class | `IBatchEmbeddingProvider`, `IEmbeddingProvider`, `IEmbeddingSignatureProvider`, `ITokenEmbeddingProvider` | A Model2Vec static embedding model loaded from a checkpoint directory and run in pure managed code: the mean of its token vectors for the text's WordPiece… |
+| `StaticEmbeddingModelOptions` | class | — | Explicit overrides for the settings a Model2Vec checkpoint declares in its config.json. |
+| `StaticEmbeddingTokenizer` | class | — | A pure-BCL WordPiece tokenizer matching the Hugging Face BertTokenizer pipeline used by Model2Vec checkpoints: added special tokens matched literally, BERT… |
 

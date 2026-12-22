@@ -25,7 +25,7 @@ namespace LexiSharp.Tests;
 /// </remarks>
 public class PublicApiBaselineTests
 {
-    /// <summary>The five shipped libraries. The CLI is a tool, not a library surface.</summary>
+    /// <summary>The six shipped libraries. The CLI is a tool, not a library surface.</summary>
     private static readonly string[] ShippedAssemblies =
     [
         "LexiSharp",
@@ -33,6 +33,7 @@ public class PublicApiBaselineTests
         "LexiSharp.MessagePack",
         "LexiSharp.Postgres",
         "LexiSharp.Onnx",
+        "LexiSharp.StaticEmbeddings",
     ];
 
     private const string BaselineRelativePath = "tests/LexiSharp.Tests/PublicApiBaseline.txt";

@@ -3,6 +3,7 @@ using System.Globalization;
 using LexiSharp.Demo;
 using LexiSharp.Linguistics;
 using LexiSharp.Classification;
+using LexiSharp.StaticEmbeddings;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -13,6 +14,7 @@ var builder = WebApplication.CreateBuilder(args);
 string corpusKey = DemoCorpusCatalog.BuiltIn;
 string segmentationName = DemoAnalysis.DefaultName;
 string? dataDirectory = null;
+string? modelDirectory = null;
 
 for (int i = 0; i < args.Length; i++)
 {
@@ -26,6 +28,9 @@ for (int i = 0; i < args.Length; i++)
             break;
         case "--data-dir" when i + 1 < args.Length:
             dataDirectory = args[++i];
+            break;
+        case "--model" when i + 1 < args.Length:
+            modelDirectory = args[++i];
             break;
         case "--help" or "-h":
             Console.WriteLine(Usage());
@@ -55,11 +60,15 @@ catch (DemoOptionException ex)
 var stopwatch = Stopwatch.StartNew();
 DemoSearchService? service = null;
 DemoClassificationService classificationService;
+StaticEmbeddingModel? embeddingModel = null;
 
 try
 {
-    service = new DemoSearchService(corpus, segmentation);
-    classificationService = new DemoClassificationService(corpus, segmentation);
+    if (modelDirectory is not null)
+        embeddingModel = new StaticEmbeddingModel(modelDirectory);
+
+    service = new DemoSearchService(corpus, segmentation, embeddingModel);
+    classificationService = new DemoClassificationService(corpus, segmentation, embeddingModel);
 }
 catch (Exception ex)
 {
@@ -193,6 +202,12 @@ app.MapGet("/api/meta", (DemoSearchService service, DemoCorpusSet active) => Res
         documents = service.SegmentCost.Documents,
         segments = service.SegmentCost.Segments,
     },
+    embeddings = new
+    {
+        name = service.EmbeddingProviderName,
+        dimension = service.EmbeddingDimension,
+        signature = service.EmbeddingSignature,
+    },
     documentCount = service.DocumentCount,
     queries = active.SampleQueries,
 }));
@@ -204,13 +219,16 @@ return 0;
 
 static string Usage() =>
     $"""
-     Usage: dotnet run --project samples/LexiSharp.Demo [--corpus <name>] [--segmentation <name>] [--data-dir <path>]
+     Usage: dotnet run --project samples/LexiSharp.Demo [--corpus <name>] [--segmentation <name>] [--data-dir <path>] [--model <dir>]
 
        --corpus <name>         {DemoCorpusCatalog.BuiltIn} (default), nfcorpus, scifact or arguana.
                                A BEIR corpus is read from the evaluation harness's data directory;
                                the demo does not download it.
        --segmentation <name>   {DemoAnalysis.DefaultName} (default) or flat. {DemoAnalysis.Describe(WordSegmentation.UnicodeWordBoundaries)}.
        --data-dir <path>       Where to look for corpus files instead of searching for them.
+       --model <dir>           Model2Vec checkpoint folder. Replaces the hashing embeddings in the
+                               dense, hybrid, MMR and cascade lanes and in the dense classifiers.
+                               Without it the demo runs entirely model-free.
 
      The demo serves on http://localhost:5000 unless ASPNETCORE_URLS says otherwise.
      """;

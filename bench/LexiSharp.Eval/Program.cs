@@ -6,6 +6,7 @@ using LexiSharp.Indexing;
 using LexiSharp.Linguistics;
 using LexiSharp.Postgres;
 using LexiSharp.Ranking;
+using LexiSharp.StaticEmbeddings;
 
 namespace LexiSharp.Eval;
 
@@ -29,7 +30,10 @@ public static class Program
             return 2;
         }
         catch (Exception exception) when (
-            exception is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+            exception is IOException
+                or UnauthorizedAccessException
+                or System.Text.Json.JsonException
+                or NotSupportedException)
         {
             Console.Error.WriteLine($"Error: {exception.Message}");
             return 1;
@@ -95,9 +99,20 @@ public static class Program
         NdcgGain gain = ParseNdcgGain(options.NdcgGain);
         PrintRunDetails(options, gain);
 
+        StaticEmbeddingModel? staticModel = null;
+
+        if (options.StaticModelDir is not null)
+        {
+            staticModel = new StaticEmbeddingModel(options.StaticModelDir);
+            Console.WriteLine(
+                $"Static embedding model: {staticModel.Name}, {staticModel.Dimension} dimensions, "
+                + $"signature {staticModel.EmbeddingSignature![..12]} — adding a dense and an RRF hybrid row.");
+            Console.WriteLine();
+        }
+
         await RunDatasetsAsync(
             options, datasets, tokenizer, tokenizerOptions, analysisDescription, gain,
-            reranker, backendLane, sparseLane);
+            reranker, backendLane, sparseLane, staticModel);
 
         return 0;
     }
@@ -234,7 +249,8 @@ public static class Program
         NdcgGain gain,
         IReranker? reranker,
         BackendLane? backendLane,
-        SparseLane? sparseLane)
+        SparseLane? sparseLane,
+        StaticEmbeddingModel? staticModel = null)
     {
         foreach (BeirDataset dataset in datasets)
         {
@@ -254,7 +270,7 @@ public static class Program
                 backendLane, options.RerankCacheDir, options.HeldOutFraction, sparseLane, options.Bootstrap,
                 options.BootstrapResamples, options.BootstrapBaseline, options.BootstrapCorrection,
                 options.DiagnoseDocument, options.DiagnoseQuery, options.DiagnoseDepth,
-                options.AnalysisDiff, options.Stem);
+                options.AnalysisDiff, options.Stem, staticModel);
             Console.WriteLine();
         }
     }
@@ -268,6 +284,7 @@ public static class Program
         public int DenseSeq = 256;
         public bool Dense;
         public bool DensePackage;
+        public string? StaticModelDir;
         public bool RerankPackage;
         public bool Tuned = true;
         public bool Rerank;
@@ -493,6 +510,9 @@ public static class Program
                     return true;
                 case "--dense-package":
                     DensePackage = true;
+                    return true;
+                case "--static-model" when i + 1 < args.Length:
+                    StaticModelDir = args[++i];
                     return true;
                 case "--rerank-package":
                     RerankPackage = true;
@@ -1384,7 +1404,7 @@ public static class Program
         bool bootstrap, int bootstrapResamples, string bootstrapBaseline,
         BootstrapCorrection bootstrapCorrection,
         string? diagnoseDocument, string? diagnoseQuery, int? diagnoseDepth,
-        string? analysisDiff, bool stem)
+        string? analysisDiff, bool stem, StaticEmbeddingModel? staticModel = null)
     {
         Console.WriteLine($"== {dataset.Name} ==");
 
@@ -1598,7 +1618,7 @@ public static class Program
             ConfigurationSet configurations = Evaluation.BuildConfigurations(
                 corpus, runIndex, tokenizer, weighting, referenceBm25, saturationConstant,
                 singlePrecision, bm25Va, queryExpansions, queryReweights, hybridNormalizers,
-                spreadAlphas, spreadWindow, denseVectors, reranker, rerankCandidates);
+                spreadAlphas, spreadWindow, denseVectors, reranker, rerankCandidates, staticModel);
 
             Console.WriteLine(
                 "Diagnosis mode: the metrics table is not run — the fixed configurations are probed "
@@ -1629,7 +1649,8 @@ public static class Program
             tuningSearchOptions: tuneSearchOptions
                 ? new SearchOptions(ParseQuerySyntax: parseQuerySyntax)
                 : null,
-            heldOutFraction: heldOutFraction);
+            heldOutFraction: heldOutFraction,
+            staticEmbeddings: staticModel);
 
         foreach (string note in notes)
             Console.WriteLine($"Note: {note}");
@@ -2470,7 +2491,7 @@ public static class Program
     {
         Console.WriteLine("""
             Usage: LexiSharp.Eval [--data <dir>] [--dataset <name|all>] [--top-k <n>] [--limit <n>]
-                     [--no-tuned] [--tune-bm25f] [--bm25va] [--tune-bm25va] [--reweight <list>] [--reweight-mode <mode>] [--reweight-min-terms <n>] [--spread <list>] [--spread-window <n>] [--tune-search-options] [--heldout <share>] [--stem porter] [--dense] [--dense-seq <n>] [--rerank] [--rerank-top <n>]
+                     [--no-tuned] [--tune-bm25f] [--bm25va] [--tune-bm25va] [--reweight <list>] [--reweight-mode <mode>] [--reweight-min-terms <n>] [--spread <list>] [--spread-window <n>] [--tune-search-options] [--heldout <share>] [--stem porter] [--dense] [--dense-seq <n>] [--static-model <dir>] [--rerank] [--rerank-top <n>]
                      [--rerank-cache <dir>]
                      [--diagnose-doc <id>] [--diagnose-query <id>] [--diagnose-depth <n>]
                      [--analysis-diff <analyzer>]
@@ -2657,6 +2678,11 @@ public static class Program
                                 terms) against the reference index, then stop. No scoring, no
                                 network beyond the corpus itself. Answers "did this run index the
                                 same thing?" without spending a retrieval.
+              --static-model <dir>
+                                Load a Model2Vec checkpoint directory with LexiSharp.StaticEmbeddings
+                                and add 'Dense Model2Vec(...)' and 'Hybrid BM25+Model2Vec(...) RRF'
+                                rows. In-process pure managed code, no download; the model is never
+                                shipped with the harness, so the directory is required.
               --dense           Add dense retrieval configs using multilingual-e5-small (ONNX Runtime).
                                 First run downloads the model and encodes corpus+queries on CPU
                                 (threads capped at 4); embeddings are cached for later runs.

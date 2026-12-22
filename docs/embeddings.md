@@ -28,6 +28,15 @@ testable offline with no model at all.
 - **Corpus-derived expansion** — `LexiSharp.Expansion` widens a **document** at index time or
   a **query** at search time with terms learned from your own documents
   (`PmiTermExpander`): pure .NET, no new dependency, no model.
+- **Static embeddings, in pure managed code** — `LexiSharp.StaticEmbeddings` reads a Model2Vec
+  checkpoint (`config.json`, `tokenizer.json` and `model.safetensors`) and implements
+  `IEmbeddingProvider`, `IBatchEmbeddingProvider`, `ITokenEmbeddingProvider` and
+  `IEmbeddingSignatureProvider` with no native library and no GPU, so it runs in-process and in
+  WebAssembly. It is optional and wired into the repository's own seams behind an opt-in
+  `--model`/`--static-model` directory: `lexisharp search` and `lexisharp mcp` (hybrid RRF),
+  `lexisharp benchmark` (`static`, `hybrid-static`), the BEIR harness, and the Rag and server
+  demos. Without the option every one of them keeps its model-free default. See
+  [static embeddings and MCP](static-embeddings.md).
 
 **What is measured here, and what is not.** The BEIR evaluation runs a *real* ONNX model for
 its dense lane (`multilingual-e5-small`) and reports it next to the lexical engines, so the

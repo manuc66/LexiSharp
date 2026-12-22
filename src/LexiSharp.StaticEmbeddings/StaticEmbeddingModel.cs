@@ -1,0 +1,369 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using LexiSharp.Core;
+
+namespace LexiSharp.StaticEmbeddings;
+
+/// <summary>
+/// A Model2Vec static embedding model loaded from a checkpoint directory and run in pure managed
+/// code: the mean of its token vectors for the text's WordPiece tokens, optionally weighted and
+/// L2-normalized.
+/// </summary>
+/// <remarks>
+/// <para>
+/// The package ships <b>no model</b>. A Model2Vec checkpoint is a directory containing
+/// <c>model.safetensors</c>, <c>config.json</c> and <c>tokenizer.json</c> (or <c>vocab.txt</c>).
+/// The reader supports float32, float16 and int8 embedding matrices, plus the optional
+/// <c>weights</c> and <c>mapping</c> tensors of vocabulary-quantized models.
+/// </para>
+/// <para>
+/// Embedding follows the reference Model2Vec algorithm: tokenize with the BERT WordPiece
+/// pipeline, remap token ids through <c>mapping</c> when present, multiply each token vector by
+/// its optional <c>weights</c> entry, sum, divide by the number of tokens (even when weights are
+/// present), then L2-normalize when configured. Unknown tokens are omitted by the tokenizer. The
+/// <see cref="EmbeddingUse"/> role is ignored because static token embeddings are symmetric.
+/// </para>
+/// <para>
+/// The model is immutable after construction and safe for concurrent use. It owns no native
+/// handle, uses no reflection-based serialization and compiles for Native AOT and WebAssembly.
+/// </para>
+/// </remarks>
+public sealed class StaticEmbeddingModel : IBatchEmbeddingProvider, ITokenEmbeddingProvider, IEmbeddingSignatureProvider
+{
+    private readonly float[] _embeddings;
+    private readonly float[]? _weights;
+    private readonly int[]? _mapping;
+    private readonly int _rows;
+
+    /// <summary>Loads a Model2Vec checkpoint directory.</summary>
+    /// <param name="modelDirectory">
+    /// Directory containing <c>model.safetensors</c>, <c>config.json</c> and
+    /// <c>tokenizer.json</c> (or <c>vocab.txt</c>).
+    /// </param>
+    /// <param name="options">Optional overrides for normalization or truncation.</param>
+    /// <exception cref="ArgumentException"><paramref name="modelDirectory"/> is empty.</exception>
+    /// <exception cref="DirectoryNotFoundException">The directory does not exist.</exception>
+    /// <exception cref="FileNotFoundException">A required checkpoint file is missing.</exception>
+    /// <exception cref="InvalidDataException">A checkpoint file is malformed or inconsistent.</exception>
+    /// <exception cref="NotSupportedException">The checkpoint uses a dtype, tokenizer or tensor layout this package does not support.</exception>
+    public StaticEmbeddingModel(string modelDirectory, StaticEmbeddingModelOptions? options = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(modelDirectory);
+
+        if (!Directory.Exists(modelDirectory))
+            throw new DirectoryNotFoundException($"Model directory not found: {Path.GetFullPath(modelDirectory)}");
+
+        string safetensorsPath = Path.Combine(modelDirectory, "model.safetensors");
+        string configPath = Path.Combine(modelDirectory, "config.json");
+
+        if (!File.Exists(safetensorsPath))
+            throw new FileNotFoundException($"Model weights not found: {safetensorsPath}", safetensorsPath);
+
+        if (!File.Exists(configPath))
+            throw new FileNotFoundException($"Model configuration not found: {configPath}", configPath);
+
+        byte[] safetensorsBytes = File.ReadAllBytes(safetensorsPath);
+        byte[] configBytes = File.ReadAllBytes(configPath);
+        SafeTensorsFile tensors = SafeTensorsFile.Parse(safetensorsBytes, safetensorsPath);
+
+        (bool configNormalize, int? configMaxLength) = ReadConfig(configBytes, configPath);
+
+        Normalize = options?.Normalize ?? configNormalize;
+        MaxLength = options?.MaxLength ?? configMaxLength;
+
+        if (MaxLength is <= 0)
+            throw new ArgumentOutOfRangeException(nameof(options), MaxLength, "MaxLength must be positive or null.");
+
+        Tokenizer = StaticEmbeddingTokenizer.FromDirectory(modelDirectory);
+
+        if (!tensors.TryGetTensor("embeddings", out SafeTensorsFile.TensorView embeddingTensor))
+            throw new InvalidDataException($"'{safetensorsPath}' has no 'embeddings' tensor.");
+
+        _embeddings = tensors.ReadEmbeddingFloats(embeddingTensor);
+        _rows = (int)embeddingTensor.Shape[0];
+        Dimension = (int)embeddingTensor.Shape[1];
+
+        _weights = tensors.ReadOptionalVectorFloats("weights");
+        _mapping = tensors.ReadOptionalMapping("mapping", _rows);
+
+        if (_weights is not null && _weights.Length < Tokenizer.VocabularySize)
+        {
+            throw new InvalidDataException(
+                $"The 'weights' tensor has {_weights.Length} entries but the tokenizer vocabulary needs {Tokenizer.VocabularySize}.");
+        }
+
+        if (_mapping is not null && _mapping.Length < Tokenizer.VocabularySize)
+        {
+            throw new InvalidDataException(
+                $"The 'mapping' tensor has {_mapping.Length} entries but the tokenizer vocabulary needs {Tokenizer.VocabularySize}.");
+        }
+
+        if (_mapping is null && _rows != Tokenizer.VocabularySize)
+        {
+            throw new InvalidDataException(
+                $"The embedding matrix has {_rows} rows but the tokenizer vocabulary has {Tokenizer.VocabularySize} tokens; "
+                + "a vocabulary-quantized model needs a 'mapping' tensor.");
+        }
+
+        EmbeddingSignature = ComputeSignature(safetensorsBytes, Tokenizer.Fingerprint, Normalize, MaxLength);
+    }
+
+    /// <inheritdoc />
+    public int Dimension { get; }
+
+    /// <summary>Number of token ids the model's tokenizer can emit.</summary>
+    public int VocabularySize => Tokenizer.VocabularySize;
+
+    /// <summary>Number of vectors stored in the embedding matrix (fewer than the vocabulary after vocabulary quantization).</summary>
+    public int EmbeddedTokenCount => _rows;
+
+    /// <summary>Whether pooled embeddings are L2-normalized.</summary>
+    public bool Normalize { get; }
+
+    /// <summary>Maximum number of tokens kept per text, or <see langword="null"/> when truncation is disabled.</summary>
+    public int? MaxLength { get; }
+
+    /// <summary>Tokenizer loaded alongside the model.</summary>
+    public StaticEmbeddingTokenizer Tokenizer { get; }
+
+    /// <summary>Human-readable model name, e.g. <c>Model2Vec(256)</c>.</summary>
+    public string Name => $"Model2Vec({Dimension})";
+
+    /// <inheritdoc />
+    public string EmbeddingSignature { get; }
+
+    /// <summary>
+    /// Embeds one text synchronously. The role is ignored because static token embeddings are
+    /// symmetric; the result is a zero vector when tokenization yields no known token.
+    /// </summary>
+    /// <param name="text">Text to embed.</param>
+    /// <param name="use">Ignored; present for interface symmetry.</param>
+    /// <returns>One vector of length <see cref="Dimension"/>.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="text"/> is <see langword="null"/>.</exception>
+    public ReadOnlyMemory<float> GetEmbedding(string text, EmbeddingUse use = EmbeddingUse.Passage)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        _ = use;
+
+        IReadOnlyList<int> ids = Tokenizer.Tokenize(text, MaxLength);
+        var vector = new float[Dimension];
+
+        if (ids.Count == 0)
+            return vector;
+
+        for (int i = 0; i < ids.Count; i++)
+        {
+            int tokenId = ids[i];
+            int row = ResolveRow(tokenId);
+            float weight = _weights is null ? 1f : GetWeight(tokenId);
+            ReadOnlySpan<float> source = _embeddings.AsSpan(row * Dimension, Dimension);
+
+            for (int j = 0; j < vector.Length; j++)
+                vector[j] += source[j] * weight;
+        }
+
+        float inverseCount = 1f / ids.Count;
+
+        for (int j = 0; j < vector.Length; j++)
+            vector[j] *= inverseCount;
+
+        if (Normalize)
+            NormalizeInPlace(vector);
+
+        return vector;
+    }
+
+    /// <summary>Embeds several texts synchronously, in input order.</summary>
+    /// <param name="texts">Texts to embed; the list is not mutated.</param>
+    /// <param name="use">Ignored; present for interface symmetry.</param>
+    /// <param name="cancellationToken">Checked between texts.</param>
+    /// <returns>One vector per input, in the same order.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="texts"/> is <see langword="null"/> or contains <see langword="null"/>.</exception>
+    public IReadOnlyList<ReadOnlyMemory<float>> GetEmbeddings(
+        IReadOnlyList<string> texts,
+        EmbeddingUse use = EmbeddingUse.Passage,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(texts);
+
+        var results = new ReadOnlyMemory<float>[texts.Count];
+
+        for (int i = 0; i < texts.Count; i++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            results[i] = GetEmbedding(texts[i], use);
+        }
+
+        return results;
+    }
+
+    /// <inheritdoc />
+    public Task<ReadOnlyMemory<float>> GetTextEmbeddingAsync(
+        string text,
+        EmbeddingUse use,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(GetEmbedding(text, use));
+    }
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<ReadOnlyMemory<float>>> GetTextEmbeddingsAsync(
+        IReadOnlyList<string> texts,
+        EmbeddingUse use,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(GetEmbeddings(texts, use, cancellationToken));
+
+    /// <summary>
+    /// Returns the raw transformed vector of each token in the text — remapped through
+    /// <c>mapping</c> and multiplied by <c>weights</c> when present, without pooling or
+    /// normalization. This is the shape <c>MaxSimReranker</c> consumes.
+    /// </summary>
+    /// <param name="text">Text to tokenize.</param>
+    /// <param name="use">Ignored; present for interface symmetry.</param>
+    /// <returns>One vector per known token, in token order; empty when no token is known.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="text"/> is <see langword="null"/>.</exception>
+    public IReadOnlyList<ReadOnlyMemory<float>> GetTokenEmbeddings(string text, EmbeddingUse use)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        _ = use;
+
+        IReadOnlyList<int> ids = Tokenizer.Tokenize(text, MaxLength);
+
+        if (ids.Count == 0)
+            return Array.Empty<ReadOnlyMemory<float>>();
+
+        var vectors = new ReadOnlyMemory<float>[ids.Count];
+
+        for (int i = 0; i < ids.Count; i++)
+        {
+            int tokenId = ids[i];
+            int row = ResolveRow(tokenId);
+
+            if (_weights is null)
+            {
+                vectors[i] = new ReadOnlyMemory<float>(_embeddings, row * Dimension, Dimension);
+            }
+            else
+            {
+                float weight = GetWeight(tokenId);
+                var scaled = new float[Dimension];
+                ReadOnlySpan<float> source = _embeddings.AsSpan(row * Dimension, Dimension);
+
+                for (int j = 0; j < scaled.Length; j++)
+                    scaled[j] = source[j] * weight;
+
+                vectors[i] = scaled;
+            }
+        }
+
+        return vectors;
+    }
+
+    private int ResolveRow(int tokenId)
+    {
+        if (tokenId < 0 || tokenId >= Tokenizer.VocabularySize)
+        {
+            throw new InvalidOperationException(
+                $"Tokenizer emitted token id {tokenId}, outside the vocabulary of {Tokenizer.VocabularySize}.");
+        }
+
+        return _mapping is null ? tokenId : _mapping[tokenId];
+    }
+
+    private float GetWeight(int tokenId)
+    {
+        if (tokenId < 0 || tokenId >= _weights!.Length)
+            throw new InvalidOperationException($"Tokenizer emitted token id {tokenId}, outside the weights tensor.");
+
+        return _weights[tokenId];
+    }
+
+    private static void NormalizeInPlace(float[] vector)
+    {
+        float sum = 0;
+
+        for (int i = 0; i < vector.Length; i++)
+            sum += vector[i] * vector[i];
+
+        float norm = MathF.Sqrt(sum);
+
+        if (norm == 0 || !float.IsFinite(norm))
+            return;
+
+        float scale = 1f / norm;
+
+        for (int i = 0; i < vector.Length; i++)
+            vector[i] *= scale;
+    }
+
+    private static (bool Normalize, int? MaxLength) ReadConfig(byte[] bytes, string path)
+    {
+        using JsonDocument document = JsonFile.Parse(bytes, path);
+        JsonElement root = document.RootElement;
+
+        if (root.ValueKind != JsonValueKind.Object)
+            throw new InvalidDataException($"'{path}' must be a JSON object.");
+
+        bool normalize = false;
+
+        if (root.TryGetProperty("normalize", out JsonElement normalizeElement))
+        {
+            normalize = normalizeElement.ValueKind switch
+            {
+                JsonValueKind.True => true,
+                JsonValueKind.False => false,
+                _ => throw new InvalidDataException($"'{path}' has a non-boolean 'normalize' setting."),
+            };
+        }
+
+        int? maxLength = 512;
+
+        if (root.TryGetProperty("max_length", out JsonElement maxLengthElement))
+        {
+            if (maxLengthElement.ValueKind == JsonValueKind.Null)
+            {
+                maxLength = null;
+            }
+            else if (maxLengthElement.ValueKind == JsonValueKind.Number
+                     && maxLengthElement.TryGetInt32(out int configured))
+            {
+                if (configured <= 0)
+                    throw new InvalidDataException($"'{path}' has a non-positive 'max_length' setting.");
+
+                maxLength = configured;
+            }
+            else
+            {
+                throw new InvalidDataException($"'{path}' has an invalid 'max_length' setting.");
+            }
+        }
+
+        return (normalize, maxLength);
+    }
+
+    private static string ComputeSignature(byte[] safetensorsBytes, string tokenizerFingerprint, bool normalize, int? maxLength)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        hash.AppendData(Encoding.UTF8.GetBytes("lexisharp-static-embeddings-v1\n"));
+
+        byte[] length = Encoding.ASCII.GetBytes(safetensorsBytes.Length.ToString("x8", CultureInfo.InvariantCulture));
+        hash.AppendData(length);
+        hash.AppendData(safetensorsBytes);
+
+        AppendField(hash, tokenizerFingerprint);
+        AppendField(hash, normalize ? "1" : "0");
+        AppendField(hash, maxLength?.ToString(CultureInfo.InvariantCulture) ?? "null");
+
+        return Convert.ToHexString(hash.GetHashAndReset());
+    }
+
+    private static void AppendField(IncrementalHash hash, string value)
+    {
+        byte[] bytes = Encoding.UTF8.GetBytes(value);
+        hash.AppendData(Encoding.ASCII.GetBytes(bytes.Length.ToString("x8", CultureInfo.InvariantCulture)));
+        hash.AppendData(bytes);
+    }
+}

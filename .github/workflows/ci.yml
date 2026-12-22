@@ -235,7 +235,7 @@ jobs:
           # describing yesterday's code without anything failing.
           dotnet build LexiSharp.slnx -c Release
 
-          for project in LexiSharp LexiSharp.AspNetCore LexiSharp.MessagePack LexiSharp.Postgres LexiSharp.Onnx; do
+          for project in LexiSharp LexiSharp.AspNetCore LexiSharp.MessagePack LexiSharp.Postgres LexiSharp.Onnx LexiSharp.StaticEmbeddings; do
             assembly="src/$project/bin/Release/net10.0/$project.dll"
             test -f "$assembly" || { echo "missing $assembly"; exit 1; }
             dotnet run --project bench/LexiSharp.CodeShape -c Release --no-build -- emit \
@@ -252,7 +252,7 @@ jobs:
         # It reads the Release assemblies the step above produced, so it asserts they are there
         # rather than trusting a previous step to have built them.
         run: |
-          for project in LexiSharp LexiSharp.AspNetCore LexiSharp.MessagePack LexiSharp.Postgres LexiSharp.Onnx; do
+          for project in LexiSharp LexiSharp.AspNetCore LexiSharp.MessagePack LexiSharp.Postgres LexiSharp.Onnx LexiSharp.StaticEmbeddings; do
             test -f "src/$project/bin/Release/net10.0/$project.dll" || { echo "missing build of $project"; exit 1; }
           done
 

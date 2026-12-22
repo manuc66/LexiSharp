@@ -126,8 +126,8 @@
 <header>
   <h1>Lexi<span>Sharp</span> · retrieval lab</h1>
   <p class="sub">One corpus, five strategies compared live: plain BM25, corpus-derived semantic expansion,
-    cosine over hashed vectors, reciprocal-rank fusion, and a query-term-overlap rerank — no model, no
-    download. Click any hit to see <em>why</em> it ranked there.</p>
+    cosine over hashed vectors (or a local Model2Vec checkpoint with <code>--model</code>), reciprocal-rank
+    fusion, and a query-term-overlap rerank — no download. Click any hit to see <em>why</em> it ranked there.</p>
 </header>
 
 <div class="tabs" style="display:flex; gap:8px; padding: 0 32px 12px;">
@@ -208,6 +208,7 @@
       <tr><td style="padding:7px 6px;">ASP.NET Core integration</td><td style="padding:7px 6px; color:var(--danger);">no</td><td style="padding:7px 6px; color:var(--muted);">LexiSharp.AspNetCore</td></tr>
       <tr><td style="padding:7px 6px;">MessagePack serialization</td><td style="padding:7px 6px; color:var(--danger);">no</td><td style="padding:7px 6px; color:var(--muted);">LexiSharp.MessagePack</td></tr>
       <tr><td style="padding:7px 6px;">ONNX embeddings / cross-encoder</td><td style="padding:7px 6px; color:var(--danger);">no</td><td style="padding:7px 6px; color:var(--muted);">LexiSharp.Onnx</td></tr>
+      <tr><td style="padding:7px 6px;">Model2Vec static embeddings</td><td style="padding:7px 6px; color:var(--accent-2);">with --model</td><td style="padding:7px 6px; color:var(--muted);">LexiSharp.StaticEmbeddings</td></tr>
       <tr><td style="padding:7px 6px;">BEIR / nDCG / SPLADE evaluation harness</td><td style="padding:7px 6px; color:var(--danger);">no</td><td style="padding:7px 6px; color:var(--muted);">bench/LexiSharp.Eval + docs/evaluation.md</td></tr>
       <tr><td style="padding:7px 6px;">Filters, facets, field scopes, synonyms, fuzzy/prefix</td><td style="padding:7px 6px; color:var(--danger);">partial</td><td style="padding:7px 6px; color:var(--muted);">docs/querying.md</td></tr>
       <tr><td style="padding:7px 6px;">SearchTrace / telemetry / diagnostics</td><td style="padding:7px 6px; color:var(--danger);">partial</td><td style="padding:7px 6px; color:var(--muted);">docs/observability.md</td></tr>
@@ -264,7 +265,10 @@ async function loadMeta() {
     const meta = await getJson("/api/meta");
     const corpus = meta.corpus.label + " · ";
     const analysis = meta.analysis.name + " · ";
-    $("meta").textContent = corpus + analysis + meta.documentCount
+    const embedding = meta.embeddings && meta.embeddings.signature
+      ? meta.embeddings.name + " (" + meta.embeddings.signature.slice(0, 12) + ") · "
+      : "";
+    $("meta").textContent = corpus + analysis + embedding + meta.documentCount
       + " documents indexed · 5 strategies · click a hit to explain its rank";
     // The label is abbreviated, the query is not: an ArguAna query is a whole argument, and a chip
     // carrying several thousand characters is unreadable. The full text stays in data-q, which is

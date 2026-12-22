@@ -13,6 +13,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/LexiSharp/LexiSharp.csproj" />
+    <ProjectReference Include="../../src/LexiSharp.StaticEmbeddings/LexiSharp.StaticEmbeddings.csproj" />
   </ItemGroup>
 
   <!-- The notes are part of the sample, not build inputs: copied beside the executable so the

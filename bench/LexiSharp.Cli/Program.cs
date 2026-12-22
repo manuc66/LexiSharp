@@ -2,19 +2,32 @@ using System.Globalization;
 using System.Text.Json;
 using LexiSharp.Benchmarking;
 using LexiSharp.Core;
+using LexiSharp.Hybrid;
 using LexiSharp.Indexing;
 using LexiSharp.Linguistics;
 using LexiSharp.Ranking;
 using LexiSharp.Sources;
+using LexiSharp.StaticEmbeddings;
 
 namespace LexiSharp.Cli;
 
 public static class Program
 {
     private const string SearchUsage =
-        "Usage: lexisharp search [<dir>] --query <text> [--analyzer default|english] [--top-k <n>]\n"
+        "Usage: lexisharp search [<dir>] --query <text> [--model <dir>] [--mode lexical|dense|hybrid] [--analyzer default|english] [--top-k <n>]\n"
         + "  Search a folder, or the store built in it: <dir> itself when it holds a store, else\n"
-        + "  <dir>/.lexisharp, else <dir> is scanned in memory. <dir> defaults to '.'.\n";
+        + "  <dir>/.lexisharp, else <dir> is scanned in memory. <dir> defaults to '.'.\n"
+        + "  --model loads a Model2Vec checkpoint directory; --mode selects the lane: 'lexical' (BM25),\n"
+        + "  'dense' (static embeddings only) or 'hybrid' (both by reciprocal rank fusion, the default\n"
+        + "  with --model). Without --model only 'lexical' is available.\n";
+
+    private const string McpUsage =
+        "Usage: lexisharp mcp [<dir>] [--model <dir>] [--analyzer default|english] [--top-k <n>]\n"
+        + "  Serve the corpus in <dir> over the Model Context Protocol on stdin/stdout (JSON-RPC 2.0,\n"
+        + "  one message per line). <dir> defaults to '.'. --model loads a Model2Vec checkpoint\n"
+        + "  directory and adds a semantic lane to search plus the 'similar' tool; without it the\n"
+        + "  server is lexical only. --top-k sets the default result count (1-100, default 10).\n"
+        + "  Protocol frames are the only thing written to stdout; diagnostics go to stderr.\n";
 
     private const string Usage =
         "Usage: lexisharp benchmark <corpus-dir> --queries <file> --qrels <file> [options]\n"
@@ -22,7 +35,8 @@ public static class Program
         + "  --qrels <file>       Relevance judgments: TSV 'qid\\tdocid[\\tgrade]', one per line ('#' comments)\n"
         + "  --top-k <n>          Retrieval depth for every metric (default: 10)\n"
         + "  --limit <n>          Cap the number of queries evaluated (default: all)\n"
-        + "  --configs <list>     Comma-separated: bm25, bm25-tuned, tfidf, ql, hybrid, bm25-semantic, bm25f, bm25f-title, bm25f-tuned, bm25-proximity, bm25-proximity-full, bm25-proximity-boost, bm25+, bm25+-tuned, bm25l, bm25l-tuned (default: bm25,tfidf,ql,hybrid,bm25-tuned)\n"
+        + "  --configs <list>     Comma-separated: bm25, bm25-tuned, tfidf, ql, hybrid, bm25-semantic, bm25f, bm25f-title, bm25f-tuned, bm25-proximity, bm25-proximity-full, bm25-proximity-boost, bm25+, bm25+-tuned, bm25l, bm25l-tuned, static, hybrid-static (default: bm25,tfidf,ql,hybrid,bm25-tuned)\n"
+        + "  --model <dir>        Model2Vec checkpoint directory; required by the static and hybrid-static configs\n"
         + "  --metric <name>      Objective the *-tuned configs maximize: precision, recall, f1, ndcg (default: f1)\n"
         + "  --json <path>        Write the results as JSON to this file\n"
         + "  --tie-detail         List every query whose ordering the scores did not decide\n"
@@ -52,6 +66,8 @@ public static class Program
         + "  --help, -h           Show this help\n"
         + "\n"
         + SearchUsage
+        + "\n"
+        + McpUsage
         + "\n"
         + "Usage: lexisharp segment <build|add|remove|commit|search|info> ...\n"
         + "  Build a corpus into a persistent store on disk, change it, and search it. Every\n"
@@ -92,6 +108,7 @@ public static class Program
             // itself rather than sharing the corpus/query/qrels contract the four evaluation commands do.
             "segment" => SegmentCommands.Run(commandArgs),
             "search" => RunSearch(commandArgs),
+            "mcp" => RunMcp(commandArgs),
             _ => RunBenchmark(command, commandArgs),
         };
     }
@@ -103,7 +120,7 @@ public static class Program
         // someone reviews, never a button that accepts whatever the code now does.
         string command = "benchmark";
 
-        if (args.Length > 0 && args[0] is "benchmark" or "diff" or "baseline" or "verify" or "segment" or "search")
+        if (args.Length > 0 && args[0] is "benchmark" or "diff" or "baseline" or "verify" or "segment" or "search" or "mcp")
         {
             command = args[0];
             args = args[1..];
@@ -127,7 +144,7 @@ public static class Program
             foreach (var candidate in new[]
                      {
                          options.CorpusDir, options.QueriesPath, options.QrelsPath, options.JsonPath,
-                         options.OutPath, options.AgainstPath,
+                         options.OutPath, options.AgainstPath, options.ModelDir,
                      })
             {
                 if (candidate is not null)
@@ -158,7 +175,8 @@ public static class Program
             or UnauthorizedAccessException
             or JsonException
             or FormatException
-            or OverflowException;
+            or OverflowException
+            or NotSupportedException;
 
     private static int BenchmarkErrorExitCode(Exception exception) =>
         exception is ArgumentException or FormatException or OverflowException ? 2 : 1;
@@ -167,16 +185,18 @@ public static class Program
     {
         "diff" => RunDiff(
             options.CorpusDir!, options.QueriesPath!, options.QrelsPath!, options.TopK, options.Limit,
-            options.BaselineName!, options.CandidateName!, options.Epsilon, options.TuningMetric),
+            options.BaselineName!, options.CandidateName!, options.Epsilon, options.TuningMetric,
+            options.ModelDir),
         "baseline" => RunBaseline(
             options.CorpusDir!, options.QueriesPath!, options.QrelsPath!, options.TopK, options.Limit,
-            options.ConfigNames, options.OutPath!, options.TuningMetric),
+            options.ConfigNames, options.OutPath!, options.TuningMetric, options.ModelDir),
         "verify" => RunVerify(
             options.CorpusDir!, options.QueriesPath!, options.QrelsPath!, options.TopK, options.Limit,
-            options.ConfigNames, options.AgainstPath!, options.TuningMetric),
+            options.ConfigNames, options.AgainstPath!, options.TuningMetric, options.ModelDir),
         _ => Run(
             options.CorpusDir!, options.QueriesPath!, options.QrelsPath!, options.TopK, options.Limit,
-            options.ConfigNames, options.JsonPath, options.TuningMetric, options.TieDetail),
+            options.ConfigNames, options.JsonPath, options.TuningMetric, options.TieDetail,
+            options.ModelDir),
     };
 
     private sealed class BenchmarkArguments
@@ -189,6 +209,7 @@ public static class Program
         public string? CandidateName;
         public string? OutPath;
         public string? AgainstPath;
+        public string? ModelDir;
         public double Epsilon = 1e-9;
         public int TopK = 10;
         public int? Limit;
@@ -251,6 +272,9 @@ public static class Program
                     return true;
                 case "--configs" when i + 1 < args.Length:
                     ConfigNames = args[++i].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                    return true;
+                case "--model" when i + 1 < args.Length:
+                    ModelDir = args[++i];
                     return true;
                 default:
                     return false;
@@ -364,7 +388,8 @@ public static class Program
         string baselineName,
         string candidateName,
         double epsilon,
-        TuningMetric tuningMetric)
+        TuningMetric tuningMetric,
+        string? modelDir = null)
     {
         using var cts = new CancellationTokenSource();
         Console.CancelKeyPress += (_, eventArgs) =>
@@ -373,7 +398,7 @@ public static class Program
             cts.Cancel();
         };
 
-        var configs = ResolveConfigs([baselineName, candidateName]);
+        var configs = ResolveConfigs([baselineName, candidateName], modelDir: modelDir);
 
         var documents = LoadCorpus(corpusDir);
         var queries = LoadQueries(queriesPath, qrelsPath, limit);
@@ -440,12 +465,13 @@ public static class Program
         int? limit,
         string[] configNames,
         string outPath,
-        TuningMetric tuningMetric)
+        TuningMetric tuningMetric,
+        string? modelDir = null)
     {
         using var cts = new CancellationTokenSource();
         Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
 
-        var configs = ResolveConfigs(configNames, tuningMetric);
+        var configs = ResolveConfigs(configNames, tuningMetric, modelDir);
         var documents = LoadCorpus(corpusDir);
         var queries = LoadQueries(queriesPath, qrelsPath, limit);
 
@@ -498,7 +524,8 @@ public static class Program
         int? limit,
         string[] configNames,
         string againstPath,
-        TuningMetric tuningMetric)
+        TuningMetric tuningMetric,
+        string? modelDir = null)
     {
         if (!File.Exists(againstPath))
         {
@@ -519,7 +546,7 @@ public static class Program
             return 2;
         }
 
-        var configs = ResolveConfigs(configNames, tuningMetric);
+        var configs = ResolveConfigs(configNames, tuningMetric, modelDir);
         var documents = LoadCorpus(corpusDir);
         var queries = LoadQueries(queriesPath, qrelsPath, limit);
 
@@ -572,6 +599,8 @@ public static class Program
         string? target = null;
         string? query = null;
         string? analyzer = null;
+        string? modelDir = null;
+        string? mode = null;
         int topK = 10;
 
         for (int i = 0; i < args.Length; i++)
@@ -583,6 +612,12 @@ public static class Program
                     break;
                 case "--analyzer" when i + 1 < args.Length:
                     analyzer = args[++i];
+                    break;
+                case "--model" when i + 1 < args.Length:
+                    modelDir = args[++i];
+                    break;
+                case "--mode" when i + 1 < args.Length:
+                    mode = args[++i];
                     break;
                 case "--top-k" when i + 1 < args.Length:
                     topK = ParsePositive(args[++i], "--top-k");
@@ -597,6 +632,7 @@ public static class Program
                     else
                     {
                         Console.Error.WriteLine($"Unknown argument: {args[i]}");
+                        Console.Error.WriteLine(SearchUsage);
                         return 2;
                     }
                     break;
@@ -609,9 +645,28 @@ public static class Program
 
         LexiSharp.PathSafety.ThrowIfUnsafe(target, nameof(target));
 
+        if (modelDir is not null)
+            LexiSharp.PathSafety.ThrowIfUnsafe(modelDir, nameof(modelDir));
+
         if (query is null)
         {
             Console.Error.WriteLine("search requires --query <text>.");
+            Console.Error.WriteLine(SearchUsage);
+            return 2;
+        }
+
+        string searchMode = mode ?? (modelDir is null ? "lexical" : "hybrid");
+
+        if (searchMode is not ("lexical" or "dense" or "hybrid"))
+        {
+            Console.Error.WriteLine($"Unknown --mode '{searchMode}'. Valid: lexical, dense, hybrid.");
+            Console.Error.WriteLine(SearchUsage);
+            return 2;
+        }
+
+        if (searchMode != "lexical" && modelDir is null)
+        {
+            Console.Error.WriteLine($"--mode {searchMode} requires --model <dir>.");
             Console.Error.WriteLine(SearchUsage);
             return 2;
         }
@@ -625,6 +680,14 @@ public static class Program
                 Console.Error.WriteLine(
                     "--analyzer is not accepted when the target is a store: the store records the "
                     + "analyzer it was built with, and searching it under another one reads a different index.");
+                return 2;
+            }
+
+            if (modelDir is not null)
+            {
+                Console.Error.WriteLine(
+                    "--model is not accepted when the target is a store: the segment store holds no "
+                    + "document text to embed. Point --model at a folder scan instead.");
                 return 2;
             }
 
@@ -645,26 +708,46 @@ public static class Program
         try
         {
             var documents = LoadCorpus(corpusDir);
-            var tokenizer = analyzerName switch
-            {
-                "default" => Tokenizer.Default,
-                "english" => new Tokenizer(new TokenizerOptions
-                {
-                    Stemmer = new PorterStemmer(),
-                    RemoveStopWords = true,
-                    StopWords = StopWords.EnglishFunction,
-                    KeepSingleCharTerms = true,
-                }),
-                _ => throw new ArgumentException($"Unknown analyzer '{analyzerName}'. Expected 'default' or 'english'."),
-            };
+            var tokenizer = ResolveTokenizer(analyzerName);
 
-            var index = new InMemoryTextIndex(tokenizer);
-            index.Index(documents);
-            var engine = new RankedTextSearchEngine(index, new Bm25Scorer(), tokenizer);
+            ITextSearchEngine engine;
+            string lane;
+
+            if (searchMode == "lexical")
+            {
+                var index = new InMemoryTextIndex(tokenizer);
+                index.Index(documents);
+                engine = new RankedTextSearchEngine(index, new Bm25Scorer(), tokenizer);
+                lane = "lexical only";
+            }
+            else
+            {
+                var model = new StaticEmbeddingModel(modelDir!);
+                var dense = new InMemoryVectorSearchEngine(model);
+                dense.Index(documents);
+
+                if (searchMode == "dense")
+                {
+                    engine = dense;
+                    lane = $"dense {model.Name} ({model.EmbeddingSignature![..12]})";
+                }
+                else
+                {
+                    // Hybrid needs the lexical lane too; dense-only above skips tokenizing the corpus.
+                    var index = new InMemoryTextIndex(tokenizer);
+                    index.Index(documents);
+                    var lexical = new RankedTextSearchEngine(index, new Bm25Scorer(), tokenizer);
+                    engine = new HybridTextSearchEngine(
+                        new ITextSearchEngine[] { lexical, dense },
+                        new ReciprocalRankFusionMerger(),
+                        sourceNames: new[] { "lexical", "semantic" });
+                    lane = $"hybrid BM25 + {model.Name} ({model.EmbeddingSignature![..12]})";
+                }
+            }
 
             var results = engine.Search(query, new SearchOptions(topK));
 
-            Console.WriteLine($"Corpus: {corpusDir} ({documents.Count} documents, analyzer {analyzerName})");
+            Console.WriteLine($"Corpus: {corpusDir} ({documents.Count} documents, analyzer {analyzerName}, {lane})");
             Console.WriteLine($"Query:  {ConsoleText.Line(query, 200)}");
             Console.WriteLine();
 
@@ -683,12 +766,111 @@ public static class Program
             return 0;
         }
         catch (Exception exception) when (
-            exception is IOException or ArgumentException or UnauthorizedAccessException)
+            exception is IOException
+                or ArgumentException
+                or UnauthorizedAccessException
+                or NotSupportedException
+                or JsonException)
         {
             Console.Error.WriteLine($"Error: {exception.Message}");
             return exception is ArgumentException ? 2 : 1;
         }
     }
+
+    private static int RunMcp(string[] args)
+    {
+        string? target = null;
+        string? modelDir = null;
+        string? analyzer = null;
+        int topK = 10;
+
+        for (int i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--model" when i + 1 < args.Length:
+                    modelDir = args[++i];
+                    break;
+                case "--analyzer" when i + 1 < args.Length:
+                    analyzer = args[++i];
+                    break;
+                case "--top-k" when i + 1 < args.Length:
+                    topK = ParsePositive(args[++i], "--top-k");
+                    break;
+                case "--help":
+                case "-h":
+                    Console.WriteLine(McpUsage);
+                    return 0;
+                default:
+                    if (target is null)
+                        target = args[i];
+                    else
+                    {
+                        Console.Error.WriteLine($"Unknown argument: {args[i]}");
+                        Console.Error.WriteLine(McpUsage);
+                        return 2;
+                    }
+                    break;
+            }
+        }
+
+        target ??= ".";
+        LexiSharp.PathSafety.ThrowIfUnsafe(target, nameof(target));
+
+        if (topK > 100)
+        {
+            Console.Error.WriteLine("--top-k must be between 1 and 100.");
+            return 2;
+        }
+
+        string analyzerName = analyzer ?? "default";
+
+        try
+        {
+            var tokenizer = ResolveTokenizer(analyzerName);
+            var documents = LoadCorpus(target);
+            LexiSharp.StaticEmbeddings.StaticEmbeddingModel? model = null;
+
+            if (modelDir is not null)
+            {
+                LexiSharp.PathSafety.ThrowIfUnsafe(modelDir, nameof(modelDir));
+                model = new LexiSharp.StaticEmbeddings.StaticEmbeddingModel(modelDir);
+            }
+
+            var server = new McpServer(documents, tokenizer, analyzerName, model, topK);
+            string lane = model is null
+                ? "lexical only"
+                : $"semantic model {model.Name} ({model.EmbeddingSignature![..12]})";
+            Console.Error.WriteLine(
+                $"lexisharp mcp: {documents.Count} document(s), analyzer {analyzerName}, {lane}");
+            server.Run(Console.OpenStandardInput(), Console.OpenStandardOutput());
+            return 0;
+        }
+        catch (Exception exception) when (
+            exception is IOException
+                or InvalidDataException
+                or ArgumentException
+                or UnauthorizedAccessException
+                or NotSupportedException
+                or JsonException)
+        {
+            Console.Error.WriteLine($"Error: {exception.Message}");
+            return exception is ArgumentException ? 2 : 1;
+        }
+    }
+
+    private static Tokenizer ResolveTokenizer(string analyzerName) => analyzerName switch
+    {
+        "default" => Tokenizer.Default,
+        "english" => new Tokenizer(new TokenizerOptions
+        {
+            Stemmer = new PorterStemmer(),
+            RemoveStopWords = true,
+            StopWords = StopWords.EnglishFunction,
+            KeepSingleCharTerms = true,
+        }),
+        _ => throw new ArgumentException($"Unknown analyzer '{analyzerName}'. Expected 'default' or 'english'."),
+    };
 
     private static int Run(
         string corpusDir,
@@ -699,7 +881,8 @@ public static class Program
         string[] configNames,
         string? jsonPath,
         TuningMetric tuningMetric,
-        bool tieDetail)
+        bool tieDetail,
+        string? modelDir = null)
     {
         using var cts = new CancellationTokenSource();
         Console.CancelKeyPress += (_, eventArgs) =>
@@ -708,7 +891,7 @@ public static class Program
             cts.Cancel();
         };
 
-        var configs = ResolveConfigs(configNames, tuningMetric);
+        var configs = ResolveConfigs(configNames, tuningMetric, modelDir);
 
         var documents = LoadCorpus(corpusDir);
         var queries = LoadQueries(queriesPath, qrelsPath, limit);
@@ -872,14 +1055,27 @@ public static class Program
             StringComparer.Ordinal);
     }
 
-    private static IReadOnlyList<BenchmarkConfig> ResolveConfigs(string[] names, TuningMetric metric = TuningMetric.F1)
+    private static IReadOnlyList<BenchmarkConfig> ResolveConfigs(
+        string[] names, TuningMetric metric = TuningMetric.F1, string? modelDir = null)
     {
         var configs = new List<BenchmarkConfig>(names.Length);
+
+        StaticEmbeddingModel? staticModel = null;
+
+        if (names.Any(name => name is "static" or "hybrid-static"))
+        {
+            if (modelDir is null)
+                throw new ArgumentException("The 'static' and 'hybrid-static' configurations require --model <dir>.");
+
+            staticModel = new StaticEmbeddingModel(modelDir);
+        }
 
         foreach (string name in names)
         {
             configs.Add(name switch
             {
+                "static" => BenchmarkConfig.Dense(staticModel!),
+                "hybrid-static" => BenchmarkConfig.HybridDense(staticModel!),
                 "bm25" => BenchmarkConfig.Bm25(),
                 "bm25-tuned" => BenchmarkConfig.Bm25Tuned(metric: metric),
                 "tfidf" => BenchmarkConfig.TfIdf(),
@@ -905,7 +1101,7 @@ public static class Program
                 // comparable — neither is a held-out number.
                 "bm25+-tuned" => BenchmarkConfig.Bm25PlusTuned(metric: metric),
                 "bm25l-tuned" => BenchmarkConfig.Bm25LTuned(metric: metric),
-                _ => throw new ArgumentException($"Unknown configuration '{name}'. Valid: bm25, bm25-tuned, tfidf, ql, hybrid, bm25-semantic, bm25f, bm25f-title, bm25f-tuned, bm25-proximity, bm25-proximity-full, bm25-proximity-boost, bm25+, bm25+-tuned, bm25l, bm25l-tuned.", nameof(names)),
+                _ => throw new ArgumentException($"Unknown configuration '{name}'. Valid: bm25, bm25-tuned, tfidf, ql, hybrid, bm25-semantic, bm25f, bm25f-title, bm25f-tuned, bm25-proximity, bm25-proximity-full, bm25-proximity-boost, bm25+, bm25+-tuned, bm25l, bm25l-tuned, static, hybrid-static.", nameof(names)),
             });
         }
 

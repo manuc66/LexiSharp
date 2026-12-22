@@ -225,6 +225,62 @@ public sealed record BenchmarkConfig
             new RankedTextSearchEngine(index, new QueryLikelihoodScorer(lambda), tokenizer));
 
     /// <summary>
+    /// Dense retrieval over <paramref name="embeddings"/> with <see cref="InMemoryVectorSearchEngine"/>:
+    /// every corpus document is embedded once when the configuration is built and each query is
+    /// embedded per search.
+    /// </summary>
+    /// <param name="embeddings">Provider supplying the vectors — any <see cref="IEmbeddingProvider"/>.</param>
+    /// <param name="name">Optional display name; defaults to <c>Dense &lt;provider&gt;</c>.</param>
+    public static BenchmarkConfig Dense(IEmbeddingProvider embeddings, string? name = null)
+    {
+        ArgumentNullException.ThrowIfNull(embeddings);
+
+        string label = name ?? $"Dense {ProviderName(embeddings)}";
+
+        return new BenchmarkConfig(label, (index, _, _, _) =>
+        {
+            var engine = new InMemoryVectorSearchEngine(embeddings);
+            engine.Index(index.Documents);
+            return engine;
+        });
+    }
+
+    /// <summary>
+    /// BM25 and dense retrieval over the same corpus, merged by Reciprocal Rank Fusion: the two
+    /// scores are on incomparable scales, so only their ranks are combined.
+    /// </summary>
+    /// <param name="embeddings">Provider supplying the dense vectors.</param>
+    /// <param name="k1">BM25 term-frequency saturation.</param>
+    /// <param name="b">BM25 length normalization.</param>
+    /// <param name="name">Optional display name; defaults to <c>Hybrid BM25+&lt;provider&gt; RRF</c>.</param>
+    public static BenchmarkConfig HybridDense(
+        IEmbeddingProvider embeddings,
+        double k1 = 1.5,
+        double b = 0.75,
+        string? name = null)
+    {
+        ArgumentNullException.ThrowIfNull(embeddings);
+
+        string label = name ?? $"Hybrid BM25+{ProviderName(embeddings)} RRF";
+
+        return new BenchmarkConfig(label, (index, tokenizer, _, k) =>
+        {
+            var dense = new InMemoryVectorSearchEngine(embeddings);
+            dense.Index(index.Documents);
+            var bm25 = new RankedTextSearchEngine(index, new Bm25Scorer(k1, b), tokenizer);
+
+            return new HybridTextSearchEngine(
+                new ITextSearchEngine[] { bm25, dense },
+                new ReciprocalRankFusionMerger(),
+                minCandidatesPerEngine: Math.Max(50, k),
+                sourceNames: new[] { "bm25", "dense" });
+        });
+    }
+
+    private static string ProviderName(IEmbeddingProvider embeddings) =>
+        embeddings is ITokenEmbeddingProvider named ? named.Name : embeddings.GetType().Name;
+
+    /// <summary>
     /// Reciprocal Rank Fusion over one <see cref="RankedTextSearchEngine"/> per scorer, using
     /// the in-memory index shared by every configuration of the run.
     /// </summary>

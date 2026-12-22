@@ -1,5 +1,50 @@
 ## [Unreleased]
 
+### Added
+
+- **`FuzzyPatternTsetlinClassifier`, an experimental logic-based text classifier.**
+  Implements the Fuzzy-Pattern Tsetlin Machine (propositional clauses over Boolean feature
+  presence, fuzzy failure-tolerant clause votes, Tsetlin-automaton Type I/Ib/II feedback with no
+  gradients, one-vs-rest categories, deterministic for a seed). Exposes `Train`, `Predict`,
+  `PredictBest`, `Explain`, `Clauses` and `Describe`; vocabulary is capped to the
+  `FuzzyPatternTsetlinOptions.MaxFeatures` terms most associated with categories by chi-square.
+  `FuzzyPatternTsetlinOptions` exposes clauses per class, epochs, vote margin, specificity,
+  clause-size cap, fuzzy tolerance, temperature and seed. Not persisted by
+  `ClassificationModelSerializer` yet.
+- **`LexiSharp.StaticEmbeddings`, Model2Vec static embeddings in pure managed code.**
+  `StaticEmbeddingModel` reads a Model2Vec checkpoint (`model.safetensors` with `F32`, `F16` or
+  `I8` embeddings, optional `weights` and `mapping`; `config.json`; `tokenizer.json` or a
+  `vocab.txt` fallback) and implements `IEmbeddingProvider`, `IBatchEmbeddingProvider`,
+  `ITokenEmbeddingProvider` and `IEmbeddingSignatureProvider` with no native library, GPU or
+  network call, so it is WebAssembly- and NativeAOT-safe. `StaticEmbeddingTokenizer` reproduces
+  the reference BERT WordPiece pipeline (literal added tokens, BERT normalization including the
+  Unicode `İ` lowercase case, CJK spacing, punctuation isolation, greedy WordPiece,
+  character pre-truncation, token truncation and unknown-token removal). Pooling averages token
+  vectors with optional per-token weights and vocabulary mapping, divides by the token count and
+  L2-normalizes when configured; unknown or empty text yields the zero vector. `StaticEmbeddingModelOptions`
+  overrides `normalize`/`max_length`, and the effective settings and model data feed the
+  `EmbeddingSignature` checked by dense indexes. No model ships in the package.
+- **`lexisharp mcp`, a generic Model Context Protocol server over any local corpus.**
+  `lexisharp mcp [<dir>] [--model <dir>] [--analyzer default|english] [--top-k <n>]` serves the
+  folder over stdin/stdout (newline-delimited JSON-RPC 2.0, diagnostics on stderr) with tools
+  `search`, `fetch`, `explain`, `facets`, `stats` and — when `--model` loads a Model2Vec
+  checkpoint — `similar`. Without a model search is BM25 lexical; with one it is hybrid
+  Reciprocal Rank Fusion over BM25 and the static-embedding dense lane, with per-lane
+  contributions in the structured result. Successful calls return both readable text and
+  snake_case `structuredContent`; protocol and execution errors follow the MCP/JSON-RPC
+  conventions.
+- **Model2Vec wired into the existing retrieval seams.** `BenchmarkConfig.Dense(provider)` and
+  `BenchmarkConfig.HybridDense(provider)` measure any `IEmbeddingProvider` over a corpus with
+  `CorpusBenchmark`. `lexisharp search --model <dir>` fuses BM25 with a static Model2Vec lane by
+  RRF, and `--mode lexical|dense|hybrid` selects BM25 only, static embeddings only (through
+  `InMemoryVectorSearchEngine`), or the default hybrid (refused against a segment store, which
+  holds no document text); `lexisharp benchmark
+  --configs static,hybrid-static --model <dir>` runs the new configurations,
+  `bench/LexiSharp.Eval --static-model <dir>` adds dense and RRF rows to a BEIR run, and the Rag
+  and server demos accept `--model <dir>` to replace their hashing vectors for MMR, dense lanes
+  and dense classifiers while keeping the model-free default. The server demo reports the
+  provider name, dimension and signature in `/api/meta`. No checkpoint is bundled.
+
 ## [1.6.0] — 2026-12-16
 
 ### Added

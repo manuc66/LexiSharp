@@ -20,6 +20,8 @@
          rather than a script that has to be retyped; a default run still never touches Postgres,
          and the tests auto-skip without POSTGRES_TEST_CONNECTION. -->
     <ProjectReference Include="../../src/LexiSharp.Postgres/LexiSharp.Postgres.csproj" />
+    <!-- In-process Model2Vec static embeddings for the static-model lane (pure managed code). -->
+    <ProjectReference Include="../../src/LexiSharp.StaticEmbeddings/LexiSharp.StaticEmbeddings.csproj" />
   </ItemGroup>
 
   <ItemGroup>

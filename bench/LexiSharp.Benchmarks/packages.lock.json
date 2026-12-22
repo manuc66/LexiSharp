@@ -349,10 +349,11 @@
       "lexisharp.eval": {
         "type": "Project",
         "dependencies": {
-          "LexiSharp": "[1.4.0, )",
-          "LexiSharp.MessagePack": "[1.4.0, )",
-          "LexiSharp.Onnx": "[1.4.0, )",
-          "LexiSharp.Postgres": "[1.4.0, )",
+          "LexiSharp": "[1.6.0, )",
+          "LexiSharp.MessagePack": "[1.6.0, )",
+          "LexiSharp.Onnx": "[1.6.0, )",
+          "LexiSharp.Postgres": "[1.6.0, )",
+          "LexiSharp.StaticEmbeddings": "[1.6.0, )",
           "Microsoft.ML.OnnxRuntime": "[1.32.0, )",
           "Microsoft.ML.Tokenizers": "[3.0.0, )"
         }
@@ -360,7 +361,7 @@
       "lexisharp.messagepack": {
         "type": "Project",
         "dependencies": {
-          "LexiSharp": "[1.4.0, )",
+          "LexiSharp": "[1.6.0, )",
           "MessagePack": "[4.1.1, )",
           "MessagePack.LZ4": "[4.1.1, )"
         }
@@ -368,7 +369,7 @@
       "lexisharp.onnx": {
         "type": "Project",
         "dependencies": {
-          "LexiSharp": "[1.4.0, )",
+          "LexiSharp": "[1.6.0, )",
           "Microsoft.ML.OnnxRuntime": "[1.32.0, )",
           "Microsoft.ML.Tokenizers": "[3.0.0, )"
         }
@@ -376,8 +377,14 @@
       "lexisharp.postgres": {
         "type": "Project",
         "dependencies": {
-          "LexiSharp": "[1.4.0, )",
+          "LexiSharp": "[1.6.0, )",
           "Npgsql": "[11.0.0, )"
+        }
+      },
+      "lexisharp.staticembeddings": {
+        "type": "Project",
+        "dependencies": {
+          "LexiSharp": "[1.6.0, )"
         }
       }
     }

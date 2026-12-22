@@ -19,16 +19,20 @@ test and reproduce the numbers.
 | `LexiSharp.Postgres` | PostgreSQL providers: `tsvector`+`unaccent` (lexical), `pgvector` ANN (vector), `pgvector sparsevec` (sparse), `pg_trgm`+`fuzzystrmatch` (fuzzy), `pg_search`/Tantivy (true BM25) |
 | `LexiSharp.MessagePack` | MessagePack (binary) persistence for the in-memory index and the sparse engine |
 | `LexiSharp.AspNetCore` | a minimal-API `GET /search` endpoint over `LexiSharpIndex<T>` |
-| `LexiSharp.Cli` | a .NET tool — `lexisharp search`, `segment build|search|info`, `benchmark`, `diff`, `baseline`, `verify` |
+| `LexiSharp.Onnx` | ONNX Runtime embeddings and cross-encoder reranking (no model shipped) |
+| `LexiSharp.StaticEmbeddings` | Model2Vec static embeddings in pure managed code: WordPiece tokenizer, safetensors reader, mean pooling (no native library, no model shipped) |
+| `LexiSharp.Cli` | a .NET tool — `lexisharp search`, `mcp`, `segment build|search|info`, `benchmark`, `diff`, `baseline`, `verify` |
 
-The four library packages target `net10.0` and are on [nuget.org](https://www.nuget.org/packages/LexiSharp/).
+The six library packages target `net10.0` and are on [nuget.org](https://www.nuget.org/packages/LexiSharp/).
 `LexiSharp.Cli` is a tool rather than a library: it packs the core assembly inside itself, so
 `dotnet tool install -g LexiSharp.Cli` has no other package to resolve.
-The core package has **no** dependency; the others bring their own (MessagePack, Npgsql).
+The core package and `LexiSharp.StaticEmbeddings` have **no** third-party dependency; the others
+bring their own (MessagePack, Npgsql, ONNX Runtime).
 
 ### Native AOT
 
-`LexiSharp` and `LexiSharp.Postgres` carry `IsAotCompatible`, so the trim/AOT analyzers
+`LexiSharp`, `LexiSharp.Postgres`, `LexiSharp.Onnx` and `LexiSharp.StaticEmbeddings` carry
+`IsAotCompatible`, so the trim/AOT analyzers
 (`IL2026`, `IL3050`) are build errors. CI then publishes
 [`tests/LexiSharp.AotSmoke`](https://github.com/manuc66/LexiSharp/tree/main/tests/LexiSharp.AotSmoke)
 with `PublishAot` — ILC over the whole closure — and runs the binary: index, search, and a

@@ -1311,7 +1311,8 @@ dotnet run --project bench/LexiSharp.Cli -c Release -- benchmark ./notes \
   queries), `tfidf`, `ql` (query likelihood), `hybrid` (RRF over BM25 + TF-IDF),
   `bm25+`/`bm25l` (the variants at a fixed `delta`) and `bm25+-tuned`/`bm25l-tuned` (fitted
   on `(k1, b, delta)`), `bm25f`, `bm25f-title`, `bm25f-tuned`, the three `bm25-proximity*`
-  shapes, and `bm25-semantic`.
+  shapes, `bm25-semantic`, and — with `--model <dir>` loading a local Model2Vec checkpoint through
+  `LexiSharp.StaticEmbeddings` — `static` (dense) and `hybrid-static` (BM25 + dense by RRF).
 - `--metric <precision|recall|f1|ndcg>` chooses what every `*-tuned` configuration maximizes.
   The default is `f1`, and **a flat objective makes a tuned row meaningless** — see the tuning
   section above. Pass the metric you intend to report. The objective actually used is echoed in the

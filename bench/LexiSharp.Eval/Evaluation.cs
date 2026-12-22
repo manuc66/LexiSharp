@@ -194,7 +194,8 @@ internal static class Evaluation
         IReadOnlyList<(string Name, IQueryTermWeighter Weighter)>? queryReweights = null,
         IReadOnlyList<IScoreNormalizer>? hybridNormalizers = null,
         IReadOnlyList<double>? spreadAlphas = null,
-        int spreadWindow = 8)
+        int spreadWindow = 8,
+        IEmbeddingProvider? staticEmbeddings = null)
     {
         if (topK < MetricDepth.Cutoff)
         {
@@ -244,7 +245,7 @@ internal static class Evaluation
         ConfigurationSet configurations = BuildConfigurations(
             corpus, index, tokenizer, queryTerms, referenceBm25, saturationConstant, singlePrecision,
             bm25Va, queryExpansions, queryReweights, hybridNormalizers, spreadAlphas, spreadWindow,
-            dense, reranker, rerankCandidates);
+            dense, reranker, rerankCandidates, staticEmbeddings);
 
         bool anyTitle = configurations.AnyTitle;
         bool fieldStatistics = configurations.FieldStatistics;
@@ -414,7 +415,8 @@ internal static class Evaluation
         int spreadWindow,
         DenseVectors? dense,
         IReranker? reranker,
-        int rerankCandidates)
+        int rerankCandidates,
+        IEmbeddingProvider? staticEmbeddings = null)
     {
         // ArguAna carries no title, so a field-weighted configuration there would be the same three
         // rows over again with an inert weight. Say so instead of padding the table.
@@ -622,6 +624,23 @@ internal static class Evaluation
                         new ITextSearchEngine[] { bm25, denseEngine },
                         new WeightedScoreResultMerger(normalizer, 1.0, 1.0))));
             }
+        }
+
+        if (staticEmbeddings is not null)
+        {
+            string providerName = staticEmbeddings is ITokenEmbeddingProvider named
+                ? named.Name
+                : staticEmbeddings.GetType().Name;
+            var staticDocuments = corpus.Documents
+                .Select(document => new SearchDocument(document.Id, CombineTitleAndText(document)))
+                .ToList();
+            var staticEngine = new InMemoryVectorSearchEngine(staticEmbeddings);
+            staticEngine.Index(staticDocuments);
+            var bm25 = Ranked(index, new Bm25Scorer(1.5, 0.75), tokenizer);
+
+            buildersList.Add(new($"Dense {providerName}", () => staticEngine));
+            buildersList.Add(new($"Hybrid BM25+{providerName} RRF", () => new HybridTextSearchEngine(
+                new ITextSearchEngine[] { bm25, staticEngine }, new ReciprocalRankFusionMerger())));
         }
 
         if (reranker is not null)

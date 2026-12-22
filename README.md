@@ -107,9 +107,10 @@ notes, ending in a budgeted, citable context — details in its
 | `LexiSharp` | Core: index, scorers, fusion, reranking, metrics, traces — no dependencies |
 | `LexiSharp.Postgres` | tsvector · BM25 without an extension · pgvector · sparsevec · pg_trgm · pg_search (Tantivy) BM25 |
 | `LexiSharp.Onnx` | Local ONNX embeddings and cross-encoder reranking (no model shipped) |
+| `LexiSharp.StaticEmbeddings` | Model2Vec static embeddings in pure managed code — BCL tokenizer, safetensors reader, mean pooling, WASM-safe (no model shipped) |
 | `LexiSharp.MessagePack` | Binary persistence for the in-memory index |
 | `LexiSharp.AspNetCore` | `GET /search` minimal-API endpoint over `LexiSharpIndex<T>` |
-| `LexiSharp.Cli` | `dotnet tool`: search a directory, build a store, benchmark a config |
+| `LexiSharp.Cli` | `dotnet tool`: search a directory, build a store, serve it over MCP (`lexisharp mcp`), benchmark a config |
 
 Text analysis (lexical similarity, keyword extraction, Naive Bayes, decision tree, ensemble,
 linear classifier): [text analysis →](docs/text-analysis.md).

@@ -79,6 +79,7 @@ dotnet run --project bench/LexiSharp.Eval -c Release -- --dataset arguana --no-t
 dotnet run --project bench/LexiSharp.Eval -c Release -- --dataset fiqa                # FiQA-2018 (not in --dataset all)
 dotnet run --project bench/LexiSharp.Eval -c Release -- --dataset all --no-tuned       # the three pinned datasets
 dotnet run --project bench/LexiSharp.Eval -c Release -- --dense               # add dense retrieval (e5-small)
+dotnet run --project bench/LexiSharp.Eval -c Release -- --static-model ./models/potion-base-8M  # add in-process Model2Vec dense + RRF rows
 dotnet run --project bench/LexiSharp.Eval -c Release -- --rerank              # add cross-encoder reranking (MiniLM)
 dotnet run --project bench/LexiSharp.Eval -c Release -- --rerank-top 50       # rerank depth (default 100)
 dotnet run --project bench/LexiSharp.Eval -c Release -- --tune-bm25f          # fit BM25F's k1/b and the field weights

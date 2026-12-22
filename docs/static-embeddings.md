@@ -1,0 +1,159 @@
+---
+title: Static embeddings and MCP
+nav_order: 18
+description: >-
+  Model2Vec static embeddings in pure managed code, WebAssembly-safe, and a generic
+  MCP search server over any local corpus.
+---
+
+# Static embeddings and MCP
+
+Two companion pieces that add semantic retrieval without a native dependency or a hosted
+service:
+
+- **`LexiSharp.StaticEmbeddings`** reads a [Model2Vec](https://github.com/MinishLab/model2vec)
+  checkpoint and implements the core embedding seams in pure managed code. A Model2Vec model
+  maps each vocabulary token to a small vector and encodes a text as the mean of its token
+  vectors: cheap enough to run inline (including in WebAssembly), with no transformer, no GPU,
+  no native library and no network call.
+- **`lexisharp mcp`** serves any local corpus over the Model Context Protocol on stdin/stdout.
+  Without a model it is a lexical BM25 server; with `--model` it adds the static-embedding
+  semantic lane, hybrid Reciprocal Rank Fusion, and a `similar` tool.
+
+No model ships in the package: download a checkpoint (for example
+`minishlab/potion-base-8M`, MIT) into a local folder and point the library or the CLI at it.
+
+```bash
+dotnet add package LexiSharp.StaticEmbeddings
+```
+
+## Embeddings in code
+
+```csharp
+using LexiSharp.Core;
+using LexiSharp.Indexing;
+using LexiSharp.StaticEmbeddings;
+
+var model = new StaticEmbeddingModel("models/potion-base-8M");
+
+ITextSearchEngine dense = new InMemoryVectorSearchEngine(model);
+dense.Add(new SearchDocument("doc-1", "oauth access token renewal"));
+
+var results = dense.Search("refresh credentials");
+```
+
+`StaticEmbeddingModel` implements `IEmbeddingProvider`, `IBatchEmbeddingProvider`,
+`ITokenEmbeddingProvider` and `IEmbeddingSignatureProvider`, so it plugs into
+`InMemoryVectorSearchEngine`, `HybridTextSearchEngine`, MMR, MaxSim and the dense index
+signature checks the same way any other provider does. `GetTokenEmbeddings` exposes the raw
+per-token rows for MaxSim-style scoring.
+
+It reads:
+
+| File | Contents |
+|---|---|
+| `model.safetensors` | `embeddings` (`F32`, `F16` or `I8`), optional `weights` (`F32`/`F16`) and `mapping` (`I64`/`I32`) |
+| `config.json` | `normalize`, `max_length` |
+| `tokenizer.json` | `BertNormalizer`, `BertPreTokenizer`, `WordPiece`, `added_tokens` |
+| `vocab.txt` | fallback when `tokenizer.json` is absent |
+
+`StaticEmbeddingTokenizer` reproduces the Model2Vec reference pipeline: literal matching of
+added special tokens before normalization, BERT normalization (control-character removal, CJK
+spacing, lowercasing and diacritic stripping, including the `İ` → `i` + combining dot case),
+whitespace and punctuation pre-tokenization, greedy longest-match WordPiece with `##` prefixes,
+character pre-truncation at `max_length × median_token_length`, token truncation, and dropping
+unknown tokens. Pooling weights each token vector, remaps it through `mapping` when present,
+divides by the token count and L2-normalizes when `normalize` is enabled. Text with no known
+tokens yields the zero vector, so every embedding keeps the declared `Dimension`.
+
+`StaticEmbeddingModelOptions` overrides `normalize` or `max_length` from `config.json`; the
+effective settings and model data are folded into `EmbeddingSignature`, so a dense index
+refuses vectors from a different model or configuration. The package uses only the BCL and
+`LexiSharp` and carries `IsAotCompatible`.
+
+The benchmark runner in the core also exposes the two shapes without depending on this package:
+`BenchmarkConfig.Dense(provider)` indexes the corpus with `InMemoryVectorSearchEngine`, and
+`BenchmarkConfig.HybridDense(provider)` fuses BM25 and the provider with Reciprocal Rank Fusion.
+Any `IEmbeddingProvider` works; pass a `StaticEmbeddingModel` for a model-free dense lane.
+
+## Where the repository wires it
+
+The package stays optional; each consumer takes a checkpoint directory on its own command line and
+keeps its model-free default when the option is omitted. No checkpoint is bundled.
+
+| Consumer | Option | What changes |
+|---|---|---|
+| `lexisharp search` | `--model <dir>` + `--mode lexical\|dense\|hybrid` | over a folder scan with a model: `hybrid` (default, BM25 + static embeddings by RRF through `HybridTextSearchEngine`), `dense` (static embeddings alone through `InMemoryVectorSearchEngine`), or `lexical` (BM25 only); refused against a segment store, which has no document text to embed |
+| `lexisharp mcp` | `--model <dir>` | adds the semantic lane, `search` hybrid/weighted, `similar`, and per-lane `explain` contributions |
+| `lexisharp benchmark` | `--model <dir>` | enables the `static` (`Dense <provider>`) and `hybrid-static` (`Hybrid BM25+<provider> RRF`) configurations, built through `BenchmarkConfig.Dense`/`HybridDense` |
+| `bench/LexiSharp.Eval` | `--static-model <dir>` | adds the `Dense <provider>` and `Hybrid BM25+<provider> RRF` rows next to the BM25/BEIR rows, so a static model is measured on the same corpus and qrels |
+| `samples/LexiSharp.RagDemo` | `--model <dir>` | swaps the deterministic hashing embedder for the static model in the MMR stage; the rest of the pipeline (BM25, packing) is unchanged |
+| `samples/LexiSharp.Demo` | `--model <dir>` | swaps the hashing embedder in the dense, hybrid, MMR and cascade lanes and in the centroid/nearest-neighbour classifiers; `/api/meta` reports the provider name, dimension and signature |
+
+`lexisharp search`, `lexisharp benchmark`, the demos and the evaluation harness all validate the
+checkpoint directory before indexing, and report a missing or malformed model as a normal error
+rather than an unhandled exception.
+
+### Why the WebAssembly demo keeps precomputed vectors
+
+`samples/LexiSharp.WasmDemo` ships `wwwroot/embeddings.json` — vectors computed ahead of time —
+and loads it with `HttpClient`. That remains the default and the repository does not embed a
+checkpoint. `StaticEmbeddingModel` reads its checkpoint files from disk (`File.ReadAllBytes`), and
+a Blazor WebAssembly tab has no file system: serving a checkpoint would mean adding a checkpoint to
+the repository and a fetch/byte overload to the loader. Precomputed vectors keep the demo's payload
+small and keep the "no model ships" rule intact, while the in-process Model2Vec path is exercised by
+the CLI, the server demo and the evaluation harness. A WASM host that wants to load its own
+checkpoint can still do so behind the same `IEmbeddingProvider` seam once it serves the files to
+the app.
+
+## The MCP server
+
+```bash
+lexisharp mcp ./docs                                  # lexical (BM25)
+lexisharp mcp ./docs --model ./models/potion-base-8M  # hybrid (BM25 + static embeddings)
+```
+
+The command scans the folder the same way `lexisharp search` does (Markdown and `.txt`, or an
+existing store) and then reads newline-delimited JSON-RPC 2.0 messages from stdin, writing one
+response frame per line to stdout. stdout carries protocol frames only; startup and error
+diagnostics go to stderr. Options:
+
+| Option | Meaning |
+|---|---|
+| `[<dir>]` | corpus directory, default `.` |
+| `--model <dir>` | Model2Vec checkpoint folder; enables the semantic lane and the `similar` tool |
+| `--analyzer default\|english` | lexical tokenizer, default `default` |
+| `--top-k <n>` | default result count when a tool call omits `top_k` (1–100, default 10) |
+
+The server implements `initialize` (protocol version negotiation over `2025-06-18`,
+`2025-03-26` and `2024-11-05`), `ping`, `tools/list` and `tools/call`, and ignores
+notifications. Tools:
+
+| Tool | Arguments | Result |
+|---|---|---|
+| `search` | `query`; optional `top_k`, `max_chars`, `mode` (`hybrid`/`lexical`/`semantic`, only with a model; defaults to hybrid with a model, lexical without) | ranked ids, scores, normalized snippets, metadata fields and — in hybrid mode — per-lane RRF contributions |
+| `fetch` | `id`; optional `max_chars` (no truncation when omitted) | full document text and metadata |
+| `similar` | `id` or `text` (exclusive); optional `top_k`, `max_chars` — only listed with `--model` | dense-only neighbours of a document (itself excluded) or of arbitrary text |
+| `explain` | `id`, `query` | BM25 per-term breakdown (term, tf, df, idf, score) plus the lexical/semantic contributions that placed the document in the hybrid ranking |
+| `facets` | `query`; optional `fields` (defaults to every metadata field in the corpus) | value counts per field over the lexical matches |
+| `stats` | none | corpus size, analyzer, default `top_k`, whether a model is loaded, and its identity/signature |
+
+Every successful tool call returns both a human-readable `content` text block and a
+`structuredContent` object with snake_case keys. Protocol errors use the standard JSON-RPC
+codes (`-32700` parse error, `-32600` invalid request, `-32601` method not found, `-32602`
+invalid params, `-32603` internal error); failures during a tool's execution (for example a
+missing document id) come back as a normal tool result with `isError: true` and an
+`Error: ...` text block.
+
+Example client configuration:
+
+```json
+{
+  "mcpServers": {
+    "lexisharp": {
+      "command": "lexisharp",
+      "args": ["mcp", "./docs", "--model", "./models/potion-base-8M"]
+    }
+  }
+}
+```

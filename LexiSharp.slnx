@@ -12,6 +12,7 @@
     <Project Path="src/LexiSharp.MessagePack/LexiSharp.MessagePack.csproj" />
     <Project Path="src/LexiSharp.Onnx/LexiSharp.Onnx.csproj" />
     <Project Path="src/LexiSharp.Postgres/LexiSharp.Postgres.csproj" />
+    <Project Path="src/LexiSharp.StaticEmbeddings/LexiSharp.StaticEmbeddings.csproj" />
   </Folder>
   <Folder Name="/samples/">
     <Project Path="samples/LexiSharp.Demo/LexiSharp.Demo.csproj" />

@@ -10,6 +10,7 @@ using LexiSharp.Hybrid;
 using LexiSharp.Indexing;
 using LexiSharp.Linguistics;
 using LexiSharp.Ranking;
+using LexiSharp.StaticEmbeddings;
 using System.Linq;
 
 namespace LexiSharp.Demo;
@@ -28,6 +29,10 @@ namespace LexiSharp.Demo;
 public sealed class DemoSearchService : IDisposable
 {
     private readonly ITokenizer _tokenizer;
+    private readonly IEmbeddingProvider _embedder;
+    private readonly string _denseLabel;
+    private readonly string _denseDescription;
+    private readonly string _mmrDescription;
     private readonly IReadOnlyList<DemoCorpusQuery> _evaluationQueries;
     private readonly ISpanTokenizer? _spanTokenizer;
     private readonly LexiSharpIndex<SearchDocument> _lexical;
@@ -75,7 +80,15 @@ public sealed class DemoSearchService : IDisposable
     /// score that weights a term, so a comparison across two segmentations would not be a
     /// comparison of ranking strategies.
     /// </param>
-    public DemoSearchService(DemoCorpusSet corpus, WordSegmentation segmentation)
+    /// <param name="embeddingProvider">
+    /// Optional dense provider. When omitted the demo uses the deterministic hashing embedder so it
+    /// runs with no model; pass a <c>StaticEmbeddingModel</c> or any <c>IEmbeddingProvider</c> to
+    /// replace it for the dense, hybrid, MMR and cascade lanes without touching the rest.
+    /// </param>
+    public DemoSearchService(
+        DemoCorpusSet corpus,
+        WordSegmentation segmentation,
+        IEmbeddingProvider? embeddingProvider = null)
     {
         ArgumentNullException.ThrowIfNull(corpus);
 
@@ -108,8 +121,25 @@ public sealed class DemoSearchService : IDisposable
         _lexical.AddRange(documents);
         _semantic.AddRange(documents);
 
-        // No model: the deterministic hashing provider makes the dense lane work offline.
-        _dense = new InMemoryVectorSearchEngine(new HashingEmbeddingProvider(512, _tokenizer));
+        // No model by default: the deterministic hashing provider makes the dense lane work offline.
+        // A caller that passes a provider (for example StaticEmbeddingModel) swaps only the vectors.
+        _embedder = embeddingProvider ?? new HashingEmbeddingProvider(512, _tokenizer);
+        string providerName = _embedder switch
+        {
+            StaticEmbeddingModel staticModel => staticModel.Name,
+            HashingEmbeddingProvider hashing => hashing.Name,
+            ITokenEmbeddingProvider named => named.Name,
+            _ => _embedder.GetType().Name,
+        };
+        _denseLabel = embeddingProvider is null ? "Dense · hashing embedding" : $"Dense · {providerName}";
+        _denseDescription = embeddingProvider is null
+            ? "cosine over deterministic hashed vectors"
+            : $"cosine over {providerName} embeddings";
+        _mmrDescription = embeddingProvider is null
+            ? "maximal marginal relevance over hashed embeddings"
+            : $"maximal marginal relevance over {providerName} embeddings";
+
+        _dense = new InMemoryVectorSearchEngine(_embedder);
         _dense.Index(documents);
 
         _hybrid = new HybridTextSearchEngine(
@@ -169,11 +199,12 @@ public sealed class DemoSearchService : IDisposable
         var corrector = new KeyboardAwareTermCorrector(vocabulary);
         _reformulate = new ReformulatingTextSearchEngine(_lexical.Engine, corrector, _tokenizer);
 
-        // MMR lane: diversity-aware rerank of the hybrid shortlist.
-        var embeddingProvider = new HashingEmbeddingProvider(256, _tokenizer);
+        // MMR lane: diversity-aware rerank of the hybrid shortlist. Without a supplied provider it
+        // keeps the 256-dimension hashing vectors it has always used.
+        IEmbeddingProvider mmrEmbedder = embeddingProvider ?? new HashingEmbeddingProvider(256, _tokenizer);
         var vectors = documents.ToDictionary(
             d => d.Id,
-            d => embeddingProvider.GetEmbedding(d.Text),
+            d => mmrEmbedder.GetTextEmbeddingAsync(d.Text, EmbeddingUse.Passage).GetAwaiter().GetResult(),
             StringComparer.Ordinal);
         _mmrReranker = new MaximalMarginalRelevanceReranker(vectors, lambda: 0.5, limit: 6);
         _mmr = new RerankedTextSearchEngine(_hybrid, _mmrReranker);
@@ -300,6 +331,22 @@ public sealed class DemoSearchService : IDisposable
     /// <summary>Number of indexed documents.</summary>
     public int DocumentCount => _lexical.Count;
 
+    /// <summary>Vector length of the dense lane's embedder.</summary>
+    public int EmbeddingDimension => _embedder.Dimension;
+
+    /// <summary>Human-readable name of the dense lane's embedder.</summary>
+    public string EmbeddingProviderName => _embedder switch
+    {
+        StaticEmbeddingModel staticModel => staticModel.Name,
+        HashingEmbeddingProvider hashing => hashing.Name,
+        ITokenEmbeddingProvider named => named.Name,
+        _ => _embedder.GetType().Name,
+    };
+
+    /// <summary>Model signature when the embedder publishes one, otherwise <c>null</c>.</summary>
+    public string? EmbeddingSignature =>
+        _embedder is IEmbeddingSignatureProvider signatureProvider ? signatureProvider.EmbeddingSignature : null;
+
     /// <summary>Releases the segment mappings and removes the demo's temporary store.</summary>
     public void Dispose()
     {
@@ -342,11 +389,11 @@ public sealed class DemoSearchService : IDisposable
         {
             Measure("lexical", "Lexical · BM25", "literal term match, length-normalized", Mode(false), () => LexicalHits(query, limit)),
             Measure("semantic", "Semantic · BM25 + PMI expansion", "documents carry corpus-derived related terms", Mode(false), () => SemanticHits(query, limit)),
-            Measure("dense", "Dense · hashing embedding", "cosine over deterministic hashed vectors", Mode(true), () => DenseHits(query, limit)),
+            Measure("dense", _denseLabel, _denseDescription, Mode(true), () => DenseHits(query, limit)),
             Measure("hybrid", "Hybrid · RRF fusion", "lexical, semantic and dense fused by rank", Mode(true), () => HybridHits(query, limit)),
             Measure("rerank", "Hybrid + reranker", "query-term overlap reorders the hybrid shortlist", Mode(true), () => RerankHits(query, limit)),
             Measure("reformulate", "Reformulate · typo-tolerant", "query variants from a keyboard-aware corrector", Mode(false), () => ReformulateHits(query, limit)),
-            Measure("mmr", "MMR · diversity", "maximal marginal relevance over hashed embeddings", Mode(true), () => MmrHits(query, limit)),
+            Measure("mmr", "MMR · diversity", _mmrDescription, Mode(true), () => MmrHits(query, limit)),
             Measure("contextual", "Contextual · expansion", "multi-hop expansion guided by term overlap", Mode(false), () => ContextualHits(query, limit)),
             Measure("cascade", "Cascade · rerank+MMR", "overlap rerank then diversity pass", Mode(true), () => CascadeHits(query, limit)),
             Measure(

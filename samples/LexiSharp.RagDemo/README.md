@@ -11,10 +11,12 @@ MarkdownLoader.LoadDirectory(notes/)
      and, for comparison, expanded to parents (ParentExpandingContextPacker)
 ```
 
-No model and no network: retrieval is BM25, the MMR vectors come from the deterministic
-`HashingEmbeddingProvider`, and budgets are character counts. Swap any stage behind its
-interface (`ITextChunker`, `IEmbeddingProvider`, `IContextPacker`) for a real one — your
-chunker, your embedder, your token counter as `Measure`, your generation model after the pack.
+No download and no network by default: retrieval is BM25, the MMR vectors come from the
+deterministic `HashingEmbeddingProvider`, and budgets are character counts. Pass `--model <dir>`
+with a local Model2Vec checkpoint to switch the MMR vectors to `LexiSharp.StaticEmbeddings`
+(pure managed code, still no network). Swap any stage behind its interface (`ITextChunker`,
+`IEmbeddingProvider`, `IContextPacker`) for a real one — your chunker, your embedder, your token
+counter as `Measure`, your generation model after the pack.
 
 ## Run it
 
@@ -38,6 +40,8 @@ dotnet run --project samples/LexiSharp.RagDemo -- --budget 300 --chunk-budget 80
 - `--query <text>` — repeatable; defaults to three queries over the bundled notes.
 - `--budget <characters>` — packing budget (default 600).
 - `--chunk-budget <characters>` — `SentenceTextChunker` budget (default 160).
+- `--model <dir>` — Model2Vec checkpoint folder for the MMR vectors; omitted, the deterministic
+  hashing embedder is used.
 
 ## Reading the stages
 

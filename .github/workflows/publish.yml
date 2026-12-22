@@ -108,6 +108,9 @@ jobs:
       - name: Pack LexiSharp.Onnx
         run: dotnet pack src/LexiSharp.Onnx/LexiSharp.Onnx.csproj -c Release -o nupkgs /p:Version=${{ steps.ver.outputs.version }}
 
+      - name: Pack LexiSharp.StaticEmbeddings
+        run: dotnet pack src/LexiSharp.StaticEmbeddings/LexiSharp.StaticEmbeddings.csproj -c Release -o nupkgs /p:Version=${{ steps.ver.outputs.version }}
+
       - name: Pack LexiSharp.Cli
         run: dotnet pack bench/LexiSharp.Cli/LexiSharp.Cli.csproj -c Release -o nupkgs /p:Version=${{ steps.ver.outputs.version }}
 
