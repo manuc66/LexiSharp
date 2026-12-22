@@ -9,6 +9,7 @@ on:
       - "docs/**"
       - "samples/LexiSharp.WasmDemo/**"
       - "src/LexiSharp/**"
+      - "src/LexiSharp.StaticEmbeddings/**"
       - ".github/workflows/docs.yml"
   workflow_dispatch:
 

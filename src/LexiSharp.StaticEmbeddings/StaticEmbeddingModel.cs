@@ -49,26 +49,41 @@ public sealed class StaticEmbeddingModel : IBatchEmbeddingProvider, ITokenEmbedd
     /// <exception cref="InvalidDataException">A checkpoint file is malformed or inconsistent.</exception>
     /// <exception cref="NotSupportedException">The checkpoint uses a dtype, tokenizer or tensor layout this package does not support.</exception>
     public StaticEmbeddingModel(string modelDirectory, StaticEmbeddingModelOptions? options = null)
+        : this(ReadDirectory(modelDirectory), options)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(modelDirectory);
+    }
 
-        if (!Directory.Exists(modelDirectory))
-            throw new DirectoryNotFoundException($"Model directory not found: {Path.GetFullPath(modelDirectory)}");
+    /// <summary>
+    /// Loads a Model2Vec checkpoint already in memory: the same files as the directory
+    /// constructor, for hosts without a file system such as a WebAssembly tab fetching the
+    /// checkpoint over HTTP or reading files picked by the user.
+    /// </summary>
+    /// <param name="safetensors">Contents of <c>model.safetensors</c>.</param>
+    /// <param name="configJson">Contents of <c>config.json</c>.</param>
+    /// <param name="tokenizer">Tokenizer built from <c>tokenizer.json</c> (<see cref="StaticEmbeddingTokenizer.FromJson"/>) or <c>vocab.txt</c> (<see cref="StaticEmbeddingTokenizer.FromVocabulary"/>).</param>
+    /// <param name="options">Optional overrides for normalization or truncation.</param>
+    /// <returns>A model with the same properties, embeddings and signature as a directory load of the same bytes.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="tokenizer"/> is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidDataException">A checkpoint payload is malformed or inconsistent.</exception>
+    /// <exception cref="NotSupportedException">The checkpoint uses a dtype, tokenizer or tensor layout this package does not support.</exception>
+    public static StaticEmbeddingModel FromBytes(
+        ReadOnlyMemory<byte> safetensors,
+        ReadOnlyMemory<byte> configJson,
+        StaticEmbeddingTokenizer tokenizer,
+        StaticEmbeddingModelOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(tokenizer);
 
-        string safetensorsPath = Path.Combine(modelDirectory, "model.safetensors");
-        string configPath = Path.Combine(modelDirectory, "config.json");
+        return new StaticEmbeddingModel(
+            new CheckpointSource(safetensors, "model.safetensors", configJson, "config.json", tokenizer),
+            options);
+    }
 
-        if (!File.Exists(safetensorsPath))
-            throw new FileNotFoundException($"Model weights not found: {safetensorsPath}", safetensorsPath);
+    private StaticEmbeddingModel(CheckpointSource source, StaticEmbeddingModelOptions? options)
+    {
+        SafeTensorsFile tensors = SafeTensorsFile.Parse(source.Safetensors, source.SafetensorsPath);
 
-        if (!File.Exists(configPath))
-            throw new FileNotFoundException($"Model configuration not found: {configPath}", configPath);
-
-        byte[] safetensorsBytes = File.ReadAllBytes(safetensorsPath);
-        byte[] configBytes = File.ReadAllBytes(configPath);
-        SafeTensorsFile tensors = SafeTensorsFile.Parse(safetensorsBytes, safetensorsPath);
-
-        (bool configNormalize, int? configMaxLength) = ReadConfig(configBytes, configPath);
+        (bool configNormalize, int? configMaxLength) = ReadConfig(source.ConfigJson, source.ConfigPath);
 
         Normalize = options?.Normalize ?? configNormalize;
         MaxLength = options?.MaxLength ?? configMaxLength;
@@ -76,10 +91,10 @@ public sealed class StaticEmbeddingModel : IBatchEmbeddingProvider, ITokenEmbedd
         if (MaxLength is <= 0)
             throw new ArgumentOutOfRangeException(nameof(options), MaxLength, "MaxLength must be positive or null.");
 
-        Tokenizer = StaticEmbeddingTokenizer.FromDirectory(modelDirectory);
+        Tokenizer = source.Tokenizer;
 
         if (!tensors.TryGetTensor("embeddings", out SafeTensorsFile.TensorView embeddingTensor))
-            throw new InvalidDataException($"'{safetensorsPath}' has no 'embeddings' tensor.");
+            throw new InvalidDataException($"'{source.SafetensorsPath}' has no 'embeddings' tensor.");
 
         _embeddings = tensors.ReadEmbeddingFloats(embeddingTensor);
         _rows = (int)embeddingTensor.Shape[0];
@@ -107,7 +122,31 @@ public sealed class StaticEmbeddingModel : IBatchEmbeddingProvider, ITokenEmbedd
                 + "a vocabulary-quantized model needs a 'mapping' tensor.");
         }
 
-        EmbeddingSignature = ComputeSignature(safetensorsBytes, Tokenizer.Fingerprint, Normalize, MaxLength);
+        EmbeddingSignature = ComputeSignature(source.Safetensors, Tokenizer.Fingerprint, Normalize, MaxLength);
+    }
+
+    private static CheckpointSource ReadDirectory(string modelDirectory)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(modelDirectory);
+
+        if (!Directory.Exists(modelDirectory))
+            throw new DirectoryNotFoundException($"Model directory not found: {Path.GetFullPath(modelDirectory)}");
+
+        string safetensorsPath = Path.Combine(modelDirectory, "model.safetensors");
+        string configPath = Path.Combine(modelDirectory, "config.json");
+
+        if (!File.Exists(safetensorsPath))
+            throw new FileNotFoundException($"Model weights not found: {safetensorsPath}", safetensorsPath);
+
+        if (!File.Exists(configPath))
+            throw new FileNotFoundException($"Model configuration not found: {configPath}", configPath);
+
+        return new CheckpointSource(
+            File.ReadAllBytes(safetensorsPath),
+            safetensorsPath,
+            File.ReadAllBytes(configPath),
+            configPath,
+            StaticEmbeddingTokenizer.FromDirectory(modelDirectory));
     }
 
     /// <inheritdoc />
@@ -299,7 +338,7 @@ public sealed class StaticEmbeddingModel : IBatchEmbeddingProvider, ITokenEmbedd
             vector[i] *= scale;
     }
 
-    private static (bool Normalize, int? MaxLength) ReadConfig(byte[] bytes, string path)
+    private static (bool Normalize, int? MaxLength) ReadConfig(ReadOnlyMemory<byte> bytes, string path)
     {
         using JsonDocument document = JsonFile.Parse(bytes, path);
         JsonElement root = document.RootElement;
@@ -344,14 +383,14 @@ public sealed class StaticEmbeddingModel : IBatchEmbeddingProvider, ITokenEmbedd
         return (normalize, maxLength);
     }
 
-    private static string ComputeSignature(byte[] safetensorsBytes, string tokenizerFingerprint, bool normalize, int? maxLength)
+    private static string ComputeSignature(ReadOnlyMemory<byte> safetensorsBytes, string tokenizerFingerprint, bool normalize, int? maxLength)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         hash.AppendData(Encoding.UTF8.GetBytes("lexisharp-static-embeddings-v1\n"));
 
         byte[] length = Encoding.ASCII.GetBytes(safetensorsBytes.Length.ToString("x8", CultureInfo.InvariantCulture));
         hash.AppendData(length);
-        hash.AppendData(safetensorsBytes);
+        hash.AppendData(safetensorsBytes.Span);
 
         AppendField(hash, tokenizerFingerprint);
         AppendField(hash, normalize ? "1" : "0");
@@ -366,4 +405,11 @@ public sealed class StaticEmbeddingModel : IBatchEmbeddingProvider, ITokenEmbedd
         hash.AppendData(Encoding.ASCII.GetBytes(bytes.Length.ToString("x8", CultureInfo.InvariantCulture)));
         hash.AppendData(bytes);
     }
+
+    private readonly record struct CheckpointSource(
+        ReadOnlyMemory<byte> Safetensors,
+        string SafetensorsPath,
+        ReadOnlyMemory<byte> ConfigJson,
+        string ConfigPath,
+        StaticEmbeddingTokenizer Tokenizer);
 }

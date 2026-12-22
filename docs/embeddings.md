@@ -31,7 +31,8 @@ testable offline with no model at all.
 - **Static embeddings, in pure managed code** — `LexiSharp.StaticEmbeddings` reads a Model2Vec
   checkpoint (`config.json`, `tokenizer.json` and `model.safetensors`) and implements
   `IEmbeddingProvider`, `IBatchEmbeddingProvider`, `ITokenEmbeddingProvider` and
-  `IEmbeddingSignatureProvider` with no native library and no GPU, so it runs in-process and in
+  `IEmbeddingSignatureProvider` with no native library and no GPU, from a checkpoint directory or
+  from checkpoint bytes (`FromBytes`) for a browser tab, so it runs in-process and in
   WebAssembly. It is optional and wired into the repository's own seams behind an opt-in
   `--model`/`--static-model` directory: `lexisharp search` and `lexisharp mcp` (hybrid RRF),
   `lexisharp benchmark` (`static`, `hybrid-static`), the BEIR harness, and the Rag and server

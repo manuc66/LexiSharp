@@ -7,10 +7,10 @@ namespace LexiSharp.StaticEmbeddings;
 /// <summary>A minimal reader for the uncompressed safetensors format used by Model2Vec.</summary>
 internal sealed class SafeTensorsFile
 {
-    private readonly byte[] _data;
+    private readonly ReadOnlyMemory<byte> _data;
     private readonly Dictionary<string, TensorView> _tensors;
 
-    private SafeTensorsFile(byte[] data, int dataStart, Dictionary<string, TensorView> tensors)
+    private SafeTensorsFile(ReadOnlyMemory<byte> data, int dataStart, Dictionary<string, TensorView> tensors)
     {
         _data = data;
         DataStart = dataStart;
@@ -19,12 +19,12 @@ internal sealed class SafeTensorsFile
 
     private int DataStart { get; }
 
-    public static SafeTensorsFile Parse(byte[] bytes, string path)
+    public static SafeTensorsFile Parse(ReadOnlyMemory<byte> bytes, string path)
     {
         if (bytes.Length < 8)
             throw new InvalidDataException($"'{path}' is too small to be a safetensors file.");
 
-        ulong headerLength = BinaryPrimitives.ReadUInt64LittleEndian(bytes.AsSpan(0, 8));
+        ulong headerLength = BinaryPrimitives.ReadUInt64LittleEndian(bytes.Span.Slice(0, 8));
 
         if (headerLength == 0 || headerLength > int.MaxValue || headerLength > (ulong)(bytes.Length - 8))
             throw new InvalidDataException($"'{path}' has an invalid safetensors header length.");
@@ -37,7 +37,7 @@ internal sealed class SafeTensorsFile
 
         try
         {
-            document = JsonDocument.Parse(bytes.AsMemory(8, headerSize));
+            document = JsonDocument.Parse(bytes.Slice(8, headerSize));
         }
         catch (JsonException exception)
         {
@@ -150,7 +150,7 @@ internal sealed class SafeTensorsFile
         if (count > int.MaxValue)
             throw new InvalidDataException($"Tensor '{tensor.Name}' is too large for a single array.");
 
-        ReadOnlySpan<byte> bytes = _data.AsSpan(DataStart + tensor.Offset, tensor.ByteLength);
+        ReadOnlySpan<byte> bytes = _data.Span.Slice(DataStart + tensor.Offset, tensor.ByteLength);
         var values = new float[(int)count];
 
         switch (tensor.Dtype)
@@ -191,7 +191,7 @@ internal sealed class SafeTensorsFile
         if (tensor.Dtype is not ("F32" or "F16"))
             throw new NotSupportedException($"Tensor '{tensor.Name}' has dtype {tensor.Dtype}; expected F32 or F16.");
 
-        ReadOnlySpan<byte> bytes = _data.AsSpan(DataStart + tensor.Offset, tensor.ByteLength);
+        ReadOnlySpan<byte> bytes = _data.Span.Slice(DataStart + tensor.Offset, tensor.ByteLength);
         var values = new float[(int)tensor.Shape[0]];
 
         if (tensor.Dtype == "F32")
@@ -221,7 +221,7 @@ internal sealed class SafeTensorsFile
         if (tensor.Dtype is not ("I64" or "I32"))
             throw new NotSupportedException($"Tensor '{tensor.Name}' has dtype {tensor.Dtype}; expected I64 or I32.");
 
-        ReadOnlySpan<byte> bytes = _data.AsSpan(DataStart + tensor.Offset, tensor.ByteLength);
+        ReadOnlySpan<byte> bytes = _data.Span.Slice(DataStart + tensor.Offset, tensor.ByteLength);
         var mapping = new int[(int)tensor.Shape[0]];
 
         for (int i = 0; i < mapping.Length; i++)

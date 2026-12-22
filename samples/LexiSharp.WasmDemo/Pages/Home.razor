@@ -3,10 +3,14 @@
 @using System.Globalization
 @using System.Text.Json
 @using LexiSharp.Core
+@using LexiSharp.Embeddings
 @using LexiSharp.Hybrid
 @using LexiSharp.Indexing
 @using LexiSharp.Ranking
+@using LexiSharp.StaticEmbeddings
+@using Microsoft.AspNetCore.Components.Forms
 @inject HttpClient Http
+@inject NavigationManager Nav
 
 <PageTitle>LexiSharp · in-browser search</PageTitle>
 
@@ -46,12 +50,57 @@
     .wasm-term-score { text-align: right; color: #2563eb; }
     .wasm-disclosure { color: #64748b; font-size: 11.5px; line-height: 1.5; margin: 10px 0 0; }
     .wasm-note { color: #64748b; font-size: 12px; margin-top: 22px; }
+    .wasm-model-panel { border: 1px solid #e5e7eb; background: white; border-radius: 12px; padding: 14px 16px; margin: 0 0 18px; }
+    .wasm-model-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+    .wasm-model-head h2 { margin: 0; font-size: 15px; letter-spacing: -0.01em; }
+    .wasm-model-note { color: #475569; font-size: 12.5px; margin: 0 0 10px; }
+    .wasm-model-status { color: #1d4ed8; font-size: 12.5px; margin: 8px 0 0; }
+    .wasm-model-error { color: #b91c1c; font-size: 12.5px; margin: 8px 0 0; }
+    .wasm-model-files { font-size: 12.5px; }
+    .wasm-model-modes { margin: 12px 0 0; }
+    .wasm-chip-active { border-color: #2563eb; background: #eff6ff; color: #1d4ed8; font-weight: 600; }
 </style>
 
 <div class="wasm-hero">
     <h1>LexiSharp in the browser</h1>
     <p>BM25 and an inverted index run entirely in WebAssembly. No server and no search API: the corpus is a static file, and the index never leaves the tab.</p>
 </div>
+
+<section class="wasm-model-panel">
+    <div class="wasm-model-head">
+        <h2>Static embeddings (Model2Vec)</h2>
+        @if (_model is not null)
+        {
+            <span class="wasm-cat">@_model.Name</span>
+        }
+    </div>
+    <p class="wasm-model-note">
+        No checkpoint ships with this demo. A Model2Vec folder (<code>config.json</code>,
+        <code>tokenizer.json</code> or <code>vocab.txt</code>, <code>model.safetensors</code>) served
+        under the site is loaded with <code>?model=models/&lt;name&gt;</code>; you can also pick the
+        checkpoint files from disk below. The files are parsed and executed in this tab.
+    </p>
+    <div class="wasm-model-files">
+        <InputFile OnChange="OnCheckpointFilesSelected" multiple accept=".json,.safetensors,.txt" />
+    </div>
+    @if (_modelStatus is not null)
+    {
+        <p class="wasm-model-status">@_modelStatus</p>
+    }
+    @if (_modelError is not null)
+    {
+        <p class="wasm-model-error">@_modelError</p>
+    }
+    @if (_model is not null)
+    {
+        <div class="wasm-chips wasm-model-modes">
+            @foreach (string mode in Modes)
+            {
+                <button class="wasm-chip @(mode == _mode ? "wasm-chip-active" : "")" @onclick="() => PickMode(mode)">@mode</button>
+            }
+        </div>
+    }
+</section>
 
 <div class="wasm-search">
     <input @bind="Query" @bind:event="oninput" @onkeydown="OnKeyDown" placeholder="Search @_documentCount documents…" />
@@ -67,6 +116,10 @@
 
 <p class="wasm-stats">
     @_documentCount documents · indexed in @_indexMs.ToString("0.###", CultureInfo.InvariantCulture) ms
+    @if (_model is not null)
+    {
+        <text>· vectors computed in @_embedMs.ToString("0.###", CultureInfo.InvariantCulture) ms · retrieval @_mode</text>
+    }
     @if (_usedFallback)
     {
         <text>· built-in fallback (corpus.json unavailable)</text>
@@ -151,9 +204,22 @@
         }
 
         <p class="wasm-disclosure">
-            Document vectors were precomputed offline with <b>@_embeddingModel</b>
-            (@_embeddingDimension dimensions); the tab only loads them and compares them. No model is
-            downloaded, loaded or executed here.
+            @if (_liveEmbeddings)
+            {
+                <text>
+                    Document vectors were computed in this tab with <b>@_embeddingModel</b>
+                    (@_embeddingDimension dimensions, signature @_embeddingSignature) from the loaded
+                    Model2Vec checkpoint; the panel compares those vectors by cosine.
+                </text>
+            }
+            else
+            {
+                <text>
+                    Document vectors were precomputed offline with <b>@_embeddingModel</b>
+                    (@_embeddingDimension dimensions); the tab only loads them and compares them. No model is
+                    downloaded, loaded or executed here.
+                </text>
+            }
         </p>
     </section>
 }
@@ -170,7 +236,10 @@
                     <span class="wasm-cat">@hit.Document.Category</span>
                 }
                 <span class="wasm-actions">
-                    <button class="wasm-similar" @onclick="() => Explain(hit.Document)">why</button>
+                    @if (_engine is IExplainableSearchEngine)
+                    {
+                        <button class="wasm-similar" @onclick="() => Explain(hit.Document)">why</button>
+                    }
                     @if (HasSimilar)
                     {
                         <button class="wasm-similar" @onclick="() => ShowSimilar(hit.Document)">similar</button>
@@ -188,9 +257,9 @@ else if (!string.IsNullOrWhiteSpace(Query))
 }
 
 <p class="wasm-note">
-    The corpus and the similar-documents vectors are static files; the index and every comparison
-    run in the tab. The server demo also exercises classification, segment storage, persistence and
-    the optional packages.
+    The corpus and, by default, the similar-documents vectors are static files; the index, every
+    comparison and any loaded checkpoint run in the tab. The server demo also exercises
+    classification, segment storage, persistence and the optional packages.
 </p>
 
 @code {
@@ -216,11 +285,24 @@ else if (!string.IsNullOrWhiteSpace(Query))
         new("3", "Italian cuisine is renowned in Rome"),
     };
 
+    private static readonly string[] Modes = ["lexical", "dense", "hybrid"];
+
+    private readonly List<SearchDocument> _documents = new();
     private readonly Dictionary<string, SearchDocument> _documentsById = new(StringComparer.Ordinal);
     private readonly Dictionary<string, float[]> _vectorsById = new(StringComparer.Ordinal);
 
     private string Query { get; set; } = "refresh token";
+    private ITextSearchEngine? _lexicalEngine;
+    private ITextSearchEngine? _denseEngine;
+    private ITextSearchEngine? _hybridEngine;
     private ITextSearchEngine? _engine;
+    private StaticEmbeddingModel? _model;
+    private string _mode = "lexical";
+    private string? _modelStatus;
+    private string? _modelError;
+    private bool _liveEmbeddings;
+    private string? _embeddingSignature;
+    private double _embedMs;
     private IReadOnlyList<SearchResult> Results { get; set; } = Array.Empty<SearchResult>();
     private SearchDocument? _similarTo;
     private IReadOnlyList<SimilarHit> _similarResults = Array.Empty<SimilarHit>();
@@ -234,24 +316,55 @@ else if (!string.IsNullOrWhiteSpace(Query))
 
     private bool HasSimilar => _vectorsById.Count > 1;
 
+    private ITextSearchEngine? ActiveEngine => _mode switch
+    {
+        "dense" => _denseEngine ?? _lexicalEngine,
+        "hybrid" => _hybridEngine ?? _lexicalEngine,
+        _ => _lexicalEngine,
+    };
+
     protected override async Task OnInitializedAsync()
     {
         (List<SearchDocument> documents, bool fromFile) = await LoadCorpusAsync();
         _usedFallback = !fromFile;
+        _documents.AddRange(documents);
 
         foreach (SearchDocument document in documents)
             _documentsById[document.Id] = document;
 
-        _engine = new RankedTextSearchEngine(new InMemoryTextIndex(), new Bm25Scorer());
+        var lexical = new RankedTextSearchEngine(new InMemoryTextIndex(), new Bm25Scorer());
 
         Stopwatch stopwatch = Stopwatch.StartNew();
-        _engine.Index(documents);
+        lexical.Index(documents);
         stopwatch.Stop();
 
+        _lexicalEngine = lexical;
+        _engine = lexical;
         _documentCount = documents.Count;
         _indexMs = stopwatch.Elapsed.TotalMilliseconds;
 
         await LoadEmbeddingsAsync();
+
+        string? requestedModel = QueryValue(Nav.Uri, "model");
+        if (!string.IsNullOrWhiteSpace(requestedModel))
+        {
+            try
+            {
+                await LoadModelFromUrlAsync(requestedModel);
+            }
+            catch (Exception exception) when (
+                exception is HttpRequestException
+                    or IOException
+                    or InvalidDataException
+                    or NotSupportedException
+                    or ArgumentException
+                    or JsonException
+                    or TaskCanceledException)
+            {
+                _modelStatus = null;
+                _modelError = $"Could not load the checkpoint at '{requestedModel}': {exception.Message}";
+            }
+        }
 
         Search();
     }
@@ -314,6 +427,157 @@ else if (!string.IsNullOrWhiteSpace(Query))
         }
     }
 
+    /// <summary>
+    /// Fetches a Model2Vec checkpoint folder served as static files under the site
+    /// (<c>config.json</c>, <c>tokenizer.json</c> or <c>vocab.txt</c>, <c>model.safetensors</c>)
+    /// and installs it in the tab. Nothing is sent anywhere: the browser only reads the folder.
+    /// </summary>
+    private async Task LoadModelFromUrlAsync(string requestedDirectory)
+    {
+        string directory = requestedDirectory.Trim().Trim('/');
+
+        if (directory.Length == 0
+            || Uri.TryCreate(directory, UriKind.Absolute, out _)
+            || directory.Split('/').Any(segment => segment is "" or "." or ".."))
+        {
+            throw new ArgumentException("?model= must be a relative folder under the site, e.g. models/potion-base-8M.");
+        }
+
+        _modelError = null;
+        _modelStatus = $"Loading checkpoint from {directory}/ …";
+        string prefix = directory + "/";
+
+        var files = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["config.json"] = await Http.GetByteArrayAsync(prefix + "config.json"),
+        };
+
+        try
+        {
+            files["tokenizer.json"] = await Http.GetByteArrayAsync(prefix + "tokenizer.json");
+        }
+        catch (HttpRequestException)
+        {
+            files["vocab.txt"] = await Http.GetByteArrayAsync(prefix + "vocab.txt");
+        }
+
+        files["model.safetensors"] = await Http.GetByteArrayAsync(prefix + "model.safetensors");
+
+        InstallModel(WasmCheckpoint.FromFiles(files));
+    }
+
+    private async Task OnCheckpointFilesSelected(InputFileChangeEventArgs args)
+    {
+        _modelStatus = null;
+        _modelError = null;
+
+        try
+        {
+            var files = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (IBrowserFile file in args.GetMultipleFiles())
+            {
+                using Stream stream = file.OpenReadStream(WasmCheckpoint.MaxFileBytes);
+                using var buffer = new MemoryStream();
+                await stream.CopyToAsync(buffer);
+                files[file.Name] = buffer.ToArray();
+            }
+
+            if (files.Count == 0)
+            {
+                _modelError = "No files were selected.";
+                return;
+            }
+
+            InstallModel(WasmCheckpoint.FromFiles(files));
+            Search();
+        }
+        catch (Exception exception) when (
+            exception is IOException
+                or InvalidDataException
+                or NotSupportedException
+                or ArgumentException
+                or UnauthorizedAccessException
+                or JsonException)
+        {
+            _modelError = $"Could not load the checkpoint: {exception.Message}";
+        }
+    }
+
+    /// <summary>
+    /// Embeds every corpus document once with the loaded checkpoint; those vectors feed both the
+    /// dense/hybrid retrieval lanes and the "similar" panel. Retrieval switches to hybrid, the
+    /// same default as <c>lexisharp search --model</c>.
+    /// </summary>
+    private void InstallModel(StaticEmbeddingModel model)
+    {
+        Stopwatch stopwatch = Stopwatch.StartNew();
+
+        var vectors = new Dictionary<string, float[]>(StringComparer.Ordinal);
+        var entries = new List<VectorIndexEntry>(_documents.Count);
+
+        foreach (SearchDocument document in _documents)
+        {
+            float[] vector = model.GetEmbedding(document.Text, EmbeddingUse.Passage).ToArray();
+            vectors[document.Id] = vector;
+            entries.Add(new VectorIndexEntry(document, vector));
+        }
+
+        stopwatch.Stop();
+
+        var dense = new InMemoryVectorSearchEngine(model);
+        dense.Import(entries);
+
+        _model = model;
+        _mode = "hybrid";
+        _embedMs = stopwatch.Elapsed.TotalMilliseconds;
+        _liveEmbeddings = true;
+        _embeddingModel = model.Name;
+        _embeddingDimension = model.Dimension;
+        _embeddingSignature = model.EmbeddingSignature[..12];
+
+        _vectorsById.Clear();
+        foreach ((string id, float[] vector) in vectors)
+            _vectorsById[id] = vector;
+
+        _denseEngine = dense;
+        _hybridEngine = _lexicalEngine is null
+            ? null
+            : new HybridTextSearchEngine(
+                new ITextSearchEngine[] { _lexicalEngine, dense },
+                new ReciprocalRankFusionMerger(),
+                sourceNames: new[] { "lexical", "semantic" });
+
+        _modelError = null;
+        _modelStatus =
+            $"Loaded {model.Name} ({model.Dimension} dimensions, signature {_embeddingSignature}) and " +
+            $"embedded {_documents.Count} documents in {_embedMs.ToString("0.###", CultureInfo.InvariantCulture)} ms.";
+    }
+
+    private static string? QueryValue(string uri, string key)
+    {
+        int hash = uri.IndexOf('#');
+        if (hash >= 0)
+            uri = uri[..hash];
+
+        int question = uri.IndexOf('?');
+        if (question < 0)
+            return null;
+
+        foreach (string part in uri[(question + 1)..].Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            int equals = part.IndexOf('=');
+            string name = equals < 0 ? part : part[..equals];
+
+            if (!string.Equals(Uri.UnescapeDataString(name.Replace('+', ' ')), key, StringComparison.Ordinal))
+                continue;
+
+            return equals < 0 ? string.Empty : Uri.UnescapeDataString(part[(equals + 1)..].Replace('+', ' '));
+        }
+
+        return null;
+    }
+
     private static SearchDocument ToSearchDocument(CorpusDocument document) =>
         new(document.Id, document.Text,
             new Dictionary<string, string>(StringComparer.Ordinal)
@@ -334,6 +598,15 @@ else if (!string.IsNullOrWhiteSpace(Query))
         Search();
     }
 
+    private void PickMode(string mode)
+    {
+        if (_model is null)
+            return;
+
+        _mode = mode;
+        Search();
+    }
+
     private void OnKeyDown(KeyboardEventArgs args)
     {
         if (args.Key == "Enter")
@@ -344,6 +617,8 @@ else if (!string.IsNullOrWhiteSpace(Query))
     {
         CloseSimilar();
         CloseExplain();
+
+        _engine = ActiveEngine;
 
         if (_engine is null || string.IsNullOrWhiteSpace(Query))
         {

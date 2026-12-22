@@ -33,6 +33,8 @@ vectors are static files, and the page says which is which.
 - the demo's 26-document corpus, fetched once from a static JSON file and indexed in the tab
 - "similar documents" over precomputed embeddings, ranked by cosine in the tab
 - `Explain` — the engine's own term-by-term BM25 breakdown behind "why" on every result
+- optionally, a Model2Vec checkpoint loaded and executed with `LexiSharp.StaticEmbeddings` in the
+  tab, adding `dense` and `hybrid` (BM25 + static RRF) retrieval and live "similar" vectors
 
 ## What is precomputed, and what is not
 
@@ -43,17 +45,29 @@ Two files are fetched once and then used locally:
 | `corpus.json` | `samples/LexiSharp.Demo/corpus.json` — embedded by the server demo, copied to `wwwroot` for the browser | BM25 indexing and search |
 | `embeddings.json` | `scripts/generate-embeddings.py`, with **BAAI/bge-small-en-v1.5** (MIT, 384 dimensions) | loading the vectors and computing cosine |
 
-The embedding model is **not** downloaded, loaded or executed by the page. The vectors were
-computed offline, once, and the "similar" panel names the model next to the results. That is
-the honest boundary: BM25 works for any query, while "similar documents" is limited to the
-26 documents whose vectors were generated.
+By default the embedding model is **not** downloaded, loaded or executed by the page. The vectors
+were computed offline, once, and the "similar" panel names the model next to the results. That is
+the honest boundary of the default page: BM25 works for any query, while "similar documents" is
+limited to the 26 documents whose vectors were generated.
+
+### Loading a checkpoint in the tab
+
+No checkpoint ships with this site. A Model2Vec folder (for example `minishlab/potion-base-8M`:
+`config.json`, `tokenizer.json` or `vocab.txt`, `model.safetensors`) deployed under `/wasm/models/`
+is loaded by opening `/wasm/?model=models/<name>`, or the same files can be picked from disk in
+the page's panel. The tab fetches or reads the bytes, builds the tokenizer and calls
+`StaticEmbeddingModel.FromBytes`, then tokenizes, pools and compares vectors itself: the corpus is
+embedded in the tab, the precomputed "similar" vectors are replaced with live ones, and the
+`dense` and `hybrid` retrieval lanes join BM25. The model is a ~29 MB download for `potion-base-8M`,
+which is why it is opt-in rather than the default.
 
 ## What it does not cover
 
 - the segment store (it needs a writable file system)
 - PostgreSQL / ParadeDB backends
 - ONNX Runtime
-- embedding a new document or a free-text query: no model runs in the tab
+- embedding without supplying a checkpoint: the default page runs BM25 and cosine over precomputed
+  vectors, no model
 - ASP.NET Core hosting
 - the classification and evaluation panels of the server demo
 

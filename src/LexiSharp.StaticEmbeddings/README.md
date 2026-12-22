@@ -40,6 +40,27 @@ dense.Add(new SearchDocument("doc-1", "oauth access token renewal"));
 var results = dense.Search("refresh credentials");
 ```
 
+### Loading a checkpoint without a file system (WebAssembly)
+
+A WebAssembly tab cannot read a checkpoint directory: fetch or read the files yourself and load
+the model from their bytes.
+
+```csharp
+using System.Text;
+using LexiSharp.StaticEmbeddings;
+
+byte[] weights = await http.GetByteArrayAsync("models/potion-base-8M/model.safetensors");
+byte[] config = await http.GetByteArrayAsync("models/potion-base-8M/config.json");
+byte[] tokenizerJson = await http.GetByteArrayAsync("models/potion-base-8M/tokenizer.json");
+
+var tokenizer = StaticEmbeddingTokenizer.FromJson(Encoding.UTF8.GetString(tokenizerJson));
+var model = StaticEmbeddingModel.FromBytes(weights, config, tokenizer);
+```
+
+`FromBytes` produces the same properties, embeddings and `EmbeddingSignature` as a directory load
+of the same files. Use `StaticEmbeddingTokenizer.FromVocabulary` for a `vocab.txt` checkpoint.
+`samples/LexiSharp.WasmDemo` does exactly this behind `?model=<dir>` and a file picker.
+
 The tokenizer follows the Model2Vec reference pipeline: literal added special tokens, BERT
 normalization (control removal, CJK spacing, lowercasing and diacritic stripping), whitespace and
 punctuation pre-tokenization, greedy WordPiece, the reference character pre-truncation rule,

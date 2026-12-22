@@ -89,22 +89,34 @@ keeps its model-free default when the option is omitted. No checkpoint is bundle
 | `bench/LexiSharp.Eval` | `--static-model <dir>` | adds the `Dense <provider>` and `Hybrid BM25+<provider> RRF` rows next to the BM25/BEIR rows, so a static model is measured on the same corpus and qrels |
 | `samples/LexiSharp.RagDemo` | `--model <dir>` + `--mode lexical\|dense\|hybrid` | swaps the deterministic hashing embedder for the static model in the MMR stage and adds the dense/hybrid retrieval lanes; default is `lexical` without a model and `hybrid` with one, packing unchanged |
 | `samples/LexiSharp.Demo` | `--model <dir>` | swaps the hashing embedder in the dense, hybrid, MMR and cascade lanes and in the centroid/nearest-neighbour classifiers; `/api/meta` reports the provider name, dimension and signature |
+| `samples/LexiSharp.WasmDemo` | `?model=<relative dir>` or file picker | loads a served or picked checkpoint with `StaticEmbeddingModel.FromBytes` inside the tab: live vectors replace `embeddings.json`, and `dense`/`hybrid` retrieval lanes join `lexical`; without it the page stays precomputed + BM25 |
 
 `lexisharp search`, `lexisharp benchmark`, the demos and the evaluation harness all validate the
 checkpoint directory before indexing, and report a missing or malformed model as a normal error
 rather than an unhandled exception.
 
-### Why the WebAssembly demo keeps precomputed vectors
+### WebAssembly: precomputed by default, a checkpoint on demand
 
 `samples/LexiSharp.WasmDemo` ships `wwwroot/embeddings.json` — vectors computed ahead of time —
-and loads it with `HttpClient`. That remains the default and the repository does not embed a
-checkpoint. `StaticEmbeddingModel` reads its checkpoint files from disk (`File.ReadAllBytes`), and
-a Blazor WebAssembly tab has no file system: serving a checkpoint would mean adding a checkpoint to
-the repository and a fetch/byte overload to the loader. Precomputed vectors keep the demo's payload
-small and keep the "no model ships" rule intact, while the in-process Model2Vec path is exercised by
-the CLI, the server demo and the evaluation harness. A WASM host that wants to load its own
-checkpoint can still do so behind the same `IEmbeddingProvider` seam once it serves the files to
-the app.
+and loads it with `HttpClient`. That remains the default: the page runs BM25 and a cosine
+"similar" panel with no model download, and the repository still embeds no checkpoint.
+
+A Blazor WebAssembly tab has no file system, so the package exposes
+`StaticEmbeddingModel.FromBytes(safetensors, configJson, tokenizer)` next to the directory
+constructor; it takes the same files' bytes and yields the same properties, embeddings and
+`EmbeddingSignature`. The demo uses it in two ways:
+
+- **Served checkpoint.** Copy a Model2Vec folder under `wwwroot/models/<name>/` (the path is
+  git-ignored, so no checkpoint enters the repository) and open `?model=models/<name>`. The page
+  fetches `config.json`, `tokenizer.json` (or `vocab.txt`) and `model.safetensors`, loads them in
+  the tab, embeds the corpus, replaces the precomputed "similar" vectors with live ones, and offers
+  the `dense` and `hybrid` (BM25 + static RRF) retrieval lanes next to `lexical` — the same three
+  lanes as `lexisharp search --mode`.
+- **Picked files.** The same page accepts the checkpoint files through a file input, so a local
+  checkpoint can be tried without serving it. Nothing leaves the tab either way.
+
+The payload cost is the host's choice: `potion-base-8M` is a ~29 MB download, which is why the
+default stays on the small precomputed file and no checkpoint is bundled.
 
 ## Measured on the BEIR corpora
 

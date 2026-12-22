@@ -339,6 +339,84 @@ public sealed class StaticEmbeddingModelTests
     }
 
     [Fact]
+    public void FromBytesLoadsTheSameModelAsTheDirectory()
+    {
+        var fromDirectory = new StaticEmbeddingModel(TinyFixtureDirectory);
+        var fromBytes = StaticEmbeddingModel.FromBytes(
+            File.ReadAllBytes(Path.Combine(TinyFixtureDirectory, "model.safetensors")),
+            File.ReadAllBytes(Path.Combine(TinyFixtureDirectory, "config.json")),
+            StaticEmbeddingTokenizer.FromJson(TinyTokenizerJson));
+
+        Assert.Equal(fromDirectory.Dimension, fromBytes.Dimension);
+        Assert.Equal(fromDirectory.VocabularySize, fromBytes.VocabularySize);
+        Assert.Equal(fromDirectory.EmbeddedTokenCount, fromBytes.EmbeddedTokenCount);
+        Assert.Equal(fromDirectory.Normalize, fromBytes.Normalize);
+        Assert.Equal(fromDirectory.MaxLength, fromBytes.MaxLength);
+        Assert.Equal(fromDirectory.Name, fromBytes.Name);
+        Assert.Equal(fromDirectory.EmbeddingSignature, fromBytes.EmbeddingSignature);
+        AssertVector(fromBytes.GetEmbedding("hello world").Span, fromDirectory.GetEmbedding("hello world").Span.ToArray());
+        AssertVector(fromBytes.GetEmbedding("renewing").Span, fromDirectory.GetEmbedding("renewing").Span.ToArray());
+    }
+
+    [Fact]
+    public void FromBytesHonorsOptionsAndVocabularyTokenizers()
+    {
+        byte[] safetensors = File.ReadAllBytes(Path.Combine(TinyFixtureDirectory, "model.safetensors"));
+        byte[] config = File.ReadAllBytes(Path.Combine(TinyFixtureDirectory, "config.json"));
+        StaticEmbeddingTokenizer jsonTokenizer = StaticEmbeddingTokenizer.FromJson(TinyTokenizerJson);
+
+        var raw = StaticEmbeddingModel.FromBytes(
+            safetensors, config, jsonTokenizer,
+            new StaticEmbeddingModelOptions { Normalize = false });
+
+        Assert.False(raw.Normalize);
+        Assert.Equal(32, raw.MaxLength);
+        AssertVector(raw.GetEmbedding("hello world").Span, 0.5f, 0.5f, 0f, 0f);
+        Assert.NotEqual(new StaticEmbeddingModel(TinyFixtureDirectory).EmbeddingSignature, raw.EmbeddingSignature);
+
+        var truncated = StaticEmbeddingModel.FromBytes(
+            safetensors, config, jsonTokenizer,
+            new StaticEmbeddingModelOptions { MaxLength = 2 });
+
+        Assert.Equal(2, truncated.MaxLength);
+        Assert.True(truncated.Normalize);
+        Assert.NotEqual(new StaticEmbeddingModel(TinyFixtureDirectory).EmbeddingSignature, truncated.EmbeddingSignature);
+
+        StaticEmbeddingTokenizer vocabularyTokenizer = StaticEmbeddingTokenizer.FromVocabulary(
+            ["[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]", "hello", "world", "refresh", "token",
+             "credentials", "renew", "new", "##ing", "##s", "cafe", "istanbul", "a"]);
+        var fromVocabulary = StaticEmbeddingModel.FromBytes(safetensors, config, vocabularyTokenizer);
+        AssertVector(fromVocabulary.GetEmbedding("hello world").Span, 0.70710678f, 0.70710678f, 0f, 0f);
+        AssertVector(fromVocabulary.GetEmbedding("renewing").Span, 0.40824829f, 0f, 0.81649658f, 0.40824829f);
+        Assert.Matches("^[0-9A-F]{64}$", fromVocabulary.EmbeddingSignature);
+    }
+
+    [Fact]
+    public void FromBytesRejectsNullTokenizersAndMalformedPayloads()
+    {
+        byte[] safetensors = File.ReadAllBytes(Path.Combine(TinyFixtureDirectory, "model.safetensors"));
+        byte[] config = File.ReadAllBytes(Path.Combine(TinyFixtureDirectory, "config.json"));
+        StaticEmbeddingTokenizer tokenizer = StaticEmbeddingTokenizer.FromJson(TinyTokenizerJson);
+
+        Assert.Throws<ArgumentNullException>(() => StaticEmbeddingModel.FromBytes(safetensors, config, null!));
+        Assert.Throws<InvalidDataException>(() =>
+            StaticEmbeddingModel.FromBytes(ReadOnlyMemory<byte>.Empty, config, tokenizer));
+        Assert.Throws<InvalidDataException>(() =>
+            StaticEmbeddingModel.FromBytes(safetensors, ReadOnlyMemory<byte>.Empty, tokenizer));
+        Assert.Throws<InvalidDataException>(() =>
+            StaticEmbeddingModel.FromBytes(safetensors, "not json"u8.ToArray(), tokenizer));
+
+        using var temp = new RegressionTestSupport.TemporaryDirectory();
+        Directory.CreateDirectory(temp.Path);
+        WriteCheckpoint(temp.Path, """{"normalize":true}""",
+            WriteSafeTensors(Tensor("other", "F32", [1, 4], FloatBytes(1f, 0f, 0f, 0f))));
+        Assert.Throws<InvalidDataException>(() => StaticEmbeddingModel.FromBytes(
+            File.ReadAllBytes(Path.Combine(temp.Path, "model.safetensors")),
+            File.ReadAllBytes(Path.Combine(temp.Path, "config.json")),
+            tokenizer));
+    }
+
+    [Fact]
     public void SignatureIsStableAcrossLoadsAndDependsOnSettings()
     {
         var first = new StaticEmbeddingModel(TinyFixtureDirectory);

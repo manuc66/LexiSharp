@@ -22,3 +22,5 @@ cocoindex/*.sqlite
 
 # Opt-in ONNX compatibility fixtures (downloaded by fetch-minilm.sh)
 tests/LexiSharp.Onnx.Tests/.model-cache/
+# Opt-in Model2Vec checkpoint served by the WASM demo: never commit a model
+samples/LexiSharp.WasmDemo/wwwroot/models/
