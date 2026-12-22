@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using LexiSharp.Classification;
 using LexiSharp.Core;
+using LexiSharp.Linguistics;
 
 namespace LexiSharp.Eval;
 
@@ -78,6 +79,7 @@ internal static class TsetlinClassificationCommand
             $"FPTM config: clauses={options.ClausesPerClass}, epochs={options.Epochs}, margin={options.VoteMargin}, " +
             $"specificity={options.Specificity}, L={options.MaxClauseLiterals}, LF={options.MaxFuzzyFailures}, " +
             $"max-features={options.MaxFeatures}, candidate-limit={options.FeedbackCandidateLimit}, " +
+            $"max-ngram={options.MaxNgram}, stopwords={options.RemoveStopWords}, " +
             $"per-class={options.PerClass}, seeds={string.Join(',', options.Seeds)}"));
         Console.WriteLine();
 
@@ -115,11 +117,26 @@ internal static class TsetlinClassificationCommand
         var trainMilliseconds = new double[options.Seeds.Length];
         var predictMilliseconds = new double[options.Seeds.Length];
         FuzzyPatternTsetlinClassifier? firstModel = null;
+        string[] categoryNames = corpus.Categories.OrderBy(name => name, StringComparer.Ordinal).ToArray();
+        var categoryIndex = new Dictionary<string, int>(categoryNames.Length, StringComparer.Ordinal);
+
+        for (int i = 0; i < categoryNames.Length; i++)
+            categoryIndex[categoryNames[i]] = i;
+
+        var ensembleSums = options.Seeds.Length > 1 ? new double[test.Count][] : null;
 
         for (int i = 0; i < options.Seeds.Length; i++)
         {
             int seed = options.Seeds[i];
-            var model = new FuzzyPatternTsetlinClassifier(options: new FuzzyPatternTsetlinOptions
+            var tokenizer = new Tokenizer(new TokenizerOptions
+            {
+                RemoveStopWords = options.RemoveStopWords,
+            });
+            var features = new TextFeatureSource(
+                tokenizer,
+                emitTermFrequency: false,
+                maxNgram: options.MaxNgram);
+            var model = new FuzzyPatternTsetlinClassifier(features, new FuzzyPatternTsetlinOptions
             {
                 ClausesPerClass = options.ClausesPerClass,
                 Epochs = options.Epochs,
@@ -140,10 +157,24 @@ internal static class TsetlinClassificationCommand
             watch.Restart();
             int correct = 0;
 
-            foreach (ClassificationDocument document in test)
+            for (int d = 0; d < test.Count; d++)
             {
-                if (string.Equals(model.PredictBest(document.Text), document.Category, StringComparison.Ordinal))
+                ClassificationDocument document = test[d];
+                IReadOnlyList<ClassificationResult> predictions = model.Predict(document.Text, limit: int.MaxValue);
+
+                if (predictions.Count > 0
+                    && string.Equals(predictions[0].Category, document.Category, StringComparison.Ordinal))
+                {
                     correct++;
+                }
+
+                if (ensembleSums is not null)
+                {
+                    double[] sums = ensembleSums[d] ??= new double[categoryNames.Length];
+
+                    foreach (ClassificationResult prediction in predictions)
+                        sums[categoryIndex[prediction.Category]] += prediction.Probability;
+                }
             }
 
             watch.Stop();
@@ -162,6 +193,30 @@ internal static class TsetlinClassificationCommand
         Console.WriteLine(string.Create(
             CultureInfo.InvariantCulture,
             $"{"FPTM mean±sd",-22} {mean,10:F4} ± {standardDeviation:F4}"));
+
+        if (ensembleSums is not null)
+        {
+            int ensembleCorrect = 0;
+
+            for (int d = 0; d < test.Count; d++)
+            {
+                double[] sums = ensembleSums[d];
+                int best = 0;
+
+                for (int c = 1; c < sums.Length; c++)
+                {
+                    if (sums[c] > sums[best])
+                        best = c;
+                }
+
+                if (string.Equals(categoryNames[best], test[d].Category, StringComparison.Ordinal))
+                    ensembleCorrect++;
+            }
+
+            Console.WriteLine(string.Create(
+                CultureInfo.InvariantCulture,
+                $"FPTM ensemble({options.Seeds.Length}) { (double)ensembleCorrect / test.Count,10:F4}"));
+        }
 
         if (firstModel is not null)
             PrintCoverage(firstModel, train, test);
@@ -314,6 +369,16 @@ internal static class TsetlinClassificationCommand
                     i++;
                     break;
 
+                case "--max-ngram" when i + 1 < args.Length
+                    && CommandParsing.TryPositiveInt(args[i + 1], out int maxNgram):
+                    options.MaxNgram = maxNgram;
+                    i++;
+                    break;
+
+                case "--remove-stopwords":
+                    options.RemoveStopWords = true;
+                    break;
+
                 case "--text" when i + 1 < args.Length
                     && CommandParsing.TryTextMode(args[i + 1], out ClassificationTextMode mode):
                     options.TextMode = mode;
@@ -386,6 +451,10 @@ internal static class TsetlinClassificationCommand
         public int MaxFeatures { get; set; } = 512;
 
         public int FeedbackCandidateLimit { get; set; }
+
+        public int MaxNgram { get; set; } = 1;
+
+        public bool RemoveStopWords { get; set; }
 
         public bool UseTestSplit { get; set; }
 

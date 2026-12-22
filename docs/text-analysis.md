@@ -102,7 +102,9 @@ from train and report the seed mean. The trained clauses and options are saved a
 `FeedbackCandidateLimit` (default `0`, exhaustive scans) opts into a sparse feedback prototype
 that updates only present features, included literals and the top frequent candidates. On the
 full validation holdout it read 0.3951 ± 0.0741 against 0.4793 ± 0.0355 for the dense default —
-kept for scale experiments only, not enabled by default.
+kept for scale experiments only, not enabled by default. The benchmark also reports a probability
+average over the seed models: on the full validation holdout five seeds read **0.6288** against
+0.4793 ± 0.0355 for a single seed, at five times the training cost (no test split is read).
 
 ### Declining to answer
 

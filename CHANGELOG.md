@@ -17,7 +17,9 @@
   widely (0.2936–0.5062) — experimental, not a competitive replacement. The experimental
   `FeedbackCandidateLimit` option (default `0`, exhaustive) narrows clause feedback to present
   features, included literals and top frequent candidates; on the full validation holdout it
-  read 0.3951 ± 0.0741 against 0.4793 ± 0.0355 for the dense default, so it stays opt-in.
+  read 0.3951 ± 0.0741 against 0.4793 ± 0.0355 for the dense default, so it stays opt-in. The
+  validation benchmark reports the probability average over its seed models too: five seeds read
+  0.6288 on the validation holdout against 0.4793 ± 0.0355 single-seed, at five times the cost.
 - **`LexiSharp.StaticEmbeddings`, Model2Vec static embeddings in pure managed code.**
   `StaticEmbeddingModel` reads a Model2Vec checkpoint (`model.safetensors` with `F32`, `F16` or
   `I8` embeddings, optional `weights` and `mapping`; `config.json`; `tokenizer.json` or a
