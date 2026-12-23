@@ -110,9 +110,11 @@ score and making empty clauses vote during feedback regressed and were discarded
 `classification-collaboration` compares the lanes together on the validation holdout (weights
 and gates tuned on an inner holdout): over five seeds Naive Bayes reads 0.8179, FPTM 0.6596,
 their blend 0.8301, the linear classifier 0.8951, the linear+FPTM blend 0.8977 and the NB→FPTM
-fallback gate 0.8198 (NB coverage 0.963). The linear+FPTM gain is small (+0.0026) and costs the
-FPTM training; the linear classifier remains the practical choice, with the FPTM as a
-complementary/interprettable lane.
+fallback gate 0.8198 (NB coverage 0.963). Exact McNemar per seed: Blend vs NB p =
+0.0022/0.0086/0.1686/0.0022/0.0642 (3 of 5 below 0.05); BlendLin vs Linear p =
+0.4583/0.7552/0.7011/0.0351/0.8388 (only one seed, mean +0.0026); Gate vs NB never below 0.2.
+The linear+FPTM gain is not demonstrated and costs the FPTM training; the linear classifier
+remains the practical choice, with the FPTM as a complementary/interprettable lane.
 
 ### Declining to answer
 

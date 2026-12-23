@@ -25,8 +25,11 @@
   `classification-collaboration` benchmark compares the lanes together on the validation holdout
   (blend weights and fallback threshold tuned on an inner holdout): 5-seed means are NB 0.8179,
   FPTM 0.6596, NB+FPTM blend 0.8301, linear 0.8951, linear+FPTM blend 0.8977 and confidence/OOV
-  NB→FPTM gate 0.8198 (NB coverage 0.963). The linear+FPTM gain is +0.0026 at the cost of
-  training the FPTM; the linear classifier remains the practical choice.
+  NB→FPTM gate 0.8198 (NB coverage 0.963). Exact McNemar per seed: Blend vs NB p =
+  0.0022/0.0086/0.1686/0.0022/0.0642 (3 of 5 below 0.05); BlendLin vs Linear p =
+  0.4583/0.7552/0.7011/0.0351/0.8388 (only 1 of 5, mean gain +0.0026); Gate vs NB never
+  below 0.2. The linear+FPTM gain is not demonstrated and costs the FPTM training; the linear
+  classifier remains the practical choice.
 - **`LexiSharp.StaticEmbeddings`, Model2Vec static embeddings in pure managed code.**
   `StaticEmbeddingModel` reads a Model2Vec checkpoint (`model.safetensors` with `F32`, `F16` or
   `I8` embeddings, optional `weights` and `mapping`; `config.json`; `tokenizer.json` or a

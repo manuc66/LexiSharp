@@ -128,7 +128,8 @@ dotnet run --project bench/LexiSharp.Eval -c Release -- classification-tsetlin -
 # writes vocabulary.txt, fit.tsv and eval.tsv for external reference runs.
 
 # NB/Linear and FPTM collaboration: blend weights and fallback threshold tuned on an inner
-# holdout, outer validation read once per seed (official test is not loaded):
+# holdout, outer validation read once per seed (official test is not loaded); exact McNemar
+# p-values compare Blend vs NB, BlendLin vs Linear and Gate vs NB per seed:
 dotnet run --project bench/LexiSharp.Eval -c Release -- classification-collaboration \
   --per-class 100 --seeds 7,11,42,99,123
 ```

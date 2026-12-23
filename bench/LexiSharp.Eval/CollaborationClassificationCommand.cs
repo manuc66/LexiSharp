@@ -132,6 +132,28 @@ internal static class CollaborationClassificationCommand
                 fptmScores,
                 outer.Validation,
                 categoryIndex);
+
+            bool[] nbMask = CorrectMask(nbScores, outer.Validation, categoryIndex);
+            bool[] linearMask = CorrectMask(linearScores, outer.Validation, categoryIndex);
+            bool[] blendMask = BlendCorrectMask(blend.LogBlend, blend.Weight, nbScores, fptmScores, outer.Validation, categoryIndex);
+            bool[] linearBlendMask = BlendCorrectMask(
+                linearBlend.LogBlend,
+                linearBlend.Weight,
+                linearScores,
+                fptmScores,
+                outer.Validation,
+                categoryIndex);
+            bool[] gateMask = GateCorrectMask(
+                gate.Threshold,
+                gate.OovFallback,
+                nb,
+                outer.Validation,
+                nbScores,
+                fptmScores,
+                categoryIndex);
+            (int BlendBetter, int BlendWorse, double BlendP) = McNemar(nbMask, blendMask);
+            (int LinBetter, int LinWorse, double LinP) = McNemar(linearMask, linearBlendMask);
+            (int GateBetter, int GateWorse, double GateP) = McNemar(nbMask, gateMask);
             (double gateAccuracy, double nbCoverage, int delegated) = ScoreGate(
                 gate.Threshold,
                 gate.OovFallback,
@@ -174,6 +196,11 @@ internal static class CollaborationClassificationCommand
                 $"gate(T>{gate.Threshold:F2}, oov={gate.OovFallback}) {gateAccuracy:F4} " +
                 $"(NB coverage {nbCoverage:F2}, delegated {delegated}); train ms NB {nbTrainMs}, Linear {linearTrainMs}, FPTM {fptmTrainMs}; " +
                 $"disagree {disagreements}: NB {nbDisagreeCorrect}, FPTM {fptmDisagreeCorrect}"));
+            Console.WriteLine(string.Create(
+                CultureInfo.InvariantCulture,
+                $"  McNemar exact: Blend vs NB better={BlendBetter} worse={BlendWorse} p={BlendP:0.0000}; " +
+                $"BlendLin vs Linear better={LinBetter} worse={LinWorse} p={LinP:0.0000}; " +
+                $"Gate vs NB better={GateBetter} worse={GateWorse} p={GateP:0.0000}"));
 
             rows.Add(new CollaborationRow("NB", nbCorrect / count, 1.0, string.Empty));
             rows.Add(new CollaborationRow("FPTM", fptmCorrect / count, 1.0, string.Empty));
@@ -278,6 +305,121 @@ internal static class CollaborationClassificationCommand
         }
 
         return (best.Threshold, best.OovFallback);
+    }
+
+    private static bool[] CorrectMask(
+        double[][] scores,
+        IReadOnlyList<ClassificationDocument> documents,
+        Dictionary<string, int> categoryIndex)
+    {
+        var mask = new bool[documents.Count];
+
+        for (int i = 0; i < documents.Count; i++)
+            mask[i] = ArgMax(scores[i]) == categoryIndex[documents[i].Category];
+
+        return mask;
+    }
+
+    private static bool[] BlendCorrectMask(
+        bool logBlend,
+        double weight,
+        double[][] first,
+        double[][] second,
+        IReadOnlyList<ClassificationDocument> documents,
+        Dictionary<string, int> categoryIndex)
+    {
+        var mask = new bool[documents.Count];
+
+        for (int i = 0; i < documents.Count; i++)
+        {
+            int actual = categoryIndex[documents[i].Category];
+            int best = 0;
+            double bestScore = double.NegativeInfinity;
+
+            for (int category = 0; category < first[i].Length; category++)
+            {
+                double a = first[i][category];
+                double b = second[i][category];
+                double score = logBlend
+                    ? (weight * Math.Log(Math.Max(a, 1e-12))) + ((1 - weight) * Math.Log(Math.Max(b, 1e-12)))
+                    : (weight * a) + ((1 - weight) * b);
+
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    best = category;
+                }
+            }
+
+            mask[i] = best == actual;
+        }
+
+        return mask;
+    }
+
+    private static bool[] GateCorrectMask(
+        double threshold,
+        bool oovFallback,
+        NaiveBayesClassifier nb,
+        IReadOnlyList<ClassificationDocument> documents,
+        double[][] nbScores,
+        double[][] fptmScores,
+        Dictionary<string, int> categoryIndex)
+    {
+        var mask = new bool[documents.Count];
+
+        for (int i = 0; i < documents.Count; i++)
+        {
+            bool oov = oovFallback && !nb.HasAnyVocabularyOverlap(documents[i].Text);
+            bool useFptm = oov || (threshold > 0 && nbScores[i].Max() < threshold);
+            int best = ArgMax(useFptm ? fptmScores[i] : nbScores[i]);
+            mask[i] = best == categoryIndex[documents[i].Category];
+        }
+
+        return mask;
+    }
+
+    private static (int Better, int Worse, double PValue) McNemar(bool[] baseline, bool[] candidate)
+    {
+        int baselineOnly = 0;
+        int candidateOnly = 0;
+
+        for (int i = 0; i < baseline.Length; i++)
+        {
+            if (baseline[i] && !candidate[i])
+                baselineOnly++;
+            else if (!baseline[i] && candidate[i])
+                candidateOnly++;
+        }
+
+        int discordant = baselineOnly + candidateOnly;
+
+        if (discordant == 0)
+            return (0, 0, 1.0);
+
+        int tail = Math.Min(baselineOnly, candidateOnly);
+        double term = discordant * Math.Log(0.5);
+        double logSum = term;
+
+        for (int k = 0; k < tail; k++)
+        {
+            term += Math.Log((discordant - k) / (double)(k + 1));
+            logSum = LogAdd(logSum, term);
+        }
+
+        double p = Math.Min(1.0, 2.0 * Math.Exp(logSum));
+        return (candidateOnly, baselineOnly, p);
+    }
+
+    private static double LogAdd(double a, double b)
+    {
+        if (a == double.NegativeInfinity)
+            return b;
+
+        if (b == double.NegativeInfinity)
+            return a;
+
+        return Math.Max(a, b) + Math.Log(1.0 + Math.Exp(-Math.Abs(a - b)));
     }
 
     private static double ScoreBlend(
