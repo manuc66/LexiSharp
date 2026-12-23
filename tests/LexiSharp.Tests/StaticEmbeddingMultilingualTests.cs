@@ -209,6 +209,21 @@ public sealed class StaticEmbeddingMultilingualTests
     }
 
     [Fact]
+    public void BertCleanTextKeepsUnassignedCodePointsAndDropsPrivateUse()
+    {
+        const string json = """
+            {"normalizer":{"type":"BertNormalizer","clean_text":true,"handle_chinese_chars":false,"strip_accents":false,"lowercase":false},
+             "pre_tokenizer":{"type":"BertPreTokenizer"},
+             "model":{"type":"WordPiece","unk_token":"[UNK]","vocab":{"[UNK]":0,"ab":1}}}
+            """;
+        StaticEmbeddingTokenizer tokenizer = StaticEmbeddingTokenizer.FromJson(json);
+
+        Assert.Equal([1], tokenizer.Tokenize("ab"));
+        Assert.Equal([1], tokenizer.Tokenize("a\uE000b"));
+        Assert.Empty(tokenizer.Tokenize("a\U000A7B3Ab"));
+    }
+
+    [Fact]
     public void ExtendedPipelinesRejectMalformedPartsAndUnsupportedConstructs()
     {
         Assert.Throws<InvalidDataException>(() => StaticEmbeddingTokenizer.FromJson(

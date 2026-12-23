@@ -86,6 +86,13 @@ ONNX-only repositories with no `model.safetensors`, and 2 sparse `shimmer` check
 wider Hugging Face `model2vec` tag has 626 repositories, mostly derivatives of these models, and
 was not audited checkpoint by checkpoint.
 
+One residual edge is version-bound: for code points assigned after the Unicode tables used by the
+reference `tokenizers` crates (a few recent punctuation, format, combining and modifier letters),
+tokenization can differ from Hugging Face `tokenizers` 0.21.4 because .NET 10 classifies and
+normalizes with its own Unicode tables. Ordinary text in the tested scripts matches; a fixed bug
+here was keeping unassigned code points (general category `Cn`) during BERT clean-text, as the
+reference does.
+
 `StaticEmbeddingModelOptions` overrides `normalize` or `max_length` from `config.json`; the
 effective settings and model data are folded into `EmbeddingSignature`, so a dense index
 refuses vectors from a different model or configuration. The package uses only the BCL and

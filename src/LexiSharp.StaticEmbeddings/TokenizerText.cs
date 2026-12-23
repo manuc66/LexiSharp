@@ -17,11 +17,12 @@ internal static class TokenizerText
         if (rune.Value is '\t' or '\n' or '\r')
             return false;
 
+        // The reference BertNormalizer calls `unicode_categories::is_other`, which covers Cc, Cf
+        // and Co but deliberately leaves unassigned code points (Cn) in the text. Surrogates
+        // cannot reach this method because a Rune is always a Unicode scalar value.
         return Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control
             or UnicodeCategory.Format
-            or UnicodeCategory.Surrogate
-            or UnicodeCategory.PrivateUse
-            or UnicodeCategory.OtherNotAssigned;
+            or UnicodeCategory.PrivateUse;
     }
 
     public static bool IsChineseCharacter(int codePoint) =>
