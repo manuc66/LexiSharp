@@ -13,11 +13,17 @@ The page indexes the demo corpus in memory and searches it with `RankedTextSearc
 
 ## Loading a Model2Vec checkpoint in the tab
 
-No checkpoint ships with the repository. The panel has a **Load potion-base-8M from Hugging Face**
-button, or open `/?model=hf`, which downloads `minishlab/potion-base-8M` at the pinned commit
-`bf8b056651a2c21b8d2565580b8569da283cab23` directly from Hugging Face's CORS-enabled CDN into the
-tab (~29 MB: `config.json`, `tokenizer.json`, `model.safetensors`). The status line shows the
-measured download size, download time, parse time and corpus-embedding time.
+No checkpoint ships with the repository. The panel has two pinned Hugging Face buttons:
+
+- **Load potion-base-8M from Hugging Face** (`/?model=hf`) downloads `minishlab/potion-base-8M`
+  at commit `bf8b056651a2c21b8d2565580b8569da283cab23` (~29 MB).
+- **Load blink-multilingual-64M-int8 from Hugging Face** (`/?model=hf-multilingual`) downloads
+  `minishlab/blink-multilingual-64M-int8` at commit
+  `6221f95907a4522e78e9e7663ec65bf86edcffa7` (~76 MB).
+
+Both fetch `config.json`, `tokenizer.json` and `model.safetensors` directly from Hugging Face's
+CORS-enabled CDN into the tab. The status line shows the measured download size, download time,
+parse time and corpus-embedding time.
 
 A local checkpoint folder can also be served: copy a Model2Vec folder (for example
 `minishlab/potion-base-8M`) under

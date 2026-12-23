@@ -244,6 +244,8 @@ public sealed class StaticEmbeddingModelTests
         WriteCheckpoint(temp16.Path, """{"normalize":true,"max_length":32}""", tensors16);
         var model16 = new StaticEmbeddingModel(temp16.Path);
         AssertVector(model16.GetEmbedding("hello world").Span, 0.7071068f, 0.7071068f, 0f, 0f);
+        AssertVector(model16.GetTokenEmbeddings("hello world", EmbeddingUse.Passage)[0].Span, 1f, 0f, 0f, 0f);
+        AssertVector(model16.GetTokenEmbeddings("hello world", EmbeddingUse.Passage)[1].Span, 0f, 1f, 0f, 0f);
 
         using var temp8 = new RegressionTestSupport.TemporaryDirectory();
         Directory.CreateDirectory(temp8.Path);
@@ -257,6 +259,42 @@ public sealed class StaticEmbeddingModelTests
             WriteSafeTensors(Tensor("embeddings", "I8", [17, 4], int8)));
         var model8 = new StaticEmbeddingModel(temp8.Path);
         AssertVector(model8.GetEmbedding("hello world").Span, 0.7071068f, 0.7071068f, 0f, 0f);
+        AssertVector(model8.GetTokenEmbeddings("hello world", EmbeddingUse.Passage)[0].Span, 127f, 0f, 0f, 0f);
+        AssertVector(model8.GetTokenEmbeddings("hello world", EmbeddingUse.Passage)[1].Span, 0f, 127f, 0f, 0f);
+    }
+
+    [Fact]
+    public void CompactMatricesHonorWeights()
+    {
+        using var temp16 = new RegressionTestSupport.TemporaryDirectory();
+        Directory.CreateDirectory(temp16.Path);
+        float[] weights = new float[17];
+        Array.Fill(weights, 1f);
+        weights[5] = 2f;
+        weights[6] = 3f;
+        WriteCheckpoint(temp16.Path, """{"normalize":false,"max_length":32}""",
+            WriteSafeTensors(
+                Tensor("embeddings", "F16", [17, 4], HalfBytes(TinyEmbeddingFloats())),
+                Tensor("weights", "F32", [17], FloatBytes(weights))));
+        var model16 = new StaticEmbeddingModel(temp16.Path);
+        AssertVector(model16.GetEmbedding("hello world").Span, 1f, 1.5f, 0f, 0f);
+        AssertVector(model16.GetTokenEmbeddings("hello world", EmbeddingUse.Passage)[1].Span, 0f, 3f, 0f, 0f);
+
+        using var temp8 = new RegressionTestSupport.TemporaryDirectory();
+        Directory.CreateDirectory(temp8.Path);
+        float[] raw = new float[17 * 4];
+        raw[5 * 4] = 127f;
+        raw[6 * 4 + 1] = 127f;
+        byte[] int8 = new byte[17 * 4];
+        for (int i = 0; i < raw.Length; i++)
+            int8[i] = unchecked((byte)(sbyte)raw[i]);
+        WriteCheckpoint(temp8.Path, """{"normalize":false,"max_length":32}""",
+            WriteSafeTensors(
+                Tensor("embeddings", "I8", [17, 4], int8),
+                Tensor("weights", "F32", [17], FloatBytes(weights))));
+        var model8 = new StaticEmbeddingModel(temp8.Path);
+        AssertVector(model8.GetEmbedding("hello world").Span, 127f, 190.5f, 0f, 0f);
+        AssertVector(model8.GetTokenEmbeddings("hello world", EmbeddingUse.Passage)[0].Span, 254f, 0f, 0f, 0f);
     }
 
     [Fact]

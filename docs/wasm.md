@@ -52,27 +52,32 @@ limited to the 26 documents whose vectors were generated.
 
 ### Loading a checkpoint in the tab
 
-No checkpoint ships with this site. The page's panel has a **Load potion-base-8M from Hugging
-Face** button — or open `/wasm/?model=hf` — that downloads `minishlab/potion-base-8M` at the pinned
-commit `bf8b056651a2c21b8d2565580b8569da283cab23` straight into the tab. Hugging Face serves the
-files with CORS headers, so the ~29 MB reaches the browser from its CDN without a LexiSharp server
-in between; pinning the commit keeps the bytes, and the `EmbeddingSignature`, stable across visits.
+No checkpoint ships with this site. The page's panel has two pinned Hugging Face buttons:
+**Load potion-base-8M from Hugging Face** (`/wasm/?model=hf`) downloads `minishlab/potion-base-8M`
+at commit `bf8b056651a2c21b8d2565580b8569da283cab23`, and **Load blink-multilingual-64M-int8 from
+Hugging Face** (`/wasm/?model=hf-multilingual`) downloads `minishlab/blink-multilingual-64M-int8`
+at commit `6221f95907a4522e78e9e7663ec65bf86edcffa7`. Hugging Face serves the files with CORS
+headers, so the ~29 MB English checkpoint or the ~76 MB multilingual one reaches the browser from
+its CDN without a LexiSharp server in between; pinning the commits keeps the bytes, and the
+`EmbeddingSignature`, stable across visits.
 
 A Model2Vec folder (`config.json`, `tokenizer.json` or `vocab.txt`, `model.safetensors`) can also
 be deployed under `/wasm/models/` and opened as `/wasm/?model=models/<name>`, or the same files can
 be picked from disk in the page's panel. The same loader handles the multilingual tokenizer
-pipelines (Unigram, WordLevel, metaspace and precompiled normalizers) when the checkpoint is
-served or picked; only the pinned button downloads an English model. In every case the tab reads
-the bytes, builds the tokenizer and calls `StaticEmbeddingModel.FromBytes`, then tokenizes, pools
-and compares vectors itself: the corpus is embedded in the tab, the precomputed "similar" vectors
-are replaced with live ones, and
-the `dense` and `hybrid` retrieval lanes join BM25. The status line reports the measured download
-size, download time, parse time and corpus-embedding time of the visit. The model is a ~29 MB
-download for `potion-base-8M`, which is why it is opt-in rather than the default.
+pipelines (Unigram, WordLevel, metaspace and precompiled normalizers) for served or picked
+checkpoints as well. In every case the tab reads the bytes, builds the tokenizer and calls
+`StaticEmbeddingModel.FromBytes`, then tokenizes, pools and compares vectors itself: the corpus is
+embedded in the tab, the precomputed "similar" vectors are replaced with live ones, and the
+`dense` and `hybrid` retrieval lanes join BM25. The status line reports the measured download
+size, download time, parse time and corpus-embedding time of the visit. Both checkpoints are
+opt-in downloads rather than the default.
 
 In a local headless Chromium run on 2026-12-23, `/wasm/?model=hf` fetched 29.5 MB in 2.4 s, parsed
-the checkpoint in 1.5 s and embedded the 26 documents in 31 ms. Those figures describe that run (the
-page prints its own live timings), not a spec.
+the checkpoint in 1.5 s and embedded the 26 documents in 31 ms. On the same day,
+`/wasm/?model=hf-multilingual` fetched 72.1 MiB in 6.5 s, parsed the checkpoint in 4.5 s and
+embedded the 26 documents in 28 ms; the int8 weights stay compact in the tab instead of being
+widened to a 256 MB float array. Those figures describe those runs (the page prints its own live
+timings), not a spec.
 
 ## What it does not cover
 

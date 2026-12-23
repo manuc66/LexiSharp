@@ -26,6 +26,8 @@ Supported checkpoint data: `model.safetensors` with `embeddings` in `F32`, `F16`
 and Unicode normalizers; `BertPreTokenizer`, `Whitespace`, `WhitespaceSplit`, `Metaspace`,
 `FixedLength` and `Sequence` pre-tokenizers; `WordPiece`, `WordLevel` and `Unigram` models with
 `added_tokens` (`single_word`, `lstrip`, `rstrip`, `normalized`); or a `vocab.txt` fallback.
+`F16` and `I8` embedding matrices stay compact in memory (2 and 1 byte per value) and are widened
+per token when pooled.
 
 ## Usage
 

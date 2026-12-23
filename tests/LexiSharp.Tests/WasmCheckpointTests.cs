@@ -116,6 +116,67 @@ public sealed class WasmCheckpointTests
     }
 
     [Fact]
+    public void MultilingualDemoCheckpointIsPinnedToACommitOnHuggingFace()
+    {
+        Assert.Equal("minishlab/blink-multilingual-64M-int8", WasmCheckpoint.MultilingualDemoRepository);
+        Assert.Matches("^[0-9a-f]{40}$", WasmCheckpoint.MultilingualDemoRevision);
+        Assert.Equal(
+            new[] { "config.json", "tokenizer.json", "model.safetensors" },
+            WasmCheckpoint.MultilingualDemoFiles);
+
+        foreach (string fileName in WasmCheckpoint.MultilingualDemoFiles)
+        {
+            Uri url = WasmCheckpoint.FileUrl(
+                WasmCheckpoint.MultilingualDemoRepository, WasmCheckpoint.MultilingualDemoRevision, fileName);
+
+            Assert.Equal(
+                $"https://huggingface.co/minishlab/blink-multilingual-64M-int8/resolve/{WasmCheckpoint.MultilingualDemoRevision}/{fileName}",
+                url.AbsoluteUri);
+        }
+    }
+
+    [Fact]
+    public void ResolvesThePinnedDemoKeysAndLeavesServedFoldersAlone()
+    {
+        Assert.True(WasmCheckpoint.TryResolveDemo("hf", out string repository, out string revision, out IReadOnlyList<string> files));
+        Assert.Equal(WasmCheckpoint.DemoRepository, repository);
+        Assert.Equal(WasmCheckpoint.DemoRevision, revision);
+        Assert.Equal(WasmCheckpoint.DemoFiles, files);
+
+        Assert.True(WasmCheckpoint.TryResolveDemo("HF-MULTILINGUAL", out repository, out revision, out files));
+        Assert.Equal(WasmCheckpoint.MultilingualDemoRepository, repository);
+        Assert.Equal(WasmCheckpoint.MultilingualDemoRevision, revision);
+        Assert.Equal(WasmCheckpoint.MultilingualDemoFiles, files);
+
+        Assert.False(WasmCheckpoint.TryResolveDemo("models/potion-base-8M", out repository, out revision, out files));
+        Assert.False(WasmCheckpoint.TryResolveDemo(null, out _, out _, out _));
+        Assert.Equal(string.Empty, repository);
+        Assert.Equal(string.Empty, revision);
+        Assert.Empty(files);
+    }
+
+    [Fact]
+    public void LoadsTheMultilingualFixtureFromBytes()
+    {
+        string directory = Path.Combine(
+            AppContext.BaseDirectory, "TestData", "static-embeddings", "multilingual-unigram");
+        var files = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["model.safetensors"] = File.ReadAllBytes(Path.Combine(directory, "model.safetensors")),
+            ["config.json"] = File.ReadAllBytes(Path.Combine(directory, "config.json")),
+            ["tokenizer.json"] = File.ReadAllBytes(Path.Combine(directory, "tokenizer.json")),
+        };
+
+        StaticEmbeddingModel fromFiles = WasmCheckpoint.FromFiles(files);
+        var fromDirectory = new StaticEmbeddingModel(directory);
+
+        Assert.Equal(fromDirectory.EmbeddingSignature, fromFiles.EmbeddingSignature);
+        Assert.Equal(fromDirectory.Tokenizer.Tokenize("Hello, world!"), fromFiles.Tokenizer.Tokenize("Hello, world!"));
+        Assert.True(fromDirectory.GetEmbedding("Hello, world!").Span
+            .SequenceEqual(fromFiles.GetEmbedding("Hello, world!").Span));
+    }
+
+    [Fact]
     public void RepositoryMustBeOwnerSlashName()
     {
         Assert.Throws<ArgumentException>(() => WasmCheckpoint.FileUrl("potion-base-8M", "rev", "config.json"));

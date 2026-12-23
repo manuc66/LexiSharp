@@ -140,7 +140,7 @@ internal sealed class SafeTensorsFile
 
     public bool TryGetTensor(string name, out TensorView tensor) => _tensors.TryGetValue(name, out tensor!);
 
-    public float[] ReadEmbeddingFloats(TensorView tensor)
+    public EmbeddingTable ReadEmbeddingTable(TensorView tensor)
     {
         if (tensor.Shape.Length != 2 || tensor.Shape[0] <= 0 || tensor.Shape[1] <= 0)
             throw new InvalidDataException($"Tensor '{tensor.Name}' must be a non-empty rank-2 matrix.");
@@ -151,31 +151,45 @@ internal sealed class SafeTensorsFile
             throw new InvalidDataException($"Tensor '{tensor.Name}' is too large for a single array.");
 
         ReadOnlySpan<byte> bytes = _data.Span.Slice(DataStart + tensor.Offset, tensor.ByteLength);
-        var values = new float[(int)count];
+        int rows = (int)tensor.Shape[0];
+        int columns = (int)tensor.Shape[1];
 
         switch (tensor.Dtype)
         {
             case "F32":
+            {
+                var values = new float[(int)count];
+
                 for (int i = 0; i < values.Length; i++)
                     values[i] = BinaryPrimitives.ReadSingleLittleEndian(bytes.Slice(i * 4, 4));
-                break;
+
+                return EmbeddingTable.FromFloat32(rows, columns, values);
+            }
 
             case "F16":
+            {
+                var values = new Half[(int)count];
+
                 for (int i = 0; i < values.Length; i++)
-                    values[i] = (float)BitConverter.UInt16BitsToHalf(BinaryPrimitives.ReadUInt16LittleEndian(bytes.Slice(i * 2, 2)));
-                break;
+                    values[i] = BitConverter.UInt16BitsToHalf(BinaryPrimitives.ReadUInt16LittleEndian(bytes.Slice(i * 2, 2)));
+
+                return EmbeddingTable.FromFloat16(rows, columns, values);
+            }
 
             case "I8":
+            {
+                var values = new sbyte[(int)count];
+
                 for (int i = 0; i < values.Length; i++)
                     values[i] = (sbyte)bytes[i];
-                break;
+
+                return EmbeddingTable.FromInt8(rows, columns, values);
+            }
 
             default:
                 throw new NotSupportedException(
                     $"Tensor '{tensor.Name}' has dtype {tensor.Dtype}; embeddings support F32, F16 and I8.");
         }
-
-        return values;
     }
 
     public float[]? ReadOptionalVectorFloats(string name)

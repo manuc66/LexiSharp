@@ -75,7 +75,16 @@ rejected as unsupported checkpoints.
 
 Pooling weights each token vector, remaps it through `mapping` when present, divides by the token
 count and L2-normalizes when `normalize` is enabled. Text with no known tokens yields the zero
-vector, so every embedding keeps the declared `Dimension`.
+vector, so every embedding keeps the declared `Dimension`. `F16` and `I8` matrices stay in their
+stored width in memory (2 and 1 byte per value) and are widened per token when pooled or returned
+by `GetTokenEmbeddings`, instead of allocating a full `float[]` copy on load.
+
+The official `minishlab` inventory on 2026-12-23 has 27 repositories: 21 dense checkpoints whose
+tokenizer parses and whose safetensors layout and dtypes are supported by this package, 4
+ONNX-only repositories with no `model.safetensors`, and 2 sparse `shimmer` checkpoints
+(`embeddings.indptr`/`data`/`indices`) that are not dense matrices. All 27 tokenizers parse. The
+wider Hugging Face `model2vec` tag has 626 repositories, mostly derivatives of these models, and
+was not audited checkpoint by checkpoint.
 
 `StaticEmbeddingModelOptions` overrides `normalize` or `max_length` from `config.json`; the
 effective settings and model data are folded into `EmbeddingSignature`, so a dense index
@@ -100,7 +109,7 @@ keeps its model-free default when the option is omitted. No checkpoint is bundle
 | `bench/LexiSharp.Eval` | `--static-model <dir>` | adds the `Dense <provider>` and `Hybrid BM25+<provider> RRF` rows next to the BM25/BEIR rows, so a static model is measured on the same corpus and qrels |
 | `samples/LexiSharp.RagDemo` | `--model <dir>` + `--mode lexical\|dense\|hybrid` | swaps the deterministic hashing embedder for the static model in the MMR stage and adds the dense/hybrid retrieval lanes; default is `lexical` without a model and `hybrid` with one, packing unchanged |
 | `samples/LexiSharp.Demo` | `--model <dir>` | swaps the hashing embedder in the dense, hybrid, MMR and cascade lanes and in the centroid/nearest-neighbour classifiers; `/api/meta` reports the provider name, dimension and signature |
-| `samples/LexiSharp.WasmDemo` | button, `?model=hf`, `?model=<relative dir>`, or file picker | loads a pinned or picked checkpoint with `StaticEmbeddingModel.FromBytes` inside the tab: live vectors replace `embeddings.json`, and `dense`/`hybrid` retrieval lanes join `lexical`; without it the page stays precomputed + BM25 |
+| `samples/LexiSharp.WasmDemo` | buttons, `?model=hf`, `?model=hf-multilingual`, `?model=<relative dir>`, or file picker | loads a pinned or picked checkpoint with `StaticEmbeddingModel.FromBytes` inside the tab: live vectors replace `embeddings.json`, and `dense`/`hybrid` retrieval lanes join `lexical`; without it the page stays precomputed + BM25 |
 
 `lexisharp search`, `lexisharp benchmark`, the demos and the evaluation harness all validate the
 checkpoint directory before indexing, and report a missing or malformed model as a normal error
@@ -117,11 +126,12 @@ A Blazor WebAssembly tab has no file system, so the package exposes
 constructor; it takes the same files' bytes and yields the same properties, embeddings and
 `EmbeddingSignature`. The demo uses it in three ways:
 
-- **Pinned Hugging Face download.** The panel's button, or `?model=hf`, fetches
-  `minishlab/potion-base-8M` at commit `bf8b056651a2c21b8d2565580b8569da283cab23` from Hugging
-  Face's CORS-enabled CDN straight into the tab. No LexiSharp server is involved; the pin keeps the
-  bytes and the `EmbeddingSignature` stable. The page reports the measured download, parse and
-  embedding times.
+- **Pinned Hugging Face downloads.** The panel's first button, or `?model=hf`, fetches
+  `minishlab/potion-base-8M` at commit `bf8b056651a2c21b8d2565580b8569da283cab23`; the second
+  button, or `?model=hf-multilingual`, fetches `minishlab/blink-multilingual-64M-int8` at commit
+  `6221f95907a4522e78e9e7663ec65bf86edcffa7`. Both come from Hugging Face's CORS-enabled CDN
+  straight into the tab. No LexiSharp server is involved; the pins keep the bytes and the
+  `EmbeddingSignature` stable. The page reports the measured download, parse and embedding times.
 - **Served checkpoint.** Copy a Model2Vec folder under `wwwroot/models/<name>/` (the path is
   git-ignored, so no checkpoint enters the repository) and open `?model=models/<name>`. The page
   fetches `config.json`, `tokenizer.json` (or `vocab.txt`) and `model.safetensors`, loads them in
@@ -131,8 +141,9 @@ constructor; it takes the same files' bytes and yields the same properties, embe
 - **Picked files.** The same page accepts the checkpoint files through a file input, so a local
   checkpoint can be tried without serving it. Nothing leaves the tab in any of the three cases.
 
-The payload cost is the host's choice: `potion-base-8M` is a ~29 MB download, which is why the
-default stays on the small precomputed file and no checkpoint is bundled.
+The payload cost is the host's choice: `potion-base-8M` is a ~29 MB download and
+`blink-multilingual-64M-int8` is ~76 MB (64 MB of int8 weights plus the 11.6 MB tokenizer), which
+is why the default stays on the small precomputed file and no checkpoint is bundled.
 
 ## Measured on the BEIR corpora
 
@@ -174,6 +185,66 @@ What this says, and what it does not:
 - On NFCorpus the harness flags the default-analysis index as more than 3 % away from the
   Anserini reference fingerprint, so the rows above are compared **within the same run**; they are
   not a claim against the published BEIR numbers. The relative ordering is the measurement.
+
+## Measured on a multilingual corpus
+
+The multilingual checkpoints were measured on 2026-12-23 on the German, Italian and Dutch splits
+of [`ellamind/wikipedia-2023-11-retrieval-multilingual`](https://huggingface.co/datasets/ellamind/wikipedia-2023-11-retrieval-multilingual-corpus):
+13,500 Wikipedia passages, 1,500 queries and 9 graded qrels per query (one grade 1, eight grade
+0.5). The run used the same in-memory harness shape as the BEIR rows: BM25 (`k1=1.5`, `b=0.75`,
+default analysis), dense embeddings of `title + " " + text` with `StaticEmbeddingModel`, RRF
+hybrid, top 10, exponential nDCG gains. `blink-multilingual-64M-int8` and
+`potion-multilingual-128M` are the two multilingual checkpoints compared:
+
+| Language | Config | nDCG@10 | MAP@10 | MRR@10 | R@10 |
+|---|---|---:|---:|---:|---:|
+| German | BM25 | 0.659 | 0.448 | 0.959 | 0.506 |
+| | Dense `potion-multilingual-128M` | 0.536 | 0.319 | 0.878 | 0.373 |
+| | Hybrid BM25+potion RRF | 0.659 | 0.449 | 0.959 | 0.507 |
+| | Dense `blink-multilingual-64M-int8` | 0.728 | 0.567 | 0.983 | 0.612 |
+| | Hybrid BM25+blink RRF | 0.756 | 0.598 | 0.985 | 0.646 |
+| Italian | BM25 | 0.666 | 0.440 | 0.965 | 0.509 |
+| | Dense `potion-multilingual-128M` | 0.464 | 0.246 | 0.815 | 0.300 |
+| | Hybrid BM25+potion RRF | 0.605 | 0.373 | 0.931 | 0.443 |
+| | Dense `blink-multilingual-64M-int8` | 0.695 | 0.516 | 0.972 | 0.563 |
+| | Hybrid BM25+blink RRF | 0.743 | 0.567 | 0.981 | 0.619 |
+| Dutch | BM25 | 0.678 | 0.474 | 0.957 | 0.532 |
+| | Dense `potion-multilingual-128M` | 0.504 | 0.294 | 0.835 | 0.351 |
+| | Hybrid BM25+potion RRF | 0.640 | 0.433 | 0.933 | 0.493 |
+| | Dense `blink-multilingual-64M-int8` | 0.693 | 0.525 | 0.958 | 0.572 |
+| | Hybrid BM25+blink RRF | 0.742 | 0.581 | 0.975 | 0.628 |
+
+What this says, and what it does not:
+
+- **`blink-multilingual-64M-int8` beats BM25 on all three languages** (0.728 vs 0.659 nDCG@10 on
+  German, 0.695 vs 0.666 on Italian, 0.693 vs 0.678 on Dutch) and RRF hybrid improves on both
+  lanes everywhere (0.756, 0.743, 0.742). Its int8 weights cost almost nothing on this corpus:
+  the float32 checkpoint reads 0.728227 on German against 0.728198 for int8.
+- **`potion-multilingual-128M` is below BM25** on these passages (0.536, 0.464, 0.504 nDCG@10);
+  hybrid is flat on German and down on Italian and Dutch. A larger checkpoint is not automatically
+  a better retriever, and the 512 MB float32 payload buys no win here.
+- This is one Wikipedia-passage benchmark with synthetic-style graded qrels, not a universal
+  ranking; measure on your own corpus. The dense lane is brute-force in-memory cosine, so these
+  rows say nothing about ANN latency.
+
+### Load time, memory and reference parity
+
+The same five real checkpoints were loaded by `StaticEmbeddingModel` on 2026-12-23 (load is the
+median of three runs; GC delta after a full collection and working set after load are from one
+run; 25 mixed-language texts embedded; parity against Model2Vec Python 0.13.0 / `model2vec-rs`
+0.6.1 on the same texts):
+
+| Checkpoint | Dtype | Load | GC delta | Working set | 25 texts | Parity |
+|---|---|---:|---:|---:|---:|---|
+| `potion-multilingual-128M` | F32 | 2.9 s | 545 MB | 1.21 GB | 10.6 ms | max abs diff 7.5e-8, 0 id mismatches |
+| `blink-multilingual-64M-int8` | I8 | 0.58 s | 96 MB | 237 MB | 4.1 ms | max abs diff 6.0e-8, 0 id mismatches |
+| `blink-multilingual-64M` | F32 | 1.14 s | 279 MB | 606 MB | 4.4 ms | max abs diff 6.0e-8, 0 id mismatches |
+| `potion-code-16M` | F32 | 0.26 s | 68 MB | 201 MB | 5.9 ms | max abs diff 1.5e-7, 0 id mismatches |
+| `potion-code-16M-v2` | F16 | 0.17 s | 38 MB | 108 MB | 13.1 ms | max abs diff 1.2e-4 vs float16 output, 0 id mismatches |
+
+The `F16` row compares against Model2Vec's float16 output (cosine ≥ 0.99999994); the other rows
+compare float32 outputs. Keeping `F16`/`I8` compact is what makes the int8 multilingual
+checkpoint fit a browser tab at ~64 MB of weights instead of a 256 MB widened float array.
 
 ## The MCP server
 

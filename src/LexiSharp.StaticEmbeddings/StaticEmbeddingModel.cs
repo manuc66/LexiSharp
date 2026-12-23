@@ -17,7 +17,8 @@ namespace LexiSharp.StaticEmbeddings;
 /// <c>model.safetensors</c>, <c>config.json</c> and <c>tokenizer.json</c> (or <c>vocab.txt</c>).
 /// The reader supports float32, float16 and int8 embedding matrices, plus the optional
 /// <c>weights</c> (<c>F32</c>, <c>F16</c> or <c>F64</c>) and <c>mapping</c> (<c>I64</c> or
-/// <c>I32</c>) tensors of vocabulary-quantized models.
+/// <c>I32</c>) tensors of vocabulary-quantized models. Float16 and int8 matrices stay in their
+/// stored width in memory and are widened per token when pooled.
 /// </para>
 /// <para>
 /// Embedding follows the reference Model2Vec algorithm: tokenize with the checkpoint's Hugging
@@ -34,7 +35,7 @@ namespace LexiSharp.StaticEmbeddings;
 /// </remarks>
 public sealed class StaticEmbeddingModel : IBatchEmbeddingProvider, ITokenEmbeddingProvider, IEmbeddingSignatureProvider
 {
-    private readonly float[] _embeddings;
+    private readonly EmbeddingTable _embeddings;
     private readonly float[]? _weights;
     private readonly int[]? _mapping;
     private readonly int _rows;
@@ -98,9 +99,9 @@ public sealed class StaticEmbeddingModel : IBatchEmbeddingProvider, ITokenEmbedd
         if (!tensors.TryGetTensor("embeddings", out SafeTensorsFile.TensorView embeddingTensor))
             throw new InvalidDataException($"'{source.SafetensorsPath}' has no 'embeddings' tensor.");
 
-        _embeddings = tensors.ReadEmbeddingFloats(embeddingTensor);
-        _rows = (int)embeddingTensor.Shape[0];
-        Dimension = (int)embeddingTensor.Shape[1];
+        _embeddings = tensors.ReadEmbeddingTable(embeddingTensor);
+        _rows = _embeddings.Rows;
+        Dimension = _embeddings.Columns;
 
         _weights = tensors.ReadOptionalVectorFloats("weights");
         _mapping = tensors.ReadOptionalMapping("mapping", _rows);
@@ -199,10 +200,7 @@ public sealed class StaticEmbeddingModel : IBatchEmbeddingProvider, ITokenEmbedd
             int tokenId = ids[i];
             int row = ResolveRow(tokenId);
             float weight = _weights is null ? 1f : GetWeight(tokenId);
-            ReadOnlySpan<float> source = _embeddings.AsSpan(row * Dimension, Dimension);
-
-            for (int j = 0; j < vector.Length; j++)
-                vector[j] += source[j] * weight;
+            _embeddings.Accumulate(row, weight, vector);
         }
 
         float inverseCount = 1f / ids.Count;
@@ -283,19 +281,15 @@ public sealed class StaticEmbeddingModel : IBatchEmbeddingProvider, ITokenEmbedd
             int tokenId = ids[i];
             int row = ResolveRow(tokenId);
 
-            if (_weights is null)
+            if (_weights is null && _embeddings.TryGetFloat32Row(row, out ReadOnlyMemory<float> rowMemory))
             {
-                vectors[i] = new ReadOnlyMemory<float>(_embeddings, row * Dimension, Dimension);
+                vectors[i] = rowMemory;
             }
             else
             {
-                float weight = GetWeight(tokenId);
+                float weight = _weights is null ? 1f : GetWeight(tokenId);
                 var scaled = new float[Dimension];
-                ReadOnlySpan<float> source = _embeddings.AsSpan(row * Dimension, Dimension);
-
-                for (int j = 0; j < scaled.Length; j++)
-                    scaled[j] = source[j] * weight;
-
+                _embeddings.Accumulate(row, weight, scaled);
                 vectors[i] = scaled;
             }
         }

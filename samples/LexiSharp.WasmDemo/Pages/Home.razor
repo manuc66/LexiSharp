@@ -79,15 +79,20 @@
         }
     </div>
     <p class="wasm-model-note">
-        No checkpoint ships with this demo. Load <code>minishlab/potion-base-8M</code> directly from
-        Hugging Face (a pinned commit, ~29 MB, fetched by the browser — nothing is uploaded) or
-        pick a local checkpoint below. A folder served under the site is loaded with
-        <code>?model=models/&lt;name&gt;</code>; <code>?model=hf</code> loads the Hugging Face
-        checkpoint on page open. The files are parsed and executed in this tab.
+        No checkpoint ships with this demo. Load <code>minishlab/potion-base-8M</code> (~29 MB) or
+        the multilingual <code>minishlab/blink-multilingual-64M-int8</code> (~76 MB) directly from
+        Hugging Face (pinned commits, fetched by the browser — nothing is uploaded) or pick a local
+        checkpoint below. A folder served under the site is loaded with
+        <code>?model=models/&lt;name&gt;</code>; <code>?model=hf</code> and
+        <code>?model=hf-multilingual</code> load the pinned checkpoints on page open. The files are
+        parsed and executed in this tab.
     </p>
     <div class="wasm-model-files wasm-model-actions">
-        <button class="wasm-model-button" @onclick="LoadDemoModelAsync" disabled="@_loadingModel">
-            @(_loadingModel ? "Downloading…" : "Load potion-base-8M from Hugging Face (~29 MB)")
+        <button class="wasm-model-button" @onclick="() => LoadDemoModelAsync(WasmCheckpoint.DemoModelKey)" disabled="@_loadingModel">
+            @(_loadingModel && _loadingDemoKey == WasmCheckpoint.DemoModelKey ? "Downloading…" : "Load potion-base-8M from Hugging Face (~29 MB)")
+        </button>
+        <button class="wasm-model-button" @onclick="() => LoadDemoModelAsync(WasmCheckpoint.MultilingualDemoModelKey)" disabled="@_loadingModel">
+            @(_loadingModel && _loadingDemoKey == WasmCheckpoint.MultilingualDemoModelKey ? "Downloading…" : "Load blink-multilingual-64M-int8 from Hugging Face (~76 MB)")
         </button>
         <InputFile OnChange="OnCheckpointFilesSelected" multiple accept=".json,.safetensors,.txt" />
     </div>
@@ -309,6 +314,7 @@ else if (!string.IsNullOrWhiteSpace(Query))
     private string? _modelStatus;
     private string? _modelError;
     private bool _loadingModel;
+    private string? _loadingDemoKey;
     private bool _liveEmbeddings;
     private string? _embeddingSignature;
     private double _embedMs;
@@ -355,9 +361,9 @@ else if (!string.IsNullOrWhiteSpace(Query))
         await LoadEmbeddingsAsync();
 
         string? requestedModel = QueryValue(Nav.Uri, "model");
-        if (string.Equals(requestedModel, "hf", StringComparison.OrdinalIgnoreCase))
+        if (WasmCheckpoint.TryResolveDemo(requestedModel, out _, out _, out _))
         {
-            await LoadDemoModelAsync();
+            await LoadDemoModelAsync(requestedModel!);
         }
         else if (!string.IsNullOrWhiteSpace(requestedModel))
         {
@@ -494,14 +500,23 @@ else if (!string.IsNullOrWhiteSpace(Query))
     /// sends CORS headers, so the bytes come straight from its CDN to the browser: no LexiSharp
     /// server is involved, and neither the corpus nor any query leaves the tab.
     /// </summary>
-    private async Task LoadDemoModelAsync()
+    private Task LoadDemoModelAsync() => LoadDemoModelAsync(WasmCheckpoint.DemoModelKey);
+
+    private async Task LoadDemoModelAsync(string demoKey)
     {
         if (_loadingModel)
             return;
 
+        if (!WasmCheckpoint.TryResolveDemo(demoKey, out string repository, out string revision, out IReadOnlyList<string> demoFiles))
+        {
+            _modelError = $"Unknown demo checkpoint '{demoKey}'.";
+            return;
+        }
+
         _loadingModel = true;
+        _loadingDemoKey = demoKey;
         _modelError = null;
-        _modelStatus = $"Downloading {WasmCheckpoint.DemoRepository} from Hugging Face…";
+        _modelStatus = $"Downloading {repository} from Hugging Face…";
 
         try
         {
@@ -509,10 +524,10 @@ else if (!string.IsNullOrWhiteSpace(Query))
             var files = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
             long bytes = 0;
 
-            foreach (string fileName in WasmCheckpoint.DemoFiles)
+            foreach (string fileName in demoFiles)
             {
                 byte[] content = await Http.GetByteArrayAsync(
-                    WasmCheckpoint.FileUrl(WasmCheckpoint.DemoRepository, WasmCheckpoint.DemoRevision, fileName));
+                    WasmCheckpoint.FileUrl(repository, revision, fileName));
 
                 files[fileName] = content;
                 bytes += content.Length;
@@ -542,6 +557,7 @@ else if (!string.IsNullOrWhiteSpace(Query))
         finally
         {
             _loadingModel = false;
+            _loadingDemoKey = null;
         }
     }
 

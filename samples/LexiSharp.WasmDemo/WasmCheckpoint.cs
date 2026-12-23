@@ -13,7 +13,10 @@ internal static class WasmCheckpoint
     /// <summary>Upper bound on one checkpoint file read from disk (<c>model.safetensors</c> is ~29 MB for potion-base-8M).</summary>
     public const long MaxFileBytes = 256L * 1024 * 1024;
 
-    /// <summary>Repository the one-click demo downloads its checkpoint from.</summary>
+    /// <summary>Query value selecting the English pinned demo checkpoint.</summary>
+    public const string DemoModelKey = "hf";
+
+    /// <summary>Repository the one-click English demo downloads its checkpoint from.</summary>
     public const string DemoRepository = "minishlab/potion-base-8M";
 
     /// <summary>
@@ -23,8 +26,52 @@ internal static class WasmCheckpoint
     /// </summary>
     public const string DemoRevision = "bf8b056651a2c21b8d2565580b8569da283cab23";
 
-    /// <summary>The three checkpoint files the demo fetches, in download order.</summary>
+    /// <summary>The three checkpoint files the English demo fetches, in download order.</summary>
     public static IReadOnlyList<string> DemoFiles { get; } = ["config.json", "tokenizer.json", "model.safetensors"];
+
+    /// <summary>Query value selecting the pinned multilingual demo checkpoint.</summary>
+    public const string MultilingualDemoModelKey = "hf-multilingual";
+
+    /// <summary>Repository the one-click multilingual demo downloads its checkpoint from.</summary>
+    public const string MultilingualDemoRepository = "minishlab/blink-multilingual-64M-int8";
+
+    /// <summary>Commit of <see cref="MultilingualDemoRepository"/> the demo pins.</summary>
+    public const string MultilingualDemoRevision = "6221f95907a4522e78e9e7663ec65bf86edcffa7";
+
+    /// <summary>The three checkpoint files the multilingual demo fetches, in download order.</summary>
+    public static IReadOnlyList<string> MultilingualDemoFiles { get; } = ["config.json", "tokenizer.json", "model.safetensors"];
+
+    /// <summary>
+    /// Resolves a <c>?model=</c> value to one of the pinned Hugging Face checkpoints. Returns false
+    /// for a served folder path, which the page loads from its own origin instead.
+    /// </summary>
+    public static bool TryResolveDemo(
+        string? requested,
+        out string repository,
+        out string revision,
+        out IReadOnlyList<string> files)
+    {
+        if (string.Equals(requested, DemoModelKey, StringComparison.OrdinalIgnoreCase))
+        {
+            repository = DemoRepository;
+            revision = DemoRevision;
+            files = DemoFiles;
+            return true;
+        }
+
+        if (string.Equals(requested, MultilingualDemoModelKey, StringComparison.OrdinalIgnoreCase))
+        {
+            repository = MultilingualDemoRepository;
+            revision = MultilingualDemoRevision;
+            files = MultilingualDemoFiles;
+            return true;
+        }
+
+        repository = string.Empty;
+        revision = string.Empty;
+        files = Array.Empty<string>();
+        return false;
+    }
 
     /// <summary>
     /// Builds the Hugging Face URL of one file of a pinned checkpoint. The repository returns the

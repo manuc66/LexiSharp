@@ -43,7 +43,15 @@
   `single_word`/`lstrip`/`rstrip`/`normalized` matched with a compact longest-match trie. This
   covers `potion-multilingual-128M`, `blink-multilingual-64M`, `potion-code-16M` (`F64` weights
   included) and `M2V_base_glove`; sparse `shimmer` checkpoints are not dense embeddings and stay
-  unsupported. Pooling averages token
+  unsupported. `F16` and `I8` embedding matrices stay in their stored width in memory and are
+  widened per token when pooled instead of being copied into a full `float[]` on load (the int8
+  multilingual checkpoint holds ~64 MB of weights rather than 256 MB). Real-checkpoint parity
+  against Model2Vec Python was measured on `potion-multilingual-128M`, `blink-multilingual-64M`
+  (F32 and int8), `potion-code-16M` and `potion-code-16M-v2`; on the German/Italian/Dutch
+  `ellamind/wikipedia-2023-11-retrieval-multilingual` passages, `blink-multilingual-64M-int8`
+  beats BM25 and its RRF hybrid improves on both lanes, while `potion-multilingual-128M` trails
+  BM25. The WASM demo now also pins `minishlab/blink-multilingual-64M-int8` behind a second
+  button and `?model=hf-multilingual`. Pooling averages token
   vectors with optional per-token weights and vocabulary mapping, divides by the token count and
   L2-normalizes when configured; unknown or empty text yields the zero vector. `StaticEmbeddingModelOptions`
   overrides `normalize`/`max_length`, and the effective settings and model data feed the
