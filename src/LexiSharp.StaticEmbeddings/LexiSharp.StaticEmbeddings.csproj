@@ -27,6 +27,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="LexiSharp.Tests" />
+    <InternalsVisibleTo Include="LexiSharp.WasmDemo" />
   </ItemGroup>
 
 </Project>

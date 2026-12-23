@@ -209,6 +209,42 @@ public sealed class StaticEmbeddingMultilingualTests
     }
 
     [Fact]
+    public void BertNormalizerUsesTheFrozenReferenceCategoryTables()
+    {
+        StaticEmbeddingTokenizer fixedLength =
+            StaticEmbeddingTokenizer.FromDirectory(TokenizerDirectory("wordpiece-fixed-length"));
+
+        // U+061D (new Arabic punctuation), U+0890/U+0891/U+08E2 (new format marks) and U+07FD
+        // (new nonspacing mark) are not in the unicode_categories tables of tokenizers 0.21.4, so
+        // the reference keeps them inside words instead of splitting or removing them.
+        Assert.Empty(fixedLength.Tokenize("a\u061Db"));
+        Assert.Empty(fixedLength.Tokenize("a\u0890b"));
+        Assert.Empty(fixedLength.Tokenize("a\u0891b"));
+        Assert.Empty(fixedLength.Tokenize("a\u08e2b"));
+        Assert.Empty(fixedLength.Tokenize("a\u07fdb"));
+        Assert.Equal([66], fixedLength.Tokenize("ab"));
+
+        StaticEmbeddingTokenizer flags =
+            StaticEmbeddingTokenizer.FromDirectory(TokenizerDirectory("wordpiece-added-flags"));
+        Assert.Empty(flags.Tokenize("hello\u07fd"));
+        Assert.Empty(flags.Tokenize("x\u061dhello"));
+        Assert.Empty(flags.Tokenize("hello\u0890"));
+        Assert.Equal([2], flags.Tokenize("hello"));
+    }
+
+    [Fact]
+    public void Utf8JsonLoadMatchesStringLoadAndFingerprint()
+    {
+        string json = File.ReadAllText(Path.Combine(FixtureRoot, "wordpiece-fixed-length", "tokenizer.json"), Encoding.UTF8);
+        StaticEmbeddingTokenizer fromString = StaticEmbeddingTokenizer.FromJson(json);
+        StaticEmbeddingTokenizer fromBytes = StaticEmbeddingTokenizer.FromUtf8Json(Encoding.UTF8.GetBytes(json));
+
+        Assert.Equal(fromString.Fingerprint, fromBytes.Fingerprint);
+        Assert.Equal(fromString.MedianTokenLength, fromBytes.MedianTokenLength);
+        Assert.Equal([29, 16, 30, 5], fromBytes.Tokenize("Hello world!"));
+    }
+
+    [Fact]
     public void BertCleanTextKeepsUnassignedCodePointsAndDropsPrivateUse()
     {
         const string json = """

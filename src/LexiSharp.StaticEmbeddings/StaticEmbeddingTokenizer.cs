@@ -107,7 +107,7 @@ public sealed class StaticEmbeddingTokenizer
         if (!File.Exists(tokenizerJsonPath))
             throw new FileNotFoundException($"Tokenizer file not found: {tokenizerJsonPath}", tokenizerJsonPath);
 
-        return new StaticEmbeddingTokenizer(FromJson(File.ReadAllText(tokenizerJsonPath, Encoding.UTF8)));
+        return new StaticEmbeddingTokenizer(FromUtf8Json(File.ReadAllBytes(tokenizerJsonPath)));
     }
 
     /// <summary>Loads a tokenizer from a Model2Vec directory: <c>tokenizer.json</c> if present, else <c>vocab.txt</c>.</summary>
@@ -125,7 +125,7 @@ public sealed class StaticEmbeddingTokenizer
         string jsonPath = Path.Combine(directory, "tokenizer.json");
 
         if (File.Exists(jsonPath))
-            return FromJson(File.ReadAllText(jsonPath, Encoding.UTF8));
+            return FromUtf8Json(File.ReadAllBytes(jsonPath));
 
         string vocabularyPath = Path.Combine(directory, "vocab.txt");
 
@@ -145,14 +145,39 @@ public sealed class StaticEmbeddingTokenizer
     public static StaticEmbeddingTokenizer FromJson(string json)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(json);
+        return FromUtf8Json(Encoding.UTF8.GetBytes(json));
+    }
 
-        byte[] jsonBytes = Encoding.UTF8.GetBytes(json);
-        using JsonDocument document = JsonFile.Parse(jsonBytes, "tokenizer.json");
-        JsonElement root = document.RootElement;
+    /// <summary>Parses a tokenizer from its UTF-8 bytes without a UTF-16 round-trip.</summary>
+    internal static StaticEmbeddingTokenizer FromUtf8Json(byte[] jsonBytes)
+    {
+        if (jsonBytes.Length == 0)
+            throw new ArgumentException("The tokenizer JSON cannot be empty.", nameof(jsonBytes));
 
-        if (root.ValueKind != JsonValueKind.Object)
-            throw new InvalidDataException("tokenizer.json must be a JSON object.");
+        ParsedTokenizerJson? parsed = TryParseTokenizerJsonStreaming(jsonBytes);
 
+        if (parsed is null)
+        {
+            using JsonDocument document = JsonFile.Parse(jsonBytes, "tokenizer.json");
+            JsonElement root = document.RootElement;
+
+            if (root.ValueKind != JsonValueKind.Object)
+                throw new InvalidDataException("tokenizer.json must be a JSON object.");
+
+            parsed = ParseTokenizerJsonDocument(root);
+        }
+
+        return BuildTokenizer(parsed, jsonBytes);
+    }
+
+    private sealed record ParsedTokenizerJson(
+        StaticTokenizerNormalizer? Normalizer,
+        StaticTokenizerPreTokenizer? PreTokenizer,
+        StaticTokenizerModel Model,
+        List<AddedToken> AddedTokens);
+
+    private static ParsedTokenizerJson ParseTokenizerJsonDocument(JsonElement root)
+    {
         StaticTokenizerNormalizer? normalizer = null;
 
         if (root.TryGetProperty("normalizer", out JsonElement normalizerElement) && normalizerElement.ValueKind != JsonValueKind.Null)
@@ -168,6 +193,15 @@ public sealed class StaticEmbeddingTokenizer
 
         StaticTokenizerModel model = ParseModel(modelElement);
         List<AddedToken> addedTokens = ParseAddedTokens(root);
+        return new ParsedTokenizerJson(normalizer, preTokenizer, model, addedTokens);
+    }
+
+    private static StaticEmbeddingTokenizer BuildTokenizer(ParsedTokenizerJson parsed, byte[] jsonBytes)
+    {
+        StaticTokenizerNormalizer? normalizer = parsed.Normalizer;
+        StaticTokenizerPreTokenizer? preTokenizer = parsed.PreTokenizer;
+        StaticTokenizerModel model = parsed.Model;
+        List<AddedToken> addedTokens = parsed.AddedTokens;
 
         int maxId = model.MaxVocabularyId;
 
@@ -242,6 +276,481 @@ public sealed class StaticEmbeddingTokenizer
             normalizedSet,
             maxId + 1,
             fingerprint);
+    }
+
+    /// <summary>
+    /// Reads the standard <c>tokenizer.json</c> structure with <see cref="Utf8JsonReader"/>: the
+    /// large vocabulary and added-token collections are parsed straight from UTF-8 without building
+    /// a DOM for every token. Anything unexpected returns null so the JsonDocument path can report
+    /// the same detailed errors as before.
+    /// </summary>
+    private static ParsedTokenizerJson? TryParseTokenizerJsonStreaming(byte[] jsonBytes)
+    {
+        ReadOnlySpan<byte> payload = jsonBytes;
+
+        if (payload.Length >= 3 && payload[0] == 0xEF && payload[1] == 0xBB && payload[2] == 0xBF)
+            payload = payload[3..];
+
+        try
+        {
+            var reader = new Utf8JsonReader(payload, new JsonReaderOptions
+            {
+                AllowTrailingCommas = true,
+                CommentHandling = JsonCommentHandling.Skip,
+            });
+
+            if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+                return null;
+
+            StaticTokenizerNormalizer? normalizer = null;
+            StaticTokenizerPreTokenizer? preTokenizer = null;
+            StaticTokenizerModel? model = null;
+            List<AddedToken>? addedTokens = null;
+            bool sawModel = false;
+            bool closed = false;
+
+            while (reader.Read())
+            {
+                if (reader.TokenType == JsonTokenType.EndObject)
+                {
+                    closed = true;
+                    break;
+                }
+
+                if (reader.TokenType != JsonTokenType.PropertyName)
+                    return null;
+
+                string? name = reader.GetString();
+
+                if (!reader.Read())
+                    return null;
+
+                switch (name)
+                {
+                    case "normalizer":
+                        if (reader.TokenType == JsonTokenType.Null)
+                        {
+                            normalizer = null;
+                        }
+                        else
+                        {
+                            using JsonDocument value = JsonDocument.ParseValue(ref reader);
+                            normalizer = ParseNormalizer(value.RootElement.Clone());
+                        }
+                        break;
+
+                    case "pre_tokenizer":
+                        if (reader.TokenType == JsonTokenType.Null)
+                        {
+                            preTokenizer = null;
+                        }
+                        else
+                        {
+                            using JsonDocument value = JsonDocument.ParseValue(ref reader);
+                            preTokenizer = ParsePreTokenizer(value.RootElement.Clone());
+                        }
+                        break;
+
+                    case "added_tokens":
+                        if (reader.TokenType == JsonTokenType.Null)
+                        {
+                            addedTokens = new List<AddedToken>();
+                        }
+                        else if (reader.TokenType == JsonTokenType.StartArray)
+                        {
+                            addedTokens = TryParseAddedTokensStreaming(ref reader);
+                            if (addedTokens is null)
+                                return null;
+                        }
+                        else
+                        {
+                            return null;
+                        }
+                        break;
+
+                    case "model":
+                        if (reader.TokenType != JsonTokenType.StartObject)
+                            return null;
+
+                        model = TryParseModelStreaming(ref reader);
+                        if (model is null)
+                            return null;
+
+                        sawModel = true;
+                        break;
+
+                    default:
+                        reader.Skip();
+                        break;
+                }
+            }
+
+            if (!closed || !sawModel || model is null || reader.Read())
+                return null;
+
+            return new ParsedTokenizerJson(normalizer, preTokenizer, model, addedTokens ?? new List<AddedToken>());
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static List<AddedToken>? TryParseAddedTokensStreaming(ref Utf8JsonReader reader)
+    {
+        var tokens = new List<AddedToken>();
+
+        while (true)
+        {
+            if (!reader.Read())
+                return null;
+
+            if (reader.TokenType == JsonTokenType.EndArray)
+                return tokens;
+
+            if (reader.TokenType != JsonTokenType.StartObject)
+                return null;
+
+            int id = -1;
+            string? content = null;
+            bool singleWord = false;
+            bool lstrip = false;
+            bool rstrip = false;
+            bool normalized = false;
+            bool special = false;
+            bool hasId = false;
+            bool hasContent = false;
+
+            while (true)
+            {
+                if (!reader.Read())
+                    return null;
+
+                if (reader.TokenType == JsonTokenType.EndObject)
+                    break;
+
+                if (reader.TokenType != JsonTokenType.PropertyName)
+                    return null;
+
+                string? name = reader.GetString();
+
+                if (!reader.Read())
+                    return null;
+
+                switch (name)
+                {
+                    case "id":
+                        if (reader.TokenType != JsonTokenType.Number || !reader.TryGetInt32(out id))
+                            return null;
+
+                        hasId = true;
+                        break;
+
+                    case "content":
+                        if (reader.TokenType != JsonTokenType.String)
+                            return null;
+
+                        content = reader.GetString();
+                        hasContent = true;
+                        break;
+
+                    case "single_word":
+                        if (!TryReadOptionalBoolToken(ref reader, ref singleWord))
+                            return null;
+                        break;
+
+                    case "lstrip":
+                        if (!TryReadOptionalBoolToken(ref reader, ref lstrip))
+                            return null;
+                        break;
+
+                    case "rstrip":
+                        if (!TryReadOptionalBoolToken(ref reader, ref rstrip))
+                            return null;
+                        break;
+
+                    case "normalized":
+                        if (!TryReadOptionalBoolToken(ref reader, ref normalized))
+                            return null;
+                        break;
+
+                    case "special":
+                        if (!TryReadOptionalBoolToken(ref reader, ref special))
+                            return null;
+                        break;
+
+                    default:
+                        reader.Skip();
+                        break;
+                }
+            }
+
+            if (!hasId || !hasContent || content is null || id < 0 || content.Length == 0)
+                return null;
+
+            tokens.Add(new AddedToken(content, id, singleWord, lstrip, rstrip, normalized, special));
+        }
+    }
+
+    private static bool TryReadOptionalBoolToken(ref Utf8JsonReader reader, ref bool value)
+    {
+        switch (reader.TokenType)
+        {
+            case JsonTokenType.True:
+                value = true;
+                return true;
+
+            case JsonTokenType.False:
+                value = false;
+                return true;
+
+            case JsonTokenType.Null:
+                value = false;
+                return true;
+
+            default:
+                return false;
+        }
+    }
+
+    private static StaticTokenizerModel? TryParseModelStreaming(ref Utf8JsonReader reader)
+    {
+        string? modelType = null;
+        string? unknownToken = null;
+        string? continuingPrefix = null;
+        int maxInputCharsPerWord = 100;
+        int? unknownId = null;
+        bool byteFallback = false;
+        Dictionary<string, int>? vocabulary = null;
+        int maxVocabularyId = -1;
+        List<string>? unigramTokens = null;
+        List<double>? unigramScores = null;
+
+        while (true)
+        {
+            if (!reader.Read())
+                return null;
+
+            if (reader.TokenType == JsonTokenType.EndObject)
+                break;
+
+            if (reader.TokenType != JsonTokenType.PropertyName)
+                return null;
+
+            string? name = reader.GetString();
+
+            if (!reader.Read())
+                return null;
+
+            switch (name)
+            {
+                case "type":
+                    if (reader.TokenType != JsonTokenType.String)
+                        return null;
+
+                    modelType = reader.GetString();
+                    break;
+
+                case "unk_token":
+                    if (reader.TokenType == JsonTokenType.Null)
+                    {
+                        unknownToken = null;
+                    }
+                    else if (reader.TokenType == JsonTokenType.String)
+                    {
+                        unknownToken = reader.GetString();
+                    }
+                    else
+                    {
+                        return null;
+                    }
+                    break;
+
+                case "continuing_subword_prefix":
+                    if (reader.TokenType == JsonTokenType.Null)
+                    {
+                        continuingPrefix = null;
+                    }
+                    else if (reader.TokenType == JsonTokenType.String)
+                    {
+                        continuingPrefix = reader.GetString();
+                    }
+                    else
+                    {
+                        return null;
+                    }
+                    break;
+
+                case "max_input_chars_per_word":
+                    if (reader.TokenType == JsonTokenType.Null)
+                    {
+                        maxInputCharsPerWord = 100;
+                    }
+                    else if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out int configured))
+                    {
+                        maxInputCharsPerWord = configured;
+                    }
+                    else
+                    {
+                        return null;
+                    }
+                    break;
+
+                case "unk_id":
+                    if (reader.TokenType != JsonTokenType.Number || !reader.TryGetInt32(out int parsedUnknownId))
+                        return null;
+
+                    unknownId = parsedUnknownId;
+                    break;
+
+                case "byte_fallback":
+                    if (!TryReadOptionalBoolToken(ref reader, ref byteFallback))
+                        return null;
+                    break;
+
+                case "vocab":
+                    if (modelType is "WordPiece" or "WordLevel")
+                    {
+                        if (reader.TokenType != JsonTokenType.StartObject)
+                            return null;
+
+                        var dict = new Dictionary<string, int>(StringComparer.Ordinal);
+                        int maximumId = -1;
+
+                        while (true)
+                        {
+                            if (!reader.Read())
+                                return null;
+
+                            if (reader.TokenType == JsonTokenType.EndObject)
+                                break;
+
+                            if (reader.TokenType != JsonTokenType.PropertyName)
+                                return null;
+
+                            string? token = reader.GetString();
+
+                            if (token is null
+                                || !reader.Read()
+                                || reader.TokenType != JsonTokenType.Number
+                                || !reader.TryGetInt32(out int id)
+                                || id < 0)
+                            {
+                                return null;
+                            }
+
+                            dict[token] = id;
+                            if (id > maximumId)
+                                maximumId = id;
+                        }
+
+                        vocabulary = dict;
+                        maxVocabularyId = maximumId;
+                    }
+                    else if (modelType == "Unigram")
+                    {
+                        if (reader.TokenType != JsonTokenType.StartArray)
+                            return null;
+
+                        var tokens = new List<string>();
+                        var scores = new List<double>();
+
+                        while (true)
+                        {
+                            if (!reader.Read())
+                                return null;
+
+                            if (reader.TokenType == JsonTokenType.EndArray)
+                                break;
+
+                            if (reader.TokenType != JsonTokenType.StartArray
+                                || !reader.Read()
+                                || reader.TokenType != JsonTokenType.String)
+                            {
+                                return null;
+                            }
+
+                            string? token = reader.GetString();
+
+                            if (token is null
+                                || !reader.Read()
+                                || reader.TokenType != JsonTokenType.Number
+                                || !reader.TryGetDouble(out double score)
+                                || !reader.Read()
+                                || reader.TokenType != JsonTokenType.EndArray)
+                            {
+                                return null;
+                            }
+
+                            tokens.Add(token);
+                            scores.Add(score);
+                        }
+
+                        if (tokens.Count == 0)
+                            return null;
+
+                        unigramTokens = tokens;
+                        unigramScores = scores;
+                    }
+                    else
+                    {
+                        return null;
+                    }
+                    break;
+
+                default:
+                    reader.Skip();
+                    break;
+            }
+        }
+
+        switch (modelType)
+        {
+            case "WordPiece":
+            {
+                if (unknownToken is null || vocabulary is null || vocabulary.Count == 0 || maxInputCharsPerWord <= 0)
+                    return null;
+
+                string prefix = continuingPrefix ?? "##";
+
+                if (!vocabulary.TryGetValue(unknownToken, out int parsedUnknownId))
+                    return null;
+
+                return new WordPieceTokenizerModel(vocabulary, parsedUnknownId, prefix, maxInputCharsPerWord, maxVocabularyId);
+            }
+
+            case "WordLevel":
+            {
+                if (unknownToken is null || vocabulary is null || vocabulary.Count == 0)
+                    return null;
+
+                if (!vocabulary.TryGetValue(unknownToken, out int parsedUnknownId))
+                    return null;
+
+                return new WordLevelTokenizerModel(vocabulary, parsedUnknownId, maxVocabularyId);
+            }
+
+            case "Unigram":
+            {
+                if (unigramTokens is null
+                    || unigramScores is null
+                    || unknownId is null
+                    || unknownId < 0
+                    || unknownId >= unigramTokens.Count)
+                {
+                    return null;
+                }
+
+                return new UnigramTokenizerModel(
+                    unigramTokens.ToArray(),
+                    unigramScores.ToArray(),
+                    unknownId.Value,
+                    byteFallback);
+            }
+
+            default:
+                return null;
+        }
     }
 
     /// <summary>
@@ -627,7 +1136,7 @@ public sealed class StaticEmbeddingTokenizer
                     throw new InvalidDataException("tokenizer.json has an empty vocabulary.");
 
                 var scores = new double[count];
-                var tokenIds = new Dictionary<string, int>(count, StringComparer.Ordinal);
+                var tokens = new string[count];
                 int index = 0;
 
                 foreach (JsonElement entry in vocab.EnumerateArray())
@@ -643,7 +1152,7 @@ public sealed class StaticEmbeddingTokenizer
                     }
 
                     scores[index] = score;
-                    tokenIds[entry[0].GetString()!] = index;
+                    tokens[index] = entry[0].GetString()!;
                     index++;
                 }
 
@@ -657,7 +1166,7 @@ public sealed class StaticEmbeddingTokenizer
                 }
 
                 bool byteFallback = ReadOptionalBool(element, "byte_fallback", false, "model");
-                return new UnigramTokenizerModel(tokenIds, scores, unknownId, byteFallback);
+                return new UnigramTokenizerModel(tokens, scores, unknownId, byteFallback);
             }
 
             default:

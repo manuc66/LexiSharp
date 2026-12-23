@@ -186,7 +186,7 @@ internal sealed class UnigramTokenizerModel : StaticTokenizerModel
     }
 
     public UnigramTokenizerModel(
-        Dictionary<string, int> tokenIds,
+        string[] tokens,
         double[] scores,
         int unknownId,
         bool byteFallback)
@@ -206,29 +206,107 @@ internal sealed class UnigramTokenizerModel : StaticTokenizerModel
 
         _unknownScore = minScore - UnknownPenalty;
 
+        var entries = new (string Token, int Id)[tokens.Length];
+
+        for (int i = 0; i < tokens.Length; i++)
+            entries[i] = (tokens[i], i);
+
+        Array.Sort(entries, static (left, right) =>
+        {
+            int comparison = CompareCodePoints(left.Token, right.Token);
+            return comparison != 0 ? comparison : left.Id.CompareTo(right.Id);
+        });
+
+        // Duplicate pieces resolve to the last (highest) id, as the reference token_to_ids map does.
+        int unique = 0;
+
+        for (int i = 0; i < entries.Length;)
+        {
+            int next = i + 1;
+
+            while (next < entries.Length && string.Equals(entries[next].Token, entries[i].Token, StringComparison.Ordinal))
+                next++;
+
+            entries[unique++] = entries[next - 1];
+            i = next;
+        }
+
+        _tokenLengths = new int[unique];
+
+        for (int i = 0; i < unique; i++)
+            _tokenLengths[i] = TokenizerText.CountRunes(entries[i].Token);
+
+        _trie = new ByteTrie(entries, unique);
+
         _byteIds = new int[256];
         Array.Fill(_byteIds, -1);
+        Span<byte> byteToken = stackalloc byte[8];
 
         for (int value = 0; value < 256; value++)
         {
-            if (tokenIds.TryGetValue($"<0x{value:X2}>", out int id))
+            int written = Encoding.UTF8.GetBytes($"<0x{value:X2}>", byteToken);
+
+            if (_trie.TryGetToken(byteToken[..written], out int id))
                 _byteIds[value] = id;
         }
+    }
 
-        _tokenLengths = new int[tokenIds.Count];
-        var keys = new string[tokenIds.Count];
-        var ids = new int[tokenIds.Count];
-        int index = 0;
+    private static int CompareCodePoints(string left, string right)
+    {
+        int i = 0;
+        int j = 0;
 
-        foreach (KeyValuePair<string, int> entry in tokenIds)
+        while (i < left.Length && j < right.Length)
         {
-            keys[index] = entry.Key;
-            ids[index] = entry.Value;
-            _tokenLengths[index] = TokenizerText.CountRunes(entry.Key);
-            index++;
+            char a = left[i];
+            char b = right[j];
+
+            if (a == b && !char.IsSurrogate(a))
+            {
+                i++;
+                j++;
+                continue;
+            }
+
+            if (!char.IsSurrogate(a) && !char.IsSurrogate(b))
+                return a < b ? -1 : 1;
+
+            int cpA;
+            int lenA;
+
+            if (char.IsHighSurrogate(a) && i + 1 < left.Length && char.IsLowSurrogate(left[i + 1]))
+            {
+                cpA = char.ConvertToUtf32(a, left[i + 1]);
+                lenA = 2;
+            }
+            else
+            {
+                cpA = a;
+                lenA = 1;
+            }
+
+            int cpB;
+            int lenB;
+
+            if (char.IsHighSurrogate(b) && j + 1 < right.Length && char.IsLowSurrogate(right[j + 1]))
+            {
+                cpB = char.ConvertToUtf32(b, right[j + 1]);
+                lenB = 2;
+            }
+            else
+            {
+                cpB = b;
+                lenB = 1;
+            }
+
+            if (cpA != cpB)
+                return cpA < cpB ? -1 : 1;
+
+            i += lenA;
+            j += lenB;
         }
 
-        _trie = new ByteTrie(keys, ids);
+        return (left.Length - i).CompareTo(right.Length - j);
     }
 
     public override int UnknownId => _unknownId;
@@ -417,16 +495,8 @@ internal sealed class UnigramTokenizerModel : StaticTokenizerModel
         private readonly byte[] _edgeByte;
         private readonly int[] _childNode;
 
-        public ByteTrie(string[] keys, int[] tokenIds)
+        public ByteTrie((string Token, int Id)[] entries, int count)
         {
-            int count = keys.Length;
-            var encoded = new (byte[] Key, int TokenId)[count];
-
-            for (int i = 0; i < count; i++)
-                encoded[i] = (Encoding.UTF8.GetBytes(keys[i]), tokenIds[i]);
-
-            Array.Sort(encoded, static (left, right) => CompareBytes(left.Key, right.Key));
-
             var firstChild = new List<int> { -1 };
             var lastChild = new List<int> { -1 };
             var nextSibling = new List<int> { -1 };
@@ -434,16 +504,26 @@ internal sealed class UnigramTokenizerModel : StaticTokenizerModel
             var label = new List<byte> { 0 };
             var path = new List<int> { 0 };
             byte[] previous = Array.Empty<byte>();
+            byte[] current = Array.Empty<byte>();
+            int previousCount = 0;
 
-            foreach ((byte[] key, int tokenId) in encoded)
+            for (int index = 0; index < count; index++)
             {
-                if (key.Length == 0)
+                string text = entries[index].Token;
+                int byteCount = Encoding.UTF8.GetByteCount(text);
+
+                if (current.Length < byteCount)
+                    current = new byte[Math.Max(byteCount, current.Length * 2)];
+
+                int written = Encoding.UTF8.GetBytes(text, current);
+
+                if (written == 0)
                     continue;
 
                 int lcp = 0;
-                int max = Math.Min(previous.Length, key.Length);
+                int max = Math.Min(previousCount, written);
 
-                while (lcp < max && previous[lcp] == key[lcp])
+                while (lcp < max && previous[lcp] == current[lcp])
                     lcp++;
 
                 int keep = lcp + 1;
@@ -451,11 +531,11 @@ internal sealed class UnigramTokenizerModel : StaticTokenizerModel
                 if (path.Count > keep)
                     path.RemoveRange(keep, path.Count - keep);
 
-                for (int depth = lcp; depth < key.Length; depth++)
+                for (int depth = lcp; depth < written; depth++)
                 {
                     int parent = path[depth];
                     int child = label.Count;
-                    label.Add(key[depth]);
+                    label.Add(current[depth]);
                     token.Add(-1);
                     firstChild.Add(-1);
                     lastChild.Add(-1);
@@ -470,8 +550,9 @@ internal sealed class UnigramTokenizerModel : StaticTokenizerModel
                     path.Add(child);
                 }
 
-                token[path[key.Length]] = tokenId;
-                previous = key;
+                token[path[written]] = entries[index].Id;
+                (previous, current) = (current, previous);
+                previousCount = written;
             }
 
             int nodeCount = label.Count;
@@ -552,19 +633,5 @@ internal sealed class UnigramTokenizerModel : StaticTokenizerModel
             return true;
         }
 
-        private static int CompareBytes(byte[] left, byte[] right)
-        {
-            int length = Math.Min(left.Length, right.Length);
-
-            for (int i = 0; i < length; i++)
-            {
-                int comparison = left[i].CompareTo(right[i]);
-
-                if (comparison != 0)
-                    return comparison;
-            }
-
-            return left.Length.CompareTo(right.Length);
-        }
     }
 }

@@ -17,12 +17,12 @@ internal static class TokenizerText
         if (rune.Value is '\t' or '\n' or '\r')
             return false;
 
-        // The reference BertNormalizer calls `unicode_categories::is_other`, which covers Cc, Cf
-        // and Co but deliberately leaves unassigned code points (Cn) in the text. Surrogates
-        // cannot reach this method because a Rune is always a Unicode scalar value.
-        return Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control
-            or UnicodeCategory.Format
-            or UnicodeCategory.PrivateUse;
+        // The reference BertNormalizer calls the frozen unicode_categories::is_other tables,
+        // which cover Cc, Cf and Co but deliberately leave unassigned code points (Cn) in text.
+        int value = rune.Value;
+        return TokenizerUnicodeTables.IsOtherControl(value)
+            || TokenizerUnicodeTables.IsOtherFormat(value)
+            || TokenizerUnicodeTables.IsOtherPrivateUse(value);
     }
 
     public static bool IsChineseCharacter(int codePoint) =>
@@ -47,17 +47,7 @@ internal static class TokenizerText
             return true;
         }
 
-        return Rune.GetUnicodeCategory(rune) switch
-        {
-            UnicodeCategory.ConnectorPunctuation
-                or UnicodeCategory.DashPunctuation
-                or UnicodeCategory.OpenPunctuation
-                or UnicodeCategory.ClosePunctuation
-                or UnicodeCategory.InitialQuotePunctuation
-                or UnicodeCategory.FinalQuotePunctuation
-                or UnicodeCategory.OtherPunctuation => true,
-            _ => false,
-        };
+        return TokenizerUnicodeTables.IsPunctuation(value);
     }
 
     /// <summary>
@@ -90,16 +80,12 @@ internal static class TokenizerText
 
     public static int CountRunes(string text)
     {
-        int count = 0;
-        int index = 0;
+        int count = text.Length;
 
-        while (index < text.Length)
+        for (int i = 0; i < text.Length; i++)
         {
-            if (Rune.DecodeFromUtf16(text.AsSpan(index), out _, out int consumed) != OperationStatus.Done)
-                consumed = 1;
-
-            index += consumed;
-            count++;
+            if (char.IsLowSurrogate(text[i]))
+                count--;
         }
 
         return count;
@@ -137,7 +123,7 @@ internal static class TokenizerText
 
         foreach (Rune rune in decomposed.EnumerateRunes())
         {
-            if (Rune.GetUnicodeCategory(rune) != UnicodeCategory.NonSpacingMark)
+            if (!TokenizerUnicodeTables.IsMarkNonspacing(rune.Value))
                 builder.Append(rune.ToString());
         }
 

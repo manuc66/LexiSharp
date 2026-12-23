@@ -11,6 +11,7 @@
 @using Microsoft.AspNetCore.Components.Forms
 @inject HttpClient Http
 @inject NavigationManager Nav
+@inject IJSRuntime JS
 
 <PageTitle>LexiSharp · in-browser search</PageTitle>
 
@@ -89,10 +90,10 @@
     </p>
     <div class="wasm-model-files wasm-model-actions">
         <button class="wasm-model-button" @onclick="() => LoadDemoModelAsync(WasmCheckpoint.DemoModelKey)" disabled="@_loadingModel">
-            @(_loadingModel && _loadingDemoKey == WasmCheckpoint.DemoModelKey ? "Downloading…" : "Load potion-base-8M from Hugging Face (~29 MB)")
+            @(_loadingModel && _loadingDemoKey == WasmCheckpoint.DemoModelKey ? "Downloading…" : "Load potion-base-8M from Hugging Face (~29 MiB)")
         </button>
         <button class="wasm-model-button" @onclick="() => LoadDemoModelAsync(WasmCheckpoint.MultilingualDemoModelKey)" disabled="@_loadingModel">
-            @(_loadingModel && _loadingDemoKey == WasmCheckpoint.MultilingualDemoModelKey ? "Downloading…" : "Load blink-multilingual-64M-int8 from Hugging Face (~76 MB)")
+            @(_loadingModel && _loadingDemoKey == WasmCheckpoint.MultilingualDemoModelKey ? "Downloading…" : "Load blink-multilingual-64M-int8 from Hugging Face (~72 MiB)")
         </button>
         <InputFile OnChange="OnCheckpointFilesSelected" multiple accept=".json,.safetensors,.txt" />
     </div>
@@ -315,6 +316,12 @@ else if (!string.IsNullOrWhiteSpace(Query))
     private string? _modelError;
     private bool _loadingModel;
     private string? _loadingDemoKey;
+    private string _downloadingFileName = string.Empty;
+    private long _downloadBaseBytes;
+    private long _downloadFileBytes;
+    private long _downloadFileTotal;
+    private bool _downloadFileCached;
+    private bool _downloadAllCached;
     private bool _liveEmbeddings;
     private string? _embeddingSignature;
     private double _embedMs;
@@ -469,19 +476,19 @@ else if (!string.IsNullOrWhiteSpace(Query))
         Stopwatch download = Stopwatch.StartNew();
         var files = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase)
         {
-            ["config.json"] = await Http.GetByteArrayAsync(prefix + "config.json"),
+            ["config.json"] = await FetchSiteFileAsync(prefix + "config.json", "config.json"),
         };
 
         try
         {
-            files["tokenizer.json"] = await Http.GetByteArrayAsync(prefix + "tokenizer.json");
+            files["tokenizer.json"] = await FetchSiteFileAsync(prefix + "tokenizer.json", "tokenizer.json");
         }
         catch (HttpRequestException)
         {
-            files["vocab.txt"] = await Http.GetByteArrayAsync(prefix + "vocab.txt");
+            files["vocab.txt"] = await FetchSiteFileAsync(prefix + "vocab.txt", "vocab.txt");
         }
 
-        files["model.safetensors"] = await Http.GetByteArrayAsync(prefix + "model.safetensors");
+        files["model.safetensors"] = await FetchSiteFileAsync(prefix + "model.safetensors", "model.safetensors");
         download.Stop();
 
         long bytes = 0;
@@ -493,6 +500,38 @@ else if (!string.IsNullOrWhiteSpace(Query))
         parse.Stop();
 
         InstallModel(model, parse.Elapsed.TotalMilliseconds, download.Elapsed.TotalMilliseconds, bytes);
+    }
+
+    private async Task<byte[]> FetchSiteFileAsync(string url, string fileName)
+    {
+        using HttpResponseMessage response = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead);
+        response.EnsureSuccessStatusCode();
+        long total = response.Content.Headers.ContentLength ?? 0;
+        await using Stream stream = await response.Content.ReadAsStreamAsync();
+        using var buffer = new MemoryStream(total is > 0 and <= WasmCheckpoint.MaxFileBytes ? (int)total : 0);
+        byte[] chunk = new byte[81920];
+        long loaded = 0;
+        long lastReport = 0;
+        int read;
+
+        while ((read = await stream.ReadAsync(chunk)) > 0)
+        {
+            buffer.Write(chunk, 0, read);
+            loaded += read;
+
+            if (loaded - lastReport >= 1_000_000 || (total > 0 && loaded == total))
+            {
+                lastReport = loaded;
+                _modelStatus = total > 0
+                    ? string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"Loading {fileName} ({FormatMiB(loaded)} / {FormatMiB(total)} MiB)…")
+                    : string.Create(CultureInfo.InvariantCulture, $"Loading {fileName} ({FormatMiB(loaded)} MiB)…");
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+
+        return buffer.ToArray();
     }
 
     /// <summary>
@@ -516,7 +555,13 @@ else if (!string.IsNullOrWhiteSpace(Query))
         _loadingModel = true;
         _loadingDemoKey = demoKey;
         _modelError = null;
-        _modelStatus = $"Downloading {repository} from Hugging Face…";
+        _downloadBaseBytes = 0;
+        _downloadFileBytes = 0;
+        _downloadFileTotal = 0;
+        _downloadFileCached = false;
+        _downloadAllCached = true;
+        _downloadingFileName = demoFiles[0];
+        _modelStatus = $"Loading {repository} from Hugging Face…";
 
         try
         {
@@ -526,20 +571,32 @@ else if (!string.IsNullOrWhiteSpace(Query))
 
             foreach (string fileName in demoFiles)
             {
-                byte[] content = await Http.GetByteArrayAsync(
-                    WasmCheckpoint.FileUrl(repository, revision, fileName));
+                _downloadingFileName = fileName;
+                _downloadFileBytes = 0;
+                _downloadFileTotal = 0;
+                _downloadFileCached = false;
+                _modelStatus = $"Loading {fileName} from Hugging Face…";
 
+                Uri url = WasmCheckpoint.FileUrl(repository, revision, fileName);
+                byte[] content = await FetchPinnedFileAsync(url);
                 files[fileName] = content;
                 bytes += content.Length;
+                _downloadBaseBytes = bytes;
             }
 
             download.Stop();
+            bool allFromCache = _downloadAllCached && bytes > 0;
 
             Stopwatch parse = Stopwatch.StartNew();
             StaticEmbeddingModel model = WasmCheckpoint.FromFiles(files);
             parse.Stop();
 
-            InstallModel(model, parse.Elapsed.TotalMilliseconds, download.Elapsed.TotalMilliseconds, bytes);
+            InstallModel(
+                model,
+                parse.Elapsed.TotalMilliseconds,
+                download.Elapsed.TotalMilliseconds,
+                bytes,
+                allFromCache);
             Search();
         }
         catch (Exception exception) when (
@@ -549,10 +606,11 @@ else if (!string.IsNullOrWhiteSpace(Query))
                 or NotSupportedException
                 or ArgumentException
                 or JsonException
-                or TaskCanceledException)
+                or TaskCanceledException
+                or JSException)
         {
             _modelStatus = null;
-            _modelError = $"Could not download the demo checkpoint from Hugging Face: {exception.Message}";
+            _modelError = $"Could not load the demo checkpoint from Hugging Face: {exception.Message}";
         }
         finally
         {
@@ -560,6 +618,55 @@ else if (!string.IsNullOrWhiteSpace(Query))
             _loadingDemoKey = null;
         }
     }
+
+    private async Task<byte[]> FetchPinnedFileAsync(Uri url)
+    {
+        using DotNetObjectReference<Home> progress = DotNetObjectReference.Create(this);
+        IJSStreamReference reference = await JS.InvokeAsync<IJSStreamReference>(
+            "lexisharpCheckpoint.fetchFile",
+            url.AbsoluteUri,
+            WasmCheckpoint.CacheName,
+            progress);
+        using Stream stream = await reference.OpenReadStreamAsync(WasmCheckpoint.MaxFileBytes);
+        int capacity = (int)Math.Min(reference.Length, WasmCheckpoint.MaxFileBytes);
+        using var buffer = new MemoryStream(Math.Max(capacity, 0));
+        await stream.CopyToAsync(buffer);
+        byte[] bytes = buffer.ToArray();
+
+        if (bytes.Length == 0)
+            throw new InvalidDataException($"The checkpoint file '{url}' is empty.");
+
+        return bytes;
+    }
+
+    /// <summary>Progress callback invoked from <c>checkpoint-cache.js</c> while a file streams in.</summary>
+    [JSInvokable]
+    public Task Report(long loaded, long total, bool cached)
+    {
+        _downloadFileBytes = loaded;
+        _downloadFileTotal = total;
+        _downloadFileCached = cached;
+
+        if (!cached)
+            _downloadAllCached = false;
+
+        long overallLoaded = _downloadBaseBytes + loaded;
+        long overallTotal = total > 0 ? _downloadBaseBytes + total : 0;
+        string amount = overallTotal > 0
+            ? string.Create(
+                CultureInfo.InvariantCulture,
+                $"{FormatMiB(overallLoaded)} / {FormatMiB(overallTotal)} MiB")
+            : string.Create(CultureInfo.InvariantCulture, $"{FormatMiB(overallLoaded)} MiB");
+
+        _modelStatus = cached
+            ? $"Loading {_downloadingFileName} from browser cache ({amount})…"
+            : $"Downloading {_downloadingFileName} ({amount})…";
+
+        return InvokeAsync(StateHasChanged);
+    }
+
+    private static string FormatMiB(long bytes) =>
+        (bytes / (1024.0 * 1024.0)).ToString("0.0", CultureInfo.InvariantCulture);
 
     private async Task OnCheckpointFilesSelected(InputFileChangeEventArgs args)
     {
@@ -612,7 +719,8 @@ else if (!string.IsNullOrWhiteSpace(Query))
         StaticEmbeddingModel model,
         double parseMs,
         double downloadMs = 0,
-        long downloadBytes = 0)
+        long downloadBytes = 0,
+        bool allFromCache = false)
     {
         Stopwatch stopwatch = Stopwatch.StartNew();
 
@@ -654,9 +762,13 @@ else if (!string.IsNullOrWhiteSpace(Query))
         _modelError = null;
 
         string transfer = downloadBytes > 0
-            ? string.Create(
-                CultureInfo.InvariantCulture,
-                $"{downloadBytes / (1024.0 * 1024.0):0.0} MB downloaded in {downloadMs:0} ms, ")
+            ? allFromCache
+                ? string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"{FormatMiB(downloadBytes)} MiB from browser cache, ")
+                : string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"{FormatMiB(downloadBytes)} MiB downloaded in {downloadMs:0} ms, ")
             : string.Empty;
 
         _modelStatus =

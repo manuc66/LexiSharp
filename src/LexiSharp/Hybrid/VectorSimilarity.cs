@@ -190,6 +190,14 @@ public static class VectorSimilarity
         return DotProductUnchecked(a, b);
     }
 
+    /// <summary>The dot product when both spans are known to have the same length.</summary>
+    internal static float DotProductEqualLength(ReadOnlySpan<float> a, ReadOnlySpan<float> b) =>
+        DotProductUnchecked(a, b);
+
+    /// <summary>The float32/int8 dot product when both spans are known to have the same length.</summary>
+    internal static float QuantizedDotProductEqualLength(ReadOnlySpan<sbyte> quantized, ReadOnlySpan<float> query) =>
+        QuantizedDotProductUnchecked(quantized, query);
+
     /// <summary>The Euclidean norm of a vector.</summary>
     public static float Norm(ReadOnlySpan<float> vector) => MathF.Sqrt(NormSquared(vector));
 

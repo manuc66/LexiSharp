@@ -108,11 +108,12 @@ public sealed class InMemoryVectorSearchEngine : ITextSearchEngine, IQuerySyntax
     private float[] _quantizedScales = Array.Empty<float>();
 
     /// <summary>
-    /// Per-slot squared Euclidean norm, computed once when the vector is stored. Cosine similarity
-    /// needs both norms, and a document's own norm is the same on every query, so a scan reduces to
-    /// one dot product per document instead of a dot product plus two norm accumulations.
+    /// Per-slot Euclidean norm, computed once when the vector is stored. Cosine similarity needs
+    /// both norms, and a document's own norm is the same on every query, so a scan reduces to one
+    /// dot product and one division per document instead of a dot product, a norm accumulation and
+    /// a square root.
     /// </summary>
-    private float[] _squaredNorms = Array.Empty<float>();
+    private float[] _norms = Array.Empty<float>();
 
     /// <summary>Slots vacated by <see cref="Remove"/>, reused before the buffer grows.</summary>
     private readonly List<int> _freeSlots = [];
@@ -312,7 +313,7 @@ public sealed class InMemoryVectorSearchEngine : ITextSearchEngine, IQuerySyntax
         _vectorData = Array.Empty<float>();
         _quantizedData = Array.Empty<sbyte>();
         _quantizedScales = Array.Empty<float>();
-        _squaredNorms = Array.Empty<float>();
+        _norms = Array.Empty<float>();
         _freeSlots.Clear();
         _slotCount = 0;
     }
@@ -591,7 +592,7 @@ public sealed class InMemoryVectorSearchEngine : ITextSearchEngine, IQuerySyntax
         using var top = TopRankedWindow.Rent(options.WindowFor(Count), TieBreak.DocumentId, _resolveDocument);
         int stride = _stride;
         var data = _vectorData;
-        var norms = _squaredNorms;
+        var norms = _norms;
 
         // One representation for the whole corpus, so the branch is on the engine rather than on
         // the slot: the quantised block is walked with the same loop, offsets and result window as
@@ -617,17 +618,17 @@ public sealed class InMemoryVectorSearchEngine : ITextSearchEngine, IQuerySyntax
             if (gated && !options.PassesFilters(document))
                 continue;
 
-            float documentNorm = MathF.Sqrt(norms[slot]);
+            float documentNorm = norms[slot];
 
             if (documentNorm == 0)
                 continue; // zero vector: never a match
 
             // Cosine ∈ [−1, 1]; clamp negatives/orthogonal to 0 = "no match" (LexiSharp convention).
             double score = quantized
-                ? VectorSimilarity.QuantizedDotProduct(
+                ? VectorSimilarity.QuantizedDotProductEqualLength(
                       quantizedData.AsSpan(slot * stride, stride), querySpan)
                   / (queryNorm * documentNorm)
-                : VectorSimilarity.DotProduct(querySpan, ReadVectorAt(data, slot, stride))
+                : VectorSimilarity.DotProductEqualLength(querySpan, ReadVectorAt(data, slot, stride))
                   / (queryNorm * documentNorm);
 
             if (!(score > 0) || score < options.MinimumScore)
@@ -733,7 +734,7 @@ public sealed class InMemoryVectorSearchEngine : ITextSearchEngine, IQuerySyntax
         else
         {
             source.CopyTo(_vectorData.AsSpan(slot * _stride, _stride));
-            _squaredNorms[slot] = VectorSimilarity.NormSquared(source);
+            _norms[slot] = VectorSimilarity.Norm(source);
         }
     }
 
@@ -797,7 +798,7 @@ public sealed class InMemoryVectorSearchEngine : ITextSearchEngine, IQuerySyntax
         }
 
         _quantizedScales[slot] = scale;
-        _squaredNorms[slot] = sumOfSquares;
+        _norms[slot] = MathF.Sqrt((float)sumOfSquares);
     }
 
     /// <summary>
@@ -839,7 +840,7 @@ public sealed class InMemoryVectorSearchEngine : ITextSearchEngine, IQuerySyntax
             Array.Resize(ref _vectorData, capacity * _stride);
         }
 
-        Array.Resize(ref _squaredNorms, capacity);
+        Array.Resize(ref _norms, capacity);
     }
 
     /// <summary>One stored vector, as a span over the shared block.</summary>

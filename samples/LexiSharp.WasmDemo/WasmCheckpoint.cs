@@ -13,6 +13,9 @@ internal static class WasmCheckpoint
     /// <summary>Upper bound on one checkpoint file read from disk (<c>model.safetensors</c> is ~29 MB for potion-base-8M).</summary>
     public const long MaxFileBytes = 256L * 1024 * 1024;
 
+    /// <summary>Browser Cache Storage bucket for pinned checkpoint files.</summary>
+    public const string CacheName = "lexisharp-checkpoints-v1";
+
     /// <summary>Query value selecting the English pinned demo checkpoint.</summary>
     public const string DemoModelKey = "hf";
 
@@ -109,7 +112,7 @@ internal static class WasmCheckpoint
 
         if (Find(files, "tokenizer.json") is byte[] tokenizerJson)
         {
-            tokenizer = StaticEmbeddingTokenizer.FromJson(Encoding.UTF8.GetString(tokenizerJson));
+            tokenizer = StaticEmbeddingTokenizer.FromUtf8Json(tokenizerJson);
         }
         else if (Find(files, "vocab.txt") is byte[] vocabulary)
         {

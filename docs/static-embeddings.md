@@ -62,7 +62,10 @@ leftmost-longest before normalization (and after it for `normalized` tokens), th
 checkpoint's normalizer and pre-tokenizer chain runs, then its model (greedy longest-match
 WordPiece with `##` prefixes, whole-piece WordLevel, or Unigram Viterbi with its unknown-score
 penalty and fused unknown runs), followed by character pre-truncation at
-`max_length × median_token_length`, token truncation, and dropping unknown tokens. The single
+`max_length × median_token_length`, token truncation, and dropping unknown tokens. The standard
+`tokenizer.json` layout is read with `Utf8JsonReader` directly from UTF-8 without building a DOM
+for every token, and the Unigram trie is built from sorted tokens with pooled byte buffers
+instead of per-token byte arrays. The single
 BERT pipeline covers `potion-base-8M`; the general chain covers the multilingual checkpoints, for
 example `potion-multilingual-128M` (`Precompiled` SentencePiece charsmap, `Replace`/`Strip`,
 `Metaspace`, `Unigram`), `blink-multilingual-64M` (`BertNormalizer`, `Sequence` of
@@ -86,12 +89,17 @@ ONNX-only repositories with no `model.safetensors`, and 2 sparse `shimmer` check
 wider Hugging Face `model2vec` tag has 626 repositories, mostly derivatives of these models, and
 was not audited checkpoint by checkpoint.
 
-One residual edge is version-bound: for code points assigned after the Unicode tables used by the
-reference `tokenizers` crates (a few recent punctuation, format, combining and modifier letters),
-tokenization can differ from Hugging Face `tokenizers` 0.21.4 because .NET 10 classifies and
-normalizes with its own Unicode tables. Ordinary text in the tested scripts matches; a fixed bug
-here was keeping unassigned code points (general category `Cn`) during BERT clean-text, as the
-reference does.
+Unicode classification is pinned to the tables of the `unicode_categories` 0.1.1 crate used by
+Hugging Face `tokenizers` 0.21.4: BERT clean-text, punctuation splitting, combining-mark stripping
+and the frozen category ranges live in `TokenizerUnicodeTables.cs`, instead of following .NET 10's
+newer Unicode data. A differential sweep over 1,137,156 strings covering every assigned
+punctuation, separator, mark, number and letter category found zero mismatches for
+`potion-multilingual-128M`, `blink-multilingual-64M` and `potion-code-16M`. The one remaining
+version-bound edge is the legacy `M2V_base_glove` NFKC compatibility decomposition: a few recent
+modifier letters (for example U+A7F2 or U+10783) decompose under .NET's Unicode 16 tables but not
+under the older `unicode-normalization` crate, so that model can still differ there.
+`scripts/check-tokenizer-parity.py` runs the same kind of differential fuzz on a supplied
+`tokenizer.json` when the Python `tokenizers` package is installed.
 
 `StaticEmbeddingModelOptions` overrides `normalize` or `max_length` from `config.json`; the
 effective settings and model data are folded into `EmbeddingSignature`, so a dense index
@@ -148,9 +156,11 @@ constructor; it takes the same files' bytes and yields the same properties, embe
 - **Picked files.** The same page accepts the checkpoint files through a file input, so a local
   checkpoint can be tried without serving it. Nothing leaves the tab in any of the three cases.
 
-The payload cost is the host's choice: `potion-base-8M` is a ~29 MB download and
-`blink-multilingual-64M-int8` is ~76 MB (64 MB of int8 weights plus the 11.6 MB tokenizer), which
-is why the default stays on the small precomputed file and no checkpoint is bundled.
+The payload cost is the host's choice: `potion-base-8M` is a ~29 MiB download and
+`blink-multilingual-64M-int8` is ~72 MiB (61 MiB of int8 weights plus the 11 MiB tokenizer), which
+is why the default stays on the small precomputed file and no checkpoint is bundled. Pinned
+downloads are streamed with progress and cached in the browser's Cache Storage, so a later visit
+reads the bytes from the cache instead of Hugging Face again.
 
 ## Measured on the BEIR corpora
 
@@ -187,7 +197,7 @@ What this says, and what it does not:
   rest of the evaluation page: fusion helps where the two lanes disagree, and must be measured
   on your own corpus rather than assumed.
 - The ONNX `multilingual-e5-small` rows in [the evaluation page](evaluation.md) are higher on
-  SciFact and NFCorpus; Model2Vec trades that quality for a 29 MB checkpoint and no native runtime
+  SciFact and NFCorpus; Model2Vec trades that quality for a 29 MiB checkpoint and no native runtime
   or download at query time.
 - On NFCorpus the harness flags the default-analysis index as more than 3 % away from the
   Anserini reference fingerprint, so the rows above are compared **within the same run**; they are
@@ -229,7 +239,7 @@ What this says, and what it does not:
   the float32 checkpoint reads 0.728227 on German against 0.728198 for int8.
 - **`potion-multilingual-128M` is below BM25** on these passages (0.536, 0.464, 0.504 nDCG@10);
   hybrid is flat on German and down on Italian and Dutch. A larger checkpoint is not automatically
-  a better retriever, and the 512 MB float32 payload buys no win here.
+  a better retriever, and the 490 MiB float32 payload buys no win here.
 - This is one Wikipedia-passage benchmark with synthetic-style graded qrels, not a universal
   ranking; measure on your own corpus. The dense lane is brute-force in-memory cosine, so these
   rows say nothing about ANN latency.
@@ -243,15 +253,15 @@ run; 25 mixed-language texts embedded; parity against Model2Vec Python 0.13.0 / 
 
 | Checkpoint | Dtype | Load | GC delta | Working set | 25 texts | Parity |
 |---|---|---:|---:|---:|---:|---|
-| `potion-multilingual-128M` | F32 | 2.9 s | 545 MB | 1.21 GB | 10.6 ms | max abs diff 7.5e-8, 0 id mismatches |
-| `blink-multilingual-64M-int8` | I8 | 0.58 s | 96 MB | 237 MB | 4.1 ms | max abs diff 6.0e-8, 0 id mismatches |
-| `blink-multilingual-64M` | F32 | 1.14 s | 279 MB | 606 MB | 4.4 ms | max abs diff 6.0e-8, 0 id mismatches |
-| `potion-code-16M` | F32 | 0.26 s | 68 MB | 201 MB | 5.9 ms | max abs diff 1.5e-7, 0 id mismatches |
-| `potion-code-16M-v2` | F16 | 0.17 s | 38 MB | 108 MB | 13.1 ms | max abs diff 1.2e-4 vs float16 output, 0 id mismatches |
+| `potion-multilingual-128M` | F32 | 2.4 s | 514 MiB | 1.17 GiB | 10.0 ms | max abs diff 7.5e-8, 0 id mismatches |
+| `blink-multilingual-64M-int8` | I8 | 0.43 s | 80 MiB | 233 MiB | 5.6 ms | max abs diff 6.0e-8, 0 id mismatches |
+| `blink-multilingual-64M` | F32 | 0.96 s | 263 MiB | 598 MiB | 5.6 ms | max abs diff 6.0e-8, 0 id mismatches |
+| `potion-code-16M` | F32 | 0.21 s | 65 MiB | 197 MiB | 6.6 ms | max abs diff 1.5e-7, 0 id mismatches |
+| `potion-code-16M-v2` | F16 | 0.13 s | 35 MiB | 104 MiB | 14.1 ms | max abs diff 1.2e-4 vs float16 output, 0 id mismatches |
 
 The `F16` row compares against Model2Vec's float16 output (cosine ≥ 0.99999994); the other rows
 compare float32 outputs. Keeping `F16`/`I8` compact is what makes the int8 multilingual
-checkpoint fit a browser tab at ~64 MB of weights instead of a 256 MB widened float array.
+checkpoint fit a browser tab at ~61 MiB of weights instead of a 244 MiB widened float array.
 
 ## The MCP server
 

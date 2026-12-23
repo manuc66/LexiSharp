@@ -56,8 +56,16 @@
   (F32 and int8), `potion-code-16M` and `potion-code-16M-v2`; on the German/Italian/Dutch
   `ellamind/wikipedia-2023-11-retrieval-multilingual` passages, `blink-multilingual-64M-int8`
   beats BM25 and its RRF hybrid improves on both lanes, while `potion-multilingual-128M` trails
-  BM25. The WASM demo now also pins `minishlab/blink-multilingual-64M-int8` behind a second
-  button and `?model=hf-multilingual`. Pooling averages token
+  BM25. `StaticEmbeddingTokenizer` parses the standard `tokenizer.json` directly from UTF-8 with
+  `Utf8JsonReader` and builds the Unigram trie from pooled byte buffers; frozen category tables from
+  `unicode_categories` 0.1.1 make BERT punctuation/clean-text/combining-mark classification match
+  `tokenizers` 0.21.4 across a 1,137,156-string Unicode sweep, with
+  `scripts/check-tokenizer-parity.py` as the reproducible differential fuzz tool. F32/F16/I8
+  embeddings load with bulk copies and `InMemoryVectorSearchEngine` stores document norms at insert
+  instead of taking a square root on every query scan. The WASM demo now also pins
+  `minishlab/blink-multilingual-64M-int8` behind a second button and `?model=hf-multilingual`,
+  streams downloads with progress, caches pinned files in browser Cache Storage and reports MiB
+  consistently. Pooling averages token
   vectors with optional per-token weights and vocabulary mapping, divides by the token count and
   L2-normalizes when configured; unknown or empty text yields the zero vector. `StaticEmbeddingModelOptions`
   overrides `normalize`/`max_length`, and the effective settings and model data feed the

@@ -27,7 +27,9 @@ and Unicode normalizers; `BertPreTokenizer`, `Whitespace`, `WhitespaceSplit`, `M
 `FixedLength` and `Sequence` pre-tokenizers; `WordPiece`, `WordLevel` and `Unigram` models with
 `added_tokens` (`single_word`, `lstrip`, `rstrip`, `normalized`); or a `vocab.txt` fallback.
 `F16` and `I8` embedding matrices stay compact in memory (2 and 1 byte per value) and are widened
-per token when pooled.
+per token when pooled. The standard `tokenizer.json` layout is parsed with `Utf8JsonReader`
+directly from UTF-8, with frozen Unicode category tables matching `tokenizers` 0.21.4, and the
+Unigram trie is built without per-token byte arrays.
 
 ## Usage
 

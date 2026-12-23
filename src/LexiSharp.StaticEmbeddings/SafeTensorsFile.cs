@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 
@@ -160,8 +161,15 @@ internal sealed class SafeTensorsFile
             {
                 var values = new float[(int)count];
 
-                for (int i = 0; i < values.Length; i++)
-                    values[i] = BinaryPrimitives.ReadSingleLittleEndian(bytes.Slice(i * 4, 4));
+                if (BitConverter.IsLittleEndian)
+                {
+                    bytes.CopyTo(MemoryMarshal.AsBytes(values.AsSpan()));
+                }
+                else
+                {
+                    for (int i = 0; i < values.Length; i++)
+                        values[i] = BinaryPrimitives.ReadSingleLittleEndian(bytes.Slice(i * 4, 4));
+                }
 
                 return EmbeddingTable.FromFloat32(rows, columns, values);
             }
@@ -170,8 +178,15 @@ internal sealed class SafeTensorsFile
             {
                 var values = new Half[(int)count];
 
-                for (int i = 0; i < values.Length; i++)
-                    values[i] = BitConverter.UInt16BitsToHalf(BinaryPrimitives.ReadUInt16LittleEndian(bytes.Slice(i * 2, 2)));
+                if (BitConverter.IsLittleEndian)
+                {
+                    bytes.CopyTo(MemoryMarshal.AsBytes(values.AsSpan()));
+                }
+                else
+                {
+                    for (int i = 0; i < values.Length; i++)
+                        values[i] = BitConverter.UInt16BitsToHalf(BinaryPrimitives.ReadUInt16LittleEndian(bytes.Slice(i * 2, 2)));
+                }
 
                 return EmbeddingTable.FromFloat16(rows, columns, values);
             }
@@ -179,10 +194,7 @@ internal sealed class SafeTensorsFile
             case "I8":
             {
                 var values = new sbyte[(int)count];
-
-                for (int i = 0; i < values.Length; i++)
-                    values[i] = (sbyte)bytes[i];
-
+                bytes.CopyTo(MemoryMarshal.AsBytes(values.AsSpan()));
                 return EmbeddingTable.FromInt8(rows, columns, values);
             }
 

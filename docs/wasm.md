@@ -57,9 +57,11 @@ No checkpoint ships with this site. The page's panel has two pinned Hugging Face
 at commit `bf8b056651a2c21b8d2565580b8569da283cab23`, and **Load blink-multilingual-64M-int8 from
 Hugging Face** (`/wasm/?model=hf-multilingual`) downloads `minishlab/blink-multilingual-64M-int8`
 at commit `6221f95907a4522e78e9e7663ec65bf86edcffa7`. Hugging Face serves the files with CORS
-headers, so the ~29 MB English checkpoint or the ~76 MB multilingual one reaches the browser from
+headers, so the ~29 MiB English checkpoint or the ~72 MiB multilingual one reaches the browser from
 its CDN without a LexiSharp server in between; pinning the commits keeps the bytes, and the
-`EmbeddingSignature`, stable across visits.
+`EmbeddingSignature`, stable across visits. Downloads stream with visible progress and are stored
+in the browser's Cache Storage, so a later visit reads them from the cache; served folders stream
+with progress too.
 
 A Model2Vec folder (`config.json`, `tokenizer.json` or `vocab.txt`, `model.safetensors`) can also
 be deployed under `/wasm/models/` and opened as `/wasm/?model=models/<name>`, or the same files can
@@ -69,15 +71,16 @@ checkpoints as well. In every case the tab reads the bytes, builds the tokenizer
 `StaticEmbeddingModel.FromBytes`, then tokenizes, pools and compares vectors itself: the corpus is
 embedded in the tab, the precomputed "similar" vectors are replaced with live ones, and the
 `dense` and `hybrid` retrieval lanes join BM25. The status line reports the measured download
-size, download time, parse time and corpus-embedding time of the visit. Both checkpoints are
-opt-in downloads rather than the default.
+size, download time, parse time and corpus-embedding time of the visit, with MiB units. Both
+checkpoints are opt-in downloads rather than the default.
 
-In a local headless Chromium run on 2026-12-23, `/wasm/?model=hf` fetched 29.5 MB in 2.4 s, parsed
+In a local headless Chromium run on 2026-12-23, `/wasm/?model=hf` fetched 29.5 MiB in 2.4 s, parsed
 the checkpoint in 1.5 s and embedded the 26 documents in 31 ms. On the same day,
-`/wasm/?model=hf-multilingual` fetched 72.1 MiB in 6.5 s, parsed the checkpoint in 4.5 s and
-embedded the 26 documents in 28 ms; the int8 weights stay compact in the tab instead of being
-widened to a 256 MB float array. Those figures describe those runs (the page prints its own live
-timings), not a spec.
+`/wasm/?model=hf-multilingual` fetched 72.1 MiB in 6.1 s, parsed the checkpoint in 3.4 s and
+embedded the 26 documents in 46 ms on a fresh profile; a second visit read the cached 72.1 MiB,
+parsed in 3.4 s and embedded the 26 documents in 40 ms (4.7 s end to end including framework load).
+The int8 weights stay compact in the tab instead of being widened to a 244 MiB float array. Those
+figures describe those runs (the page prints its own live timings), not a spec.
 
 ## What it does not cover
 
