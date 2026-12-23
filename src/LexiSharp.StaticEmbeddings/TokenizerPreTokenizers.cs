@@ -163,6 +163,8 @@ internal sealed class FixedLengthPreTokenizer : StaticTokenizerPreTokenizer
         _length = length;
     }
 
+    internal int Length => _length;
+
     public override List<PrePiece> Split(string text, bool atStart)
     {
         var pieces = new List<PrePiece>();
@@ -217,6 +219,12 @@ internal sealed class MetaspacePreTokenizer : StaticTokenizerPreTokenizer
         _prependScheme = prependScheme;
         _split = split;
     }
+
+    internal string Replacement => _replacement;
+
+    internal MetaspacePrependScheme PrependScheme => _prependScheme;
+
+    internal bool SplitEnabled => _split;
 
     public override List<PrePiece> Split(string text, bool atStart)
     {
@@ -299,6 +307,8 @@ internal sealed class SequencePreTokenizer : StaticTokenizerPreTokenizer
     {
         _pretokenizers = pretokenizers;
     }
+
+    internal StaticTokenizerPreTokenizer[] Pretokenizers => _pretokenizers;
 
     public override List<PrePiece> Split(string text, bool atStart)
     {

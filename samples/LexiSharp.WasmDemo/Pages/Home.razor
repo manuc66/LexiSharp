@@ -602,6 +602,8 @@ else if (!string.IsNullOrWhiteSpace(Query))
             Stopwatch download = Stopwatch.StartNew();
             var files = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
             long bytes = 0;
+            Uri? tokenizerUrl = null;
+            Uri? safetensorsUrl = null;
 
             foreach (string fileName in demoFiles)
             {
@@ -612,6 +614,12 @@ else if (!string.IsNullOrWhiteSpace(Query))
                 _modelStatus = $"Loading {fileName} from Hugging Face…";
 
                 Uri url = WasmCheckpoint.FileUrl(repository, revision, fileName);
+
+                if (fileName == "tokenizer.json")
+                    tokenizerUrl = url;
+                else if (fileName == "model.safetensors")
+                    safetensorsUrl = url;
+
                 byte[] content = await FetchPinnedFileAsync(url);
                 files[fileName] = content;
                 bytes += content.Length;
@@ -620,10 +628,26 @@ else if (!string.IsNullOrWhiteSpace(Query))
 
             download.Stop();
             bool allFromCache = _downloadAllCached && bytes > 0;
+            StaticEmbeddingTokenizer? cachedTokenizer = tokenizerUrl is null
+                ? null
+                : await TryReadCachedTokenizerAsync(tokenizerUrl);
+            Func<byte[], byte[], Task<string?>>? signatureHasher = safetensorsUrl is null
+                ? null
+                : (prefix, suffix) => HashCachedSafetensorsAsync(safetensorsUrl, prefix, suffix);
+
+            if (cachedTokenizer is not null)
+                await ReportParseStageAsync("Using cached tokenizer…");
 
             Stopwatch parse = Stopwatch.StartNew();
-            StaticEmbeddingModel model = await WasmCheckpoint.FromFilesAsync(files, ReportParseStageAsync);
+            StaticEmbeddingModel model = await WasmCheckpoint.FromFilesAsync(
+                files,
+                ReportParseStageAsync,
+                cachedTokenizer,
+                signatureHasher);
             parse.Stop();
+
+            if (cachedTokenizer is null && tokenizerUrl is not null)
+                await StoreCachedTokenizerAsync(tokenizerUrl, model.Tokenizer);
 
             InstallModel(
                 model,
@@ -749,6 +773,84 @@ else if (!string.IsNullOrWhiteSpace(Query))
         _modelStatus = stage;
         await InvokeAsync(StateHasChanged);
         await Task.Delay(1);
+    }
+
+    private static string TokenizerCacheKey(Uri tokenizerUrl) =>
+        tokenizerUrl.AbsoluteUri + "?lexisharp-cache=tokenizer-binary-v1";
+
+    private async Task<StaticEmbeddingTokenizer?> TryReadCachedTokenizerAsync(Uri tokenizerUrl)
+    {
+        string key = TokenizerCacheKey(tokenizerUrl);
+
+        try
+        {
+            if (!await JS.InvokeAsync<bool>(
+                "lexisharpCheckpoint.hasCachedEntry",
+                WasmCheckpoint.CacheName,
+                key))
+            {
+                return null;
+            }
+
+            IJSStreamReference reference = await JS.InvokeAsync<IJSStreamReference>(
+                "lexisharpCheckpoint.readCachedEntry",
+                WasmCheckpoint.CacheName,
+                key);
+            using Stream stream = await reference.OpenReadStreamAsync(WasmCheckpoint.MaxFileBytes);
+            using var buffer = new MemoryStream((int)Math.Min(reference.Length, WasmCheckpoint.MaxFileBytes));
+            await stream.CopyToAsync(buffer);
+            return StaticEmbeddingTokenizer.DeserializeBinary(buffer.ToArray());
+        }
+        catch (Exception exception) when (
+            exception is JSException
+                or IOException
+                or InvalidDataException
+                or ArgumentException
+                or NotSupportedException)
+        {
+            return null;
+        }
+    }
+
+    private async Task StoreCachedTokenizerAsync(Uri tokenizerUrl, StaticEmbeddingTokenizer tokenizer)
+    {
+        try
+        {
+            byte[] bytes = tokenizer.SerializeBinary();
+            using var stream = new MemoryStream(bytes, writable: false);
+            using var reference = new DotNetStreamReference(stream, leaveOpen: true);
+            await JS.InvokeVoidAsync(
+                "lexisharpCheckpoint.putCachedStream",
+                WasmCheckpoint.CacheName,
+                TokenizerCacheKey(tokenizerUrl),
+                reference);
+        }
+        catch (Exception exception) when (
+            exception is JSException
+                or IOException
+                or ArgumentException
+                or NotSupportedException)
+        {
+            // The parsed-tokenizer cache is an optimization; the JSON parse still works.
+        }
+    }
+
+    private async Task<string?> HashCachedSafetensorsAsync(Uri safetensorsUrl, byte[] prefix, byte[] suffix)
+    {
+        try
+        {
+            string? signature = await JS.InvokeAsync<string?>(
+                "lexisharpCheckpoint.hashCachedFile",
+                safetensorsUrl.AbsoluteUri,
+                WasmCheckpoint.CacheName,
+                Convert.ToBase64String(prefix),
+                Convert.ToBase64String(suffix));
+            return string.IsNullOrWhiteSpace(signature) ? null : signature;
+        }
+        catch (JSException)
+        {
+            return null;
+        }
     }
 
     /// <summary>

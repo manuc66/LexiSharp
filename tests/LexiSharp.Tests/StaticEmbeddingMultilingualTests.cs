@@ -259,6 +259,29 @@ public sealed class StaticEmbeddingMultilingualTests
         Assert.Empty(tokenizer.Tokenize("a\U000A7B3Ab"));
     }
 
+    [Theory]
+    [InlineData("tiny")]
+    [InlineData("multilingual-unigram")]
+    [InlineData("wordpiece-fixed-length")]
+    [InlineData("wordpiece-added-flags")]
+    [InlineData("wordlevel-glove")]
+    public void BinaryTokenizerSnapshotRoundTrips(string fixture)
+    {
+        string directory = Path.Combine(FixtureRoot, fixture);
+        StaticEmbeddingTokenizer original = StaticEmbeddingTokenizer.FromDirectory(directory);
+        byte[] snapshot = original.SerializeBinary();
+        StaticEmbeddingTokenizer restored = StaticEmbeddingTokenizer.DeserializeBinary(snapshot);
+
+        Assert.Equal(original.Fingerprint, restored.Fingerprint);
+        Assert.Equal(original.VocabularySize, restored.VocabularySize);
+        Assert.Equal(original.UnknownId, restored.UnknownId);
+        Assert.Equal(original.MedianTokenLength, restored.MedianTokenLength);
+        Assert.Equal(original.Tokenize("Hello, world! [PAD] café"), restored.Tokenize("Hello, world! [PAD] café"));
+        Assert.Equal(original.Tokenize("a\u061db ①②③"), restored.Tokenize("a\u061db ①②③"));
+        Assert.Throws<InvalidDataException>(() => StaticEmbeddingTokenizer.DeserializeBinary([1, 2, 3]));
+        Assert.Throws<InvalidDataException>(() => StaticEmbeddingTokenizer.DeserializeBinary(snapshot[..^4]));
+    }
+
     [Fact]
     public void ExtendedPipelinesRejectMalformedPartsAndUnsupportedConstructs()
     {

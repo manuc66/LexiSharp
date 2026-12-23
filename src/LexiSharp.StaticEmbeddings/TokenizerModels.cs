@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace LexiSharp.StaticEmbeddings;
@@ -139,6 +140,8 @@ internal sealed class WordLevelTokenizerModel : StaticTokenizerModel
         _maxVocabularyId = maxVocabularyId;
     }
 
+    public Dictionary<string, int> Vocabulary => _vocabulary;
+
     public override int UnknownId => _unknownId;
 
     public override int MaxVocabularyId => _maxVocabularyId;
@@ -190,6 +193,25 @@ internal sealed class UnigramTokenizerModel : StaticTokenizerModel
         double[] scores,
         int unknownId,
         bool byteFallback)
+        : this(scores, unknownId, byteFallback, PrepareEntries(tokens))
+    {
+    }
+
+    private UnigramTokenizerModel(
+        double[] scores,
+        int unknownId,
+        bool byteFallback,
+        ((string Token, int Id)[] Entries, int Unique) prepared)
+        : this(scores, unknownId, byteFallback, prepared.Entries, prepared.Unique)
+    {
+    }
+
+    private UnigramTokenizerModel(
+        double[] scores,
+        int unknownId,
+        bool byteFallback,
+        (string Token, int Id)[] entries,
+        int unique)
     {
         _scores = scores;
         _unknownId = unknownId;
@@ -206,6 +228,28 @@ internal sealed class UnigramTokenizerModel : StaticTokenizerModel
 
         _unknownScore = minScore - UnknownPenalty;
 
+        _tokenLengths = new int[unique];
+
+        for (int i = 0; i < unique; i++)
+            _tokenLengths[i] = TokenizerText.CountRunes(entries[i].Token);
+
+        _trie = new ByteTrie(entries, unique);
+
+        _byteIds = new int[256];
+        Array.Fill(_byteIds, -1);
+        Span<byte> byteToken = stackalloc byte[8];
+
+        for (int value = 0; value < 256; value++)
+        {
+            int written = Encoding.UTF8.GetBytes($"<0x{value:X2}>", byteToken);
+
+            if (_trie.TryGetToken(byteToken[..written], out int id))
+                _byteIds[value] = id;
+        }
+    }
+
+    private static ((string Token, int Id)[] Entries, int Unique) PrepareEntries(string[] tokens)
+    {
         var entries = new (string Token, int Id)[tokens.Length];
 
         for (int i = 0; i < tokens.Length; i++)
@@ -231,24 +275,66 @@ internal sealed class UnigramTokenizerModel : StaticTokenizerModel
             i = next;
         }
 
-        _tokenLengths = new int[unique];
+        return (entries, unique);
+    }
 
-        for (int i = 0; i < unique; i++)
-            _tokenLengths[i] = TokenizerText.CountRunes(entries[i].Token);
+    /// <summary>Serializes the Unigram model for the browser's parsed-tokenizer cache.</summary>
+    internal void WriteTo(BinaryWriter writer)
+    {
+        writer.Write(_scores.Length);
 
-        _trie = new ByteTrie(entries, unique);
+        foreach (double score in _scores)
+            writer.Write(score);
 
-        _byteIds = new int[256];
-        Array.Fill(_byteIds, -1);
-        Span<byte> byteToken = stackalloc byte[8];
+        writer.Write(_unknownId);
+        writer.Write(_byteFallback);
+        var entries = _trie.EnumerateTokens();
+        writer.Write(entries.Count);
 
-        for (int value = 0; value < 256; value++)
+        foreach ((string token, int id) in entries)
         {
-            int written = Encoding.UTF8.GetBytes($"<0x{value:X2}>", byteToken);
-
-            if (_trie.TryGetToken(byteToken[..written], out int id))
-                _byteIds[value] = id;
+            writer.Write(token);
+            writer.Write(id);
         }
+    }
+
+    /// <summary>Rebuilds a Unigram model from the browser's parsed-tokenizer cache.</summary>
+    internal static UnigramTokenizerModel ReadFrom(BinaryReader reader)
+    {
+        int scoreCount = reader.ReadInt32();
+
+        if (scoreCount < 0 || scoreCount > 50_000_000)
+            throw new InvalidDataException("Invalid Unigram score count.");
+
+        var scores = new double[scoreCount];
+
+        for (int i = 0; i < scoreCount; i++)
+            scores[i] = reader.ReadDouble();
+
+        int unknownId = reader.ReadInt32();
+        bool byteFallback = reader.ReadBoolean();
+        int entryCount = reader.ReadInt32();
+
+        if (unknownId < 0 || unknownId >= scoreCount || entryCount < 0 || entryCount > scoreCount)
+            throw new InvalidDataException("Invalid Unigram model header.");
+
+        var entries = new (string Token, int Id)[entryCount];
+
+        for (int i = 0; i < entryCount; i++)
+        {
+            string token = reader.ReadString();
+            int id = reader.ReadInt32();
+
+            if (id < 0 || id >= scoreCount)
+                throw new InvalidDataException("Invalid Unigram token id.");
+
+            if (i > 0 && CompareCodePoints(entries[i - 1].Token, token) >= 0)
+                throw new InvalidDataException("Unigram entries are not in sorted unique order.");
+
+            entries[i] = (token, id);
+        }
+
+        return new UnigramTokenizerModel(scores, unknownId, byteFallback, entries, entryCount);
     }
 
     private static int CompareCodePoints(string left, string right)
@@ -633,5 +719,24 @@ internal sealed class UnigramTokenizerModel : StaticTokenizerModel
             return true;
         }
 
+        public List<(string Token, int Id)> EnumerateTokens()
+        {
+            var entries = new List<(string Token, int Id)>();
+            Visit(0, new List<byte>(), entries);
+            return entries;
+        }
+
+        private void Visit(int node, List<byte> path, List<(string Token, int Id)> entries)
+        {
+            if (_token[node] >= 0)
+                entries.Add((Encoding.UTF8.GetString(CollectionsMarshal.AsSpan(path)), _token[node]));
+
+            for (int edge = _childStart[node]; edge < _childStart[node + 1]; edge++)
+            {
+                path.Add(_edgeByte[edge]);
+                Visit(_childNode[edge], path, entries);
+                path.RemoveAt(path.Count - 1);
+            }
+        }
     }
 }

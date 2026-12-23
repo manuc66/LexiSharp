@@ -102,6 +102,8 @@ internal sealed class UnicodeNormalizer : StaticTokenizerNormalizer
         _form = form;
     }
 
+    internal NormalizationForm Form => _form;
+
     public override string Normalize(string text) => text.Normalize(_form);
 }
 
@@ -116,6 +118,10 @@ internal sealed class StripNormalizer : StaticTokenizerNormalizer
         _stripRight = stripRight;
     }
 
+    internal bool StripLeft => _stripLeft;
+
+    internal bool StripRight => _stripRight;
+
     public override string Normalize(string text) => TokenizerText.TrimWhitespace(text, _stripLeft, _stripRight);
 }
 
@@ -127,6 +133,8 @@ internal sealed class SequenceNormalizer : StaticTokenizerNormalizer
     {
         _normalizers = normalizers;
     }
+
+    internal StaticTokenizerNormalizer[] Normalizers => _normalizers;
 
     public override string Normalize(string text)
     {
@@ -143,19 +151,28 @@ internal sealed class ReplaceNormalizer : StaticTokenizerNormalizer
 {
     private readonly string? _literalPattern;
     private readonly Regex? _regex;
+    private readonly string _pattern;
     private readonly string _content;
 
-    private ReplaceNormalizer(string? literalPattern, Regex? regex, string content)
+    private ReplaceNormalizer(string pattern, bool isRegex, Regex? regex, string content)
     {
-        _literalPattern = literalPattern;
+        _pattern = pattern;
+        IsRegex = isRegex;
+        _literalPattern = isRegex ? null : pattern;
         _regex = regex;
         _content = content;
     }
 
+    internal string Pattern => _pattern;
+
+    internal bool IsRegex { get; }
+
+    internal string Content => _content;
+
     public static ReplaceNormalizer FromString(string pattern, string content)
     {
         if (pattern.Length > 0)
-            return new ReplaceNormalizer(pattern, regex: null, content);
+            return new ReplaceNormalizer(pattern, isRegex: false, regex: null, content);
 
         return FromRegex(pattern, content);
     }
@@ -167,7 +184,7 @@ internal sealed class ReplaceNormalizer : StaticTokenizerNormalizer
             var regex = new Regex(
                 pattern,
                 RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
-            return new ReplaceNormalizer(literalPattern: null, regex, content);
+            return new ReplaceNormalizer(pattern, isRegex: true, regex, content);
         }
         catch (NotSupportedException exception)
         {
@@ -204,11 +221,15 @@ internal sealed class PrecompiledNormalizer : StaticTokenizerNormalizer
     private readonly uint[] _array;
     private readonly byte[] _normalized;
 
-    private PrecompiledNormalizer(uint[] array, byte[] normalized)
+    internal PrecompiledNormalizer(uint[] array, byte[] normalized)
     {
         _array = array;
         _normalized = normalized;
     }
+
+    internal uint[] Array => _array;
+
+    internal byte[] Normalized => _normalized;
 
     public static PrecompiledNormalizer FromBase64(string charsMap)
     {

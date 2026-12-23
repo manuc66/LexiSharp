@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Buffers.Binary;
 using System.Text;
 using System.Text.Json;
@@ -479,6 +480,29 @@ public sealed class StaticEmbeddingModelTests
             File.ReadAllBytes(Path.Combine(temp.Path, "model.safetensors")),
             File.ReadAllBytes(Path.Combine(temp.Path, "config.json")),
             tokenizer));
+    }
+
+    [Fact]
+    public void SignatureInputsReproduceTheManagedSignature()
+    {
+        var model = new StaticEmbeddingModel(TinyFixtureDirectory);
+        byte[] safetensors = File.ReadAllBytes(Path.Combine(TinyFixtureDirectory, "model.safetensors"));
+        byte[] config = File.ReadAllBytes(Path.Combine(TinyFixtureDirectory, "config.json"));
+        StaticEmbeddingTokenizer tokenizer = StaticEmbeddingTokenizer.FromJson(TinyTokenizerJson);
+
+        (byte[] prefix, byte[] suffix) = StaticEmbeddingModel.BuildSignatureInputs(
+            config, tokenizer, options: null, safetensors.Length);
+        byte[] combined = new byte[prefix.Length + safetensors.Length + suffix.Length];
+        prefix.CopyTo(combined, 0);
+        safetensors.CopyTo(combined, prefix.Length);
+        suffix.CopyTo(combined, prefix.Length + safetensors.Length);
+        string signature = Convert.ToHexString(SHA256.HashData(combined));
+
+        Assert.Equal(model.EmbeddingSignature, signature);
+        StaticEmbeddingModel restored = StaticEmbeddingModel.FromBytes(
+            safetensors, config, tokenizer, options: null, signature);
+        Assert.Equal(signature, restored.EmbeddingSignature);
+        AssertVector(restored.GetEmbedding("hello world").Span, 0.70710678f, 0.70710678f, 0f, 0f);
     }
 
     [Fact]

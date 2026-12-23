@@ -162,7 +162,10 @@ The payload cost is the host's choice: `potion-base-8M` is a ~29 MiB download an
 `blink-multilingual-64M-int8` is ~72 MiB (61 MiB of int8 weights plus the 11 MiB tokenizer), which
 is why the default stays on the small precomputed file and no checkpoint is bundled. Pinned
 downloads are streamed with progress and cached in the browser's Cache Storage, so a later visit
-reads the bytes from the cache instead of Hugging Face again.
+reads the bytes from the cache instead of Hugging Face again. The browser also caches the parsed
+binary tokenizer snapshot and computes the exact `EmbeddingSignature` SHA-256 with WebCrypto over
+the cached safetensors Blob: a fresh `/wasm/?model=hf-multilingual` visit parsed in 1.7 s and a
+cached repeat parsed in 10.9 ms.
 
 ## Measured on the BEIR corpora
 

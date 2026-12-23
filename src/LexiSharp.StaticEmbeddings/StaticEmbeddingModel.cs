@@ -85,7 +85,7 @@ public sealed class StaticEmbeddingModel : IBatchEmbeddingProvider, ITokenEmbedd
             options);
     }
 
-    private StaticEmbeddingModel(CheckpointSource source, StaticEmbeddingModelOptions? options)
+    private StaticEmbeddingModel(CheckpointSource source, StaticEmbeddingModelOptions? options, string? precomputedSignature = null)
     {
         SafeTensorsFile tensors = SafeTensorsFile.Parse(source.Safetensors, source.SafetensorsPath);
 
@@ -128,7 +128,53 @@ public sealed class StaticEmbeddingModel : IBatchEmbeddingProvider, ITokenEmbedd
                 + "a vocabulary-quantized model needs a 'mapping' tensor.");
         }
 
-        EmbeddingSignature = ComputeSignature(source.Safetensors, Tokenizer.Fingerprint, Normalize, MaxLength);
+        EmbeddingSignature = precomputedSignature
+            ?? ComputeSignature(source.Safetensors, Tokenizer.Fingerprint, Normalize, MaxLength);
+    }
+
+    /// <summary>Loads a checkpoint when the browser computed the embedding signature in WebCrypto.</summary>
+    internal static StaticEmbeddingModel FromBytes(
+        ReadOnlyMemory<byte> safetensors,
+        ReadOnlyMemory<byte> configJson,
+        StaticEmbeddingTokenizer tokenizer,
+        StaticEmbeddingModelOptions? options,
+        string embeddingSignature)
+    {
+        ArgumentNullException.ThrowIfNull(tokenizer);
+        ArgumentNullException.ThrowIfNull(embeddingSignature);
+
+        if (embeddingSignature.Length != 64)
+            throw new ArgumentException("The embedding signature must be 64 hexadecimal characters.", nameof(embeddingSignature));
+
+        return new StaticEmbeddingModel(
+            new CheckpointSource(safetensors, "model.safetensors", configJson, "config.json", tokenizer),
+            options,
+            embeddingSignature);
+    }
+
+    /// <summary>
+    /// Builds the exact byte chunks the signature hashes around the safetensors payload, so a host
+    /// with a native SHA-256 (the browser's WebCrypto) can compute the same signature without the
+    /// managed hash over the whole weight buffer.
+    /// </summary>
+    internal static (byte[] Prefix, byte[] Suffix) BuildSignatureInputs(
+        ReadOnlyMemory<byte> configJson,
+        StaticEmbeddingTokenizer tokenizer,
+        StaticEmbeddingModelOptions? options,
+        int safetensorsByteLength)
+    {
+        ArgumentNullException.ThrowIfNull(tokenizer);
+
+        (bool configNormalize, int? configMaxLength) = ReadConfig(configJson, "config.json");
+        bool normalize = options?.Normalize ?? configNormalize;
+        int? maxLength = options?.MaxLength ?? configMaxLength;
+
+        if (maxLength is <= 0)
+            throw new ArgumentOutOfRangeException(nameof(options), maxLength, "MaxLength must be positive or null.");
+
+        return (
+            BuildSignaturePrefix(safetensorsByteLength),
+            BuildSignatureSuffix(tokenizer.Fingerprint, normalize, maxLength));
     }
 
     private static CheckpointSource ReadDirectory(string modelDirectory)
@@ -377,25 +423,40 @@ public sealed class StaticEmbeddingModel : IBatchEmbeddingProvider, ITokenEmbedd
 
     private static string ComputeSignature(ReadOnlyMemory<byte> safetensorsBytes, string tokenizerFingerprint, bool normalize, int? maxLength)
     {
+        byte[] prefix = BuildSignaturePrefix(safetensorsBytes.Length);
+        byte[] suffix = BuildSignatureSuffix(tokenizerFingerprint, normalize, maxLength);
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        hash.AppendData(Encoding.UTF8.GetBytes("lexisharp-static-embeddings-v1\n"));
-
-        byte[] length = Encoding.ASCII.GetBytes(safetensorsBytes.Length.ToString("x8", CultureInfo.InvariantCulture));
-        hash.AppendData(length);
+        hash.AppendData(prefix);
         hash.AppendData(safetensorsBytes.Span);
-
-        AppendField(hash, tokenizerFingerprint);
-        AppendField(hash, normalize ? "1" : "0");
-        AppendField(hash, maxLength?.ToString(CultureInfo.InvariantCulture) ?? "null");
-
+        hash.AppendData(suffix);
         return Convert.ToHexString(hash.GetHashAndReset());
     }
 
-    private static void AppendField(IncrementalHash hash, string value)
+    private static byte[] BuildSignaturePrefix(int safetensorsByteLength)
+    {
+        byte[] marker = Encoding.UTF8.GetBytes("lexisharp-static-embeddings-v1\n");
+        byte[] length = Encoding.ASCII.GetBytes(safetensorsByteLength.ToString("x8", CultureInfo.InvariantCulture));
+        var prefix = new byte[marker.Length + length.Length];
+        Buffer.BlockCopy(marker, 0, prefix, 0, marker.Length);
+        Buffer.BlockCopy(length, 0, prefix, marker.Length, length.Length);
+        return prefix;
+    }
+
+    private static byte[] BuildSignatureSuffix(string tokenizerFingerprint, bool normalize, int? maxLength)
+    {
+        using var stream = new MemoryStream(128);
+        AppendField(stream, tokenizerFingerprint);
+        AppendField(stream, normalize ? "1" : "0");
+        AppendField(stream, maxLength?.ToString(CultureInfo.InvariantCulture) ?? "null");
+        return stream.ToArray();
+    }
+
+    private static void AppendField(Stream stream, string value)
     {
         byte[] bytes = Encoding.UTF8.GetBytes(value);
-        hash.AppendData(Encoding.ASCII.GetBytes(bytes.Length.ToString("x8", CultureInfo.InvariantCulture)));
-        hash.AppendData(bytes);
+        byte[] length = Encoding.ASCII.GetBytes(bytes.Length.ToString("x8", CultureInfo.InvariantCulture));
+        stream.Write(length);
+        stream.Write(bytes);
     }
 
     private readonly record struct CheckpointSource(

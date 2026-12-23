@@ -77,15 +77,19 @@ checkpoints are opt-in downloads rather than the default.
 
 In a local headless Chromium run on 2026-12-23, `/wasm/?model=hf` fetched 29.5 MiB in 2.4 s, parsed
 the checkpoint in 1.5 s and embedded the then-26 documents in 31 ms. On the same day,
-`/wasm/?model=hf-multilingual` with the 32-document corpus fetched 72.1 MiB in 6.5 s, reported
-parse stages (`Parsing tokenizer…`, `Loading weights and computing signature…`), parsed the
-checkpoint in 3.4 s and embedded the 32 documents in 34 ms on a fresh profile; a second visit read
-the cached 72.1 MiB, parsed in 3.3 s and embedded the 32 documents in 48 ms (5.2 s end to end
-including framework load). The int8 weights stay compact in the tab instead of being widened to a
-244 MiB float array, and the safetensors buffer is read in place rather than copied. The corpus's
-accented documents also exercise the browser normalization fallback in the core tokenizer, since
-Blazor WebAssembly does not provide `string.Normalize`. Those figures describe those runs (the
-page prints its own live timings), not a spec.
+`/wasm/?model=hf-multilingual` with the 32-document corpus fetched 72.1 MiB (network-dependent;
+between 6.5 s and 16.5 s across local runs), reported parse stages (`Parsing tokenizer…`,
+`Loading weights…`) and, on a fresh profile, parsed the checkpoint in **1.7 s** and embedded the 32
+documents in 51 ms. A second visit read the cached 72.1 MiB, decoded the cached parsed-tokenizer
+snapshot and cached WebCrypto signature, parsed in **10.9 ms**, embedded the 32 documents in 35 ms
+and finished end to end in **2.3 s** including framework load. The browser computes the exact
+`safetensors` SHA-256 portion of the `EmbeddingSignature` with `crypto.subtle.digest` over the
+cached Blob, and caches the binary tokenizer snapshot produced by the first parse. The int8
+weights stay compact in the tab instead of being widened to a 244 MiB float array, and the
+safetensors buffer is read in place rather than copied. The corpus's accented documents also
+exercise the browser normalization fallback in the core tokenizer, since Blazor WebAssembly does
+not provide `string.Normalize`. Those figures describe those runs (the page prints its own live
+timings), not a spec.
 
 ## What it does not cover
 

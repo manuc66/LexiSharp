@@ -208,31 +208,6 @@ public sealed class StaticEmbeddingTokenizer
         foreach (AddedToken token in addedTokens)
             maxId = Math.Max(maxId, token.Id);
 
-        var nonNormalizedList = new List<AddedToken>();
-        var normalizedList = new List<AddedToken>();
-
-        foreach (AddedToken token in addedTokens)
-        {
-            if (token.Normalized)
-                normalizedList.Add(token);
-            else
-                nonNormalizedList.Add(token);
-        }
-
-        var nonNormalizedSet = new AddedTokenSet(nonNormalizedList, static token => token.Content);
-        var normalizedSet = new AddedTokenSet(normalizedList, token =>
-        {
-            string pattern = normalizer is null ? token.Content : normalizer.Normalize(token.Content);
-
-            if (pattern.Length == 0)
-            {
-                throw new InvalidDataException(
-                    $"Added token '{token.Content}' normalizes to an empty string.");
-            }
-
-            return pattern;
-        });
-
         string? legacyFingerprint = null;
 
         if (model is WordPieceTokenizerModel wordPiece
@@ -266,6 +241,41 @@ public sealed class StaticEmbeddingTokenizer
         }
 
         string fingerprint = legacyFingerprint ?? ComputeFingerprintV2(jsonBytes);
+        return Create(normalizer, preTokenizer, model, addedTokens, maxId + 1, fingerprint);
+    }
+
+    private static StaticEmbeddingTokenizer Create(
+        StaticTokenizerNormalizer? normalizer,
+        StaticTokenizerPreTokenizer? preTokenizer,
+        StaticTokenizerModel model,
+        List<AddedToken> addedTokens,
+        int vocabularySize,
+        string fingerprint)
+    {
+        var nonNormalizedList = new List<AddedToken>();
+        var normalizedList = new List<AddedToken>();
+
+        foreach (AddedToken token in addedTokens)
+        {
+            if (token.Normalized)
+                normalizedList.Add(token);
+            else
+                nonNormalizedList.Add(token);
+        }
+
+        var nonNormalizedSet = new AddedTokenSet(nonNormalizedList, static token => token.Content);
+        var normalizedSet = new AddedTokenSet(normalizedList, token =>
+        {
+            string pattern = normalizer is null ? token.Content : normalizer.Normalize(token.Content);
+
+            if (pattern.Length == 0)
+            {
+                throw new InvalidDataException(
+                    $"Added token '{token.Content}' normalizes to an empty string.");
+            }
+
+            return pattern;
+        });
 
         return new StaticEmbeddingTokenizer(
             normalizer,
@@ -274,9 +284,33 @@ public sealed class StaticEmbeddingTokenizer
             addedTokens,
             nonNormalizedSet,
             normalizedSet,
-            maxId + 1,
+            vocabularySize,
             fingerprint);
     }
+
+    internal static StaticEmbeddingTokenizer FromBinaryParts(
+        StaticTokenizerNormalizer? normalizer,
+        StaticTokenizerPreTokenizer? preTokenizer,
+        StaticTokenizerModel model,
+        List<AddedToken> addedTokens,
+        int vocabularySize,
+        string fingerprint) =>
+        Create(normalizer, preTokenizer, model, addedTokens, vocabularySize, fingerprint);
+
+    internal StaticTokenizerNormalizer? Normalizer => _normalizer;
+
+    internal StaticTokenizerPreTokenizer? PreTokenizer => _preTokenizer;
+
+    internal StaticTokenizerModel Model => _model;
+
+    internal AddedToken[] NonNormalizedAddedTokens => _nonNormalizedAdded.Tokens;
+
+    internal AddedToken[] NormalizedAddedTokens => _normalizedAdded.Tokens;
+
+    internal byte[] SerializeBinary() => StaticTokenizerBinary.Serialize(this);
+
+    internal static StaticEmbeddingTokenizer DeserializeBinary(byte[] bytes) =>
+        StaticTokenizerBinary.Deserialize(bytes);
 
     /// <summary>
     /// Reads the standard <c>tokenizer.json</c> structure with <see cref="Utf8JsonReader"/>: the

@@ -116,16 +116,57 @@ internal static class WasmCheckpoint
     /// </summary>
     public static async Task<StaticEmbeddingModel> FromFilesAsync(
         IReadOnlyDictionary<string, byte[]> files,
-        Func<string, Task> onStage)
+        Func<string, Task> onStage,
+        StaticEmbeddingTokenizer? cachedTokenizer = null,
+        Func<byte[], byte[], Task<string?>>? signatureHasher = null)
     {
         ArgumentNullException.ThrowIfNull(files);
         ArgumentNullException.ThrowIfNull(onStage);
 
         byte[] safetensors = RequireFile(files, "model.safetensors");
         byte[] config = RequireFile(files, "config.json");
+        StaticEmbeddingTokenizer tokenizer;
 
-        await onStage("Parsing tokenizer…").ConfigureAwait(false);
-        StaticEmbeddingTokenizer tokenizer = BuildTokenizer(files);
+        if (cachedTokenizer is not null)
+        {
+            tokenizer = cachedTokenizer;
+        }
+        else
+        {
+            await onStage("Parsing tokenizer…").ConfigureAwait(false);
+            tokenizer = BuildTokenizer(files);
+        }
+
+        string? signature = null;
+
+        if (signatureHasher is not null)
+        {
+            try
+            {
+                (byte[] prefix, byte[] suffix) = StaticEmbeddingModel.BuildSignatureInputs(
+                    config,
+                    tokenizer,
+                    options: null,
+                    safetensors.Length);
+                string? computed = await signatureHasher(prefix, suffix).ConfigureAwait(false);
+
+                if (computed is { Length: 64 } && computed.All(char.IsAsciiHexDigit))
+                    signature = computed;
+            }
+            catch (Exception exception) when (
+                exception is InvalidDataException
+                    or ArgumentException
+                    or NotSupportedException)
+            {
+                signature = null;
+            }
+        }
+
+        if (signature is not null)
+        {
+            await onStage("Loading weights…").ConfigureAwait(false);
+            return StaticEmbeddingModel.FromBytes(safetensors, config, tokenizer, options: null, signature);
+        }
 
         await onStage("Loading weights and computing signature…").ConfigureAwait(false);
         return StaticEmbeddingModel.FromBytes(safetensors, config, tokenizer);

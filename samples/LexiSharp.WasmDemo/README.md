@@ -23,8 +23,10 @@ No checkpoint ships with the repository. The panel has two pinned Hugging Face b
 
 Both fetch `config.json`, `tokenizer.json` and `model.safetensors` directly from Hugging Face's
 CORS-enabled CDN into the tab, with streaming progress, and cache the bytes in the browser's
-Cache Storage for later visits. The status line shows the measured download size, download time,
-parse time and corpus-embedding time.
+Cache Storage for later visits. The first parse also caches a binary tokenizer snapshot and the
+WebCrypto-computed embedding signature, so later visits skip both the JSON vocabulary parse and
+the managed SHA-256 over the weights. The status line shows the measured download size, download
+time, parse time and corpus-embedding time.
 
 A local checkpoint folder can also be served: copy a Model2Vec folder (for example
 `minishlab/potion-base-8M`) under

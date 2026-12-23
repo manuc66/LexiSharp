@@ -92,7 +92,10 @@
   browser. The WASM demo now also pins `minishlab/blink-multilingual-64M-int8` behind a second
   button and `?model=hf-multilingual`, streams downloads with progress, caches pinned files in
   browser Cache Storage, reports MiB consistently and includes six multilingual sample documents
-  and query chips next to the English corpus. Pooling averages token
+  and query chips next to the English corpus. The browser loader computes the safetensors part of
+  `EmbeddingSignature` with WebCrypto over the cached blob and caches a binary parsed-tokenizer
+  snapshot produced by the first parse; headless Chromium parsed a fresh 72.1 MiB multilingual
+  load in 1.7 s and a cached repeat in 10.9 ms (2.3 s end to end). Pooling averages token
   vectors with optional per-token weights and vocabulary mapping, divides by the token count and
   L2-normalizes when configured; unknown or empty text yields the zero vector. `StaticEmbeddingModelOptions`
   overrides `normalize`/`max_length`, and the effective settings and model data feed the

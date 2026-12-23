@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text;
 using LexiSharp.StaticEmbeddings;
 using LexiSharp.WasmDemo;
@@ -33,6 +34,48 @@ public sealed class WasmCheckpointTests
         Assert.Equal(fromDirectory.EmbeddingSignature, fromFiles.EmbeddingSignature);
         Assert.True(fromDirectory.GetEmbedding("hello renewing").Span
             .SequenceEqual(fromFiles.GetEmbedding("hello renewing").Span));
+    }
+
+    [Fact]
+    public async Task AsyncLoaderAcceptsACachedTokenizerAndPrecomputedSignature()
+    {
+        byte[] safetensors = ReadFixture("model.safetensors");
+        var files = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["model.safetensors"] = safetensors,
+            ["config.json"] = ReadFixture("config.json"),
+            ["tokenizer.json"] = ReadFixture("tokenizer.json"),
+        };
+        StaticEmbeddingTokenizer tokenizer = StaticEmbeddingTokenizer.FromDirectory(TinyFixtureDirectory);
+        StaticEmbeddingTokenizer cached = StaticEmbeddingTokenizer.DeserializeBinary(tokenizer.SerializeBinary());
+        StageReport report = new();
+        Func<byte[], byte[], Task<string?>> hasher = (prefix, suffix) =>
+        {
+            byte[] combined = new byte[prefix.Length + safetensors.Length + suffix.Length];
+            prefix.CopyTo(combined, 0);
+            safetensors.CopyTo(combined, prefix.Length);
+            suffix.CopyTo(combined, prefix.Length + safetensors.Length);
+            return Task.FromResult<string?>(Convert.ToHexString(SHA256.HashData(combined)));
+        };
+
+        StaticEmbeddingModel model = await WasmCheckpoint.FromFilesAsync(files, report.OnStage, cached, hasher);
+        var expected = new StaticEmbeddingModel(TinyFixtureDirectory);
+
+        Assert.Equal(expected.EmbeddingSignature, model.EmbeddingSignature);
+        Assert.True(expected.GetEmbedding("hello renewing").Span.SequenceEqual(model.GetEmbedding("hello renewing").Span));
+        Assert.DoesNotContain("Parsing tokenizer…", report.Stages);
+        Assert.Contains("Loading weights…", report.Stages);
+    }
+
+    private sealed class StageReport
+    {
+        public List<string> Stages { get; } = [];
+
+        public Task OnStage(string stage)
+        {
+            Stages.Add(stage);
+            return Task.CompletedTask;
+        }
     }
 
     [Fact]

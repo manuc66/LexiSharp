@@ -74,6 +74,76 @@ window.lexisharpCheckpoint = {
         return blob;
     },
 
+    async hasCachedEntry(cacheName, key) {
+        try {
+            if (!("caches" in window)) {
+                return false;
+            }
+
+            const cache = await caches.open(cacheName);
+            return !!(await cache.match(key));
+        } catch (error) {
+            console.debug("lexisharp checkpoint cache lookup failed", error);
+            return false;
+        }
+    },
+
+    async readCachedEntry(cacheName, key) {
+        const cache = await caches.open(cacheName);
+        const entry = await cache.match(key);
+
+        if (!entry) {
+            throw new Error("The tokenizer snapshot is not cached.");
+        }
+
+        return await entry.blob();
+    },
+
+    async putCachedStream(cacheName, key, stream) {
+        const bytes = await stream.arrayBuffer();
+        const cache = await caches.open(cacheName);
+        await cache.put(key, new Response(bytes, {
+            headers: { "content-type": "application/octet-stream" },
+        }));
+    },
+
+    async hashCachedFile(url, cacheName, prefixBase64, suffixBase64) {
+        if (!("caches" in window) || !crypto || !crypto.subtle) {
+            return null;
+        }
+
+        const cache = await caches.open(cacheName);
+        const cached = await cache.match(url);
+
+        if (!cached) {
+            return null;
+        }
+
+        const cacheKey = url
+            + (url.includes("?") ? "&" : "?")
+            + "lexisharp-cache=signature&p=" + encodeURIComponent(prefixBase64)
+            + "&s=" + encodeURIComponent(suffixBase64);
+        const existing = await cache.match(cacheKey);
+
+        if (existing) {
+            return (await existing.text()).trim();
+        }
+
+        const decode = value => Uint8Array.from(atob(value), c => c.charCodeAt(0));
+        const blob = await cached.blob();
+        const payload = await new Blob([
+            decode(prefixBase64), blob, decode(suffixBase64),
+        ]).arrayBuffer();
+        const digest = await crypto.subtle.digest("SHA-256", payload);
+        const hex = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0"))
+            .join("")
+            .toUpperCase();
+        await cache.put(cacheKey, new Response(hex, {
+            headers: { "content-type": "text/plain" },
+        }));
+        return hex;
+    },
+
     async report(callback, loaded, total, cached) {
         if (!callback) {
             return;
