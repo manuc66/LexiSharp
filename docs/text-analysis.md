@@ -107,6 +107,12 @@ on the earlier 32-clause fuzzy default it read 0.3498 ± 0.0368 against 0.5056 �
 stays opt-in for scale experiments. Shuffling non-target categories improved the earlier
 32-clause validation from 0.4793 ± 0.0355 to 0.5056 ± 0.0241; ordering features by chi-square
 score and making empty clauses vote during feedback regressed and were discarded.
+`classification-collaboration` compares the lanes together on the validation holdout (weights
+and gates tuned on an inner holdout): over five seeds Naive Bayes reads 0.8179, FPTM 0.6596,
+their blend 0.8301, the linear classifier 0.8951, the linear+FPTM blend 0.8977 and the NB→FPTM
+fallback gate 0.8198 (NB coverage 0.963). The linear+FPTM gain is small (+0.0026) and costs the
+FPTM training; the linear classifier remains the practical choice, with the FPTM as a
+complementary/interprettable lane.
 
 ### Declining to answer
 
