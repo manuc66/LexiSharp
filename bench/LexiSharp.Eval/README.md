@@ -124,7 +124,8 @@ dotnet run --project bench/LexiSharp.Eval -c Release -- classification-tsetlin -
 # final report on the official test split, only after choosing the configuration:
 dotnet run --project bench/LexiSharp.Eval -c Release -- classification-tsetlin --per-class 0 --test --seeds 7,11,42,99,123
 # representation probes: --max-ngram N, --remove-stopwords, --candidate-limit K; the table
-# also reports a probability-average ensemble over the seed models.
+# also reports a probability-average ensemble over the seed models. --export-matrix <dir>
+# writes vocabulary.txt, fit.tsv and eval.tsv for external reference runs.
 ```
 
 - Datasets live under `bench/LexiSharp.Eval/data/<name>/` (gitignored).

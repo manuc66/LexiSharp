@@ -12,15 +12,16 @@
   `FuzzyPatternTsetlinOptions` exposes clauses per class, epochs, vote margin, specificity,
   clause-size cap, fuzzy tolerance, temperature and seed. Persisted by
   `ClassificationModelSerializer` (kind 8, feature-space hash verified on load). On the
-  full validation holdout (`classification-tsetlin --per-class 0`), a 5-seed run of the
-  defaults reads 0.5056 ± 0.0241 accuracy (Naive Bayes 0.8179, linear 0.8951, greedy tree
-  0.3618); the test split is only read with `--test` on a frozen configuration. Shuffling the
-  non-target category feedback order moved the validation mean from 0.4793 ± 0.0355 to
-  0.5056 ± 0.0241. A probability average of the five seeds reads 0.6488 at five times the cost.
-  The experimental `FeedbackCandidateLimit` option (default `0`, exhaustive) narrows clause
-  feedback to present features, included literals and top frequent candidates; on the full
-  validation holdout it read 0.3498 ± 0.0368 against 0.5056 ± 0.0241 for the dense default, so
-  it stays opt-in.
+  full validation holdout (`classification-tsetlin --per-class 0`), the current defaults
+  (128 clauses, margin 14, strict clauses with `MaxFuzzyFailures = 1`) read
+  **0.6596 ± 0.0137** over five seeds (Naive Bayes 0.8179, linear 0.8951, greedy tree 0.3618);
+  a probability average of the five seeds reads **0.7154** at five times the cost. The test
+  split is only read with `--test` on a frozen configuration. Shuffling the non-target category
+  feedback order moved the earlier 32-clause fuzzy default from 0.4793 ± 0.0355 to
+  0.5056 ± 0.0241; strict clauses with 128 clauses then raised it to 0.6596. The experimental
+  `FeedbackCandidateLimit` option (default `0`, exhaustive) narrows clause feedback to present
+  features, included literals and top frequent candidates; measured on the earlier default it
+  read 0.3498 ± 0.0368 against 0.5056 ± 0.0241, so it stays opt-in.
 - **`LexiSharp.StaticEmbeddings`, Model2Vec static embeddings in pure managed code.**
   `StaticEmbeddingModel` reads a Model2Vec checkpoint (`model.safetensors` with `F32`, `F16` or
   `I8` embeddings, optional `weights` and `mapping`; `config.json`; `tokenizer.json` or a

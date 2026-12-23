@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Text;
 using LexiSharp.Classification;
 using LexiSharp.Core;
 using LexiSharp.Linguistics;
@@ -221,6 +222,11 @@ internal static class TsetlinClassificationCommand
         if (firstModel is not null)
             PrintCoverage(firstModel, train, test);
 
+        if (options.ExportMatrixDir is not null && firstModel is not null)
+        {
+            ExportMatrix(options, firstModel, train, test, categoryNames);
+        }
+
         return 0;
     }
 
@@ -279,6 +285,71 @@ internal static class TsetlinClassificationCommand
             sum += (value - mean) * (value - mean);
 
         return Math.Sqrt(sum / (values.Length - 1));
+    }
+
+    private static void ExportMatrix(
+        CommandOptions options,
+        FuzzyPatternTsetlinClassifier model,
+        IReadOnlyList<ClassificationDocument> fit,
+        IReadOnlyList<ClassificationDocument> evaluated,
+        string[] categoryNames)
+    {
+        string directory = Path.GetFullPath(options.ExportMatrixDir!);
+        Directory.CreateDirectory(directory);
+        var categoryIndex = new Dictionary<string, int>(categoryNames.Length, StringComparer.Ordinal);
+
+        for (int i = 0; i < categoryNames.Length; i++)
+            categoryIndex[categoryNames[i]] = i;
+
+        var tokenizer = new Tokenizer(new TokenizerOptions
+        {
+            RemoveStopWords = options.RemoveStopWords,
+        });
+        var features = new TextFeatureSource(
+            tokenizer,
+            emitTermFrequency: false,
+            maxNgram: options.MaxNgram);
+        IReadOnlyList<string> vocabulary = model.Vocabulary;
+        var encoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+
+        File.WriteAllLines(Path.Combine(directory, "vocabulary.txt"), vocabulary, encoding);
+        WriteMatrix(Path.Combine(directory, "fit.tsv"), fit, vocabulary, features, categoryIndex, encoding);
+        WriteMatrix(Path.Combine(directory, "eval.tsv"), evaluated, vocabulary, features, categoryIndex, encoding);
+        Console.WriteLine($"Exported reference matrix ({vocabulary.Count} features) to {directory}");
+
+        static void WriteMatrix(
+            string path,
+            IReadOnlyList<ClassificationDocument> documents,
+            IReadOnlyList<string> vocabulary,
+            TextFeatureSource features,
+            Dictionary<string, int> categoryIndex,
+            Encoding encoding)
+        {
+            var vocabularySet = new HashSet<string>(vocabulary, StringComparer.Ordinal);
+            using var writer = new StreamWriter(path, append: false, encoding);
+            writer.Write(vocabulary.Count);
+            writer.Write('\n');
+
+            foreach (ClassificationDocument document in documents)
+            {
+                IFeatureSet set = features.FeaturesOf(new SearchDocument(document.Id, document.Text, Category: document.Category));
+                writer.Write(categoryIndex[document.Category]);
+                writer.Write('\t');
+
+                for (int i = 0; i < vocabulary.Count; i++)
+                {
+                    if (i > 0)
+                        writer.Write(' ');
+
+                    string feature = vocabulary[i];
+                    bool present = vocabularySet.Contains(feature)
+                        && set.State(feature) == FeatureState.Present;
+                    writer.Write(present ? '1' : '0');
+                }
+
+                writer.Write('\n');
+            }
+        }
     }
 
     private static List<ClassificationDocument> TakePerClass(
@@ -395,6 +466,10 @@ internal static class TsetlinClassificationCommand
                     i++;
                     break;
 
+                case "--export-matrix" when i + 1 < args.Length:
+                    options.ExportMatrixDir = args[++i];
+                    break;
+
                 case "--seeds" when i + 1 < args.Length:
                     i++;
                     seeds.Clear();
@@ -457,6 +532,8 @@ internal static class TsetlinClassificationCommand
         public bool RemoveStopWords { get; set; }
 
         public bool UseTestSplit { get; set; }
+
+        public string? ExportMatrixDir { get; set; }
 
         public double ValidationFraction { get; set; } = 0.15;
 

@@ -93,20 +93,20 @@ Options control the clause pool (`ClausesPerClass`), epochs, vote margin (`VoteM
 specificity, clause-size cap, fuzzy failure tolerance, vocabulary cap (`MaxFeatures`, selected by
 chi-square association) and softmax `Temperature`. The defaults are an untuned starting point for
 small corpora, not a 20 Newsgroups leaderboard entry; tune them on your data. On the full
-validation holdout (`classification-tsetlin --per-class 0`) the defaults read
-**0.5056 ± 0.0241** accuracy over five seeds, against Naive Bayes 0.8179, the linear classifier
-0.8951 and the greedy decision tree 0.3618. A probability average of those five seeds reads
-**0.6488** at five times the training cost. Do not quote a single lucky seed or pick
-hyperparameters on the test split; use the default validation split and report the seed mean,
-reserving `--test` for a frozen configuration. The trained clauses and options are saved and
-loaded by `ClassificationModelSerializer` (`LoadFuzzyPatternTsetlin` or the generic `Load`).
+validation holdout (`classification-tsetlin --per-class 0`) the current defaults — 128 clauses,
+margin 14 and strict clauses (`MaxFuzzyFailures = 1`) — read **0.6596 ± 0.0137** accuracy over
+five seeds, against Naive Bayes 0.8179, the linear classifier 0.8951 and the greedy decision
+tree 0.3618. A probability average of those five seeds reads **0.7154** at five times the
+training cost. Do not quote a single lucky seed or pick hyperparameters on the test split; use
+the default validation split and report the seed mean, reserving `--test` for a frozen
+configuration. The trained clauses and options are saved and loaded by
+`ClassificationModelSerializer` (`LoadFuzzyPatternTsetlin` or the generic `Load`).
 `FeedbackCandidateLimit` (default `0`, exhaustive scans) opts into a sparse feedback prototype
-that updates only present features, included literals and the top frequent candidates; on the
-full validation holdout it read 0.3498 ± 0.0368 against 0.5056 ± 0.0241 for the dense default,
-so it stays opt-in for scale experiments. Non-target categories are now fed back in shuffled
-order, which moved the single-seed validation mean from 0.4793 ± 0.0355 to 0.5056 ± 0.0241;
-ordering features by chi-square score and making empty clauses vote during feedback both
-regressed and were discarded.
+that updates only present features, included literals and the top frequent candidates; measured
+on the earlier 32-clause fuzzy default it read 0.3498 ± 0.0368 against 0.5056 ± 0.0241, so it
+stays opt-in for scale experiments. Shuffling non-target categories improved the earlier
+32-clause validation from 0.4793 ± 0.0355 to 0.5056 ± 0.0241; ordering features by chi-square
+score and making empty clauses vote during feedback regressed and were discarded.
 
 ### Declining to answer
 

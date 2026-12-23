@@ -4,31 +4,31 @@ namespace LexiSharp.Classification;
 /// Tunable knobs for <see cref="FuzzyPatternTsetlinClassifier"/>.
 /// </summary>
 /// <remarks>
-/// The defaults are an untuned starting point derived from the Fuzzy-Pattern Tsetlin Machine
-/// recommendations (a small clause pool per class, fuzzy tolerance below the clause size limit and
-/// a modest vote margin). They make the model small and fast on toy corpora; tune them on the
-/// caller's corpus as the paper's values are empirical.
+/// The defaults were selected on a validation holdout of 20 Newsgroups. <see cref="MaxFuzzyFailures"/>
+/// of 1 makes a clause strict (all-or-nothing): it votes only when every included literal matches.
+/// Values above 1 restore the fuzzy failure tolerance of the Fuzzy-Pattern Tsetlin Machine, and
+/// need their own tuning. Tune the options on the caller's corpus.
 /// </remarks>
 public sealed record FuzzyPatternTsetlinOptions
 {
-    /// <summary>Default options: 32 clauses per class (16 positive, 16 negative), 20 epochs, margin 10, specificity 32, 8 literals, 8 fuzzy failures, 512 features.</summary>
+    /// <summary>Default options: 128 clauses per class (64 positive, 64 negative), 20 epochs, margin 14, specificity 32, 8 literals, strict clauses (1 fuzzy failure), 512 features.</summary>
     public static readonly FuzzyPatternTsetlinOptions Default = new();
 
     /// <summary>
     /// Total number of clauses learned for each category, split evenly between positive clauses
     /// (which add to the category's vote) and negative clauses (which subtract from it). Must be
-    /// an even number of at least 2. Default: <c>8</c>.
+    /// an even number of at least 2. Default: <c>128</c>.
     /// </summary>
-    public int ClausesPerClass { get; init; } = 32;
+    public int ClausesPerClass { get; init; } = 128;
 
     /// <summary>Passes over the training corpus. Must be at least 1. Default: <c>20</c>.</summary>
     public int Epochs { get; init; } = 20;
 
     /// <summary>
     /// Vote margin <c>T</c> controlling how closely a class already has to match before its clauses
-    /// stop being reinforced. Must be at least 1. Default: <c>10</c>.
+    /// stop being reinforced. Must be at least 1. Default: <c>14</c>.
     /// </summary>
-    public int VoteMargin { get; init; } = 10;
+    public int VoteMargin { get; init; } = 14;
 
     /// <summary>
     /// Specificity <c>S</c>: the inverse probability of decrementing a literal state when a clause
@@ -44,9 +44,9 @@ public sealed record FuzzyPatternTsetlinOptions
     /// <summary>
     /// Fuzzy failure tolerance <c>LF</c>: a clause still votes while at most this many of its
     /// included literals fail, and its vote is capped at the minimum of its literal count and this
-    /// value. Must be at least 1. Default: <c>8</c>.
+    /// value. <c>1</c> is a strict all-or-nothing clause. Must be at least 1. Default: <c>1</c>.
     /// </summary>
-    public int MaxFuzzyFailures { get; init; } = 8;
+    public int MaxFuzzyFailures { get; init; } = 1;
 
     /// <summary>
     /// Maximum vocabulary size retained, chosen by decreasing chi-square association with the
