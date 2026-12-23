@@ -2,6 +2,17 @@
 
 ### Added
 
+- **`TsetlinMachineClassifier`, the canonical pairwise Tsetlin Machine.** Ports the reference
+  `pyTsetlinMachine` algorithm (bit-packed 8-bit automata, alternating positive/negative clauses,
+  pairwise target/random-negative feedback, Type I/Ia/Ib/II updates, one-vs-rest categories) with
+  the same chi-square feature selection, `Explain`, `Clauses`, `Describe`, deterministic seeding
+  and persistence (`ClassificationModelSerializer`, kind 9, `LoadTsetlinMachine`) as the FPTM.
+  `TsetlinMachineOptions` defaults to 256 clauses per class, 20 epochs, margin 50, specificity 32,
+  8 literals and 512 features. On the validation holdout (`classification-tsetlin --engine tm
+  --per-class 0`, five seeds) it reads **0.6919 ± 0.0095** (seed 7: 0.7018; five-seed ensemble
+  0.7142), matching the `pyTsetlinMachine` reference 0.6948 on the same exported matrix and
+  improving on the FPTM default 0.6596 ± 0.0137; the linear classifier remains higher at 0.8951.
+  The benchmark accepts `--engine fptm` (default) or `--engine tm`; `--test` stays locked.
 - **`FuzzyPatternTsetlinClassifier`, an experimental logic-based text classifier.**
   Implements the Fuzzy-Pattern Tsetlin Machine (propositional clauses over Boolean feature
   presence, positive and negative clause pairs so category votes can be signed, fuzzy

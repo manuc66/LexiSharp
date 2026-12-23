@@ -11,7 +11,7 @@ namespace LexiSharp.Classification;
 /// <param name="Negated">When true, the literal requires the feature to be absent.</param>
 public sealed record TsetlinLiteral(string Feature, bool Negated);
 
-/// <summary>A learned Fuzzy-Pattern Tsetlin Machine clause, rendered for inspection.</summary>
+/// <summary>A learned Tsetlin clause, rendered for inspection.</summary>
 /// <param name="Category">The category this clause belongs to.</param>
 /// <param name="Index">Zero-based clause index inside the category.</param>
 /// <param name="Negative">When true, the clause subtracts from the category's vote instead of adding to it.</param>

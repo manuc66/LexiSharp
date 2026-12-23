@@ -329,8 +329,10 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `TokenPosition` | enum | — | Which end of a text a TokenPositionPrior reads. |
 | `TokenPositionPrior` | class | `ITextPriorSource` | A log-prior over categories derived from the tokens at one end of the text: how often a token at that position was seen with each category in the observations,… |
 | `TrailingTokenPrior` | class | `TokenPositionPrior` | A log-prior from the last tokens of a text. |
-| `TsetlinClause` | record | — | A learned Fuzzy-Pattern Tsetlin Machine clause, rendered for inspection. |
+| `TsetlinClause` | record | — | A learned Tsetlin clause, rendered for inspection. |
 | `TsetlinLiteral` | record | — | One literal of a Tsetlin clause: a feature or its negation. |
+| `TsetlinMachineClassifier` | class | `IExplainableTextClassifier`, `ITextClassifier` | A canonical Tsetlin Machine (TM) text classifier: alternating positive and negative clauses over feature-presence literals, learned by 8-bit Tsetlin automata… |
+| `TsetlinMachineOptions` | record | — | Tunable knobs for TsetlinMachineClassifier. |
 | `UnknownIndicatorSource<TItem>` | class | `IFeatureSource` | Turns every unknown feature into an explicit binary indicator named prefix + feature, so a model that only asks binary questions can learn the difference… |
 | `VocabularyGate` | class | `VocabularyOverlapGate` | Backwards-friendly alias for VocabularyOverlapGate. |
 | `VocabularyOverlapGate` | class | `ITextClassifier` | ITextClassifier decorator that drops categories sharing no token with the query: a model may still return a distribution for an unseen text, and a strong prior… |

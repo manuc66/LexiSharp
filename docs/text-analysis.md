@@ -119,6 +119,34 @@ sweep beyond the default did not help: `C256/T50/LF1` read 0.6358 ± 0.0214 over
 against 0.6596 ± 0.0137 for `C128/T14/LF1`; a minimum document-frequency filter was equal up to
 5 and degraded at 10–20.
 
+### Canonical Tsetlin Machine
+
+`TsetlinMachineClassifier` is the classic pairwise Tsetlin Machine (Granmo, 2018) matching the
+reference `pyTsetlinMachine` implementation, alongside the fuzzy variant above. Each category
+owns `ClausesPerClass` clauses whose even indexes vote positively and odd indexes negatively; a
+clause votes only when every included literal matches (the Boolean feature, or its negation).
+Feedback is pairwise: each labelled example updates its own category and one random negative
+category with 8-bit Tsetlin automata, Type I/Ia/Ib/II feedback and the reference bit-packed state
+layout (initial state 127). Vocabulary selection, feature presence, `Explain`, `Clauses`,
+`Describe`, deterministic seeding and model persistence match the FPTM surface.
+
+```csharp
+var tm = new TsetlinMachineClassifier(); // defaults: 256 clauses, T=50, specificity 32, L=8
+tm.Train(trainingDocuments);
+
+string? category = tm.PredictBest("cannot connect to the internet");
+Console.WriteLine(tm.Describe());
+```
+
+On the same validation holdout and 512 chi-square features
+(`classification-tsetlin --engine tm --per-class 0 --seeds 7,11,42,99,123`) the defaults read
+**0.6919 ± 0.0095** over five seeds (seed 7: 0.7018), against **0.6596 ± 0.0137** for the FPTM
+default and **0.6948** for `pyTsetlinMachine` on the same exported matrix — the port reached
+parity with the reference. A probability-average ensemble of the five seeds reads **0.7142**
+(FPTM ensemble 0.7154); the linear classifier is still higher at **0.8951**. The
+`classification-tsetlin` benchmark selects the implementation with `--engine fptm` (default) or
+`--engine tm`; `--test` remains locked until a configuration is frozen on validation.
+
 ### Declining to answer
 
 `Predict` always returns a distribution — the model has a prior whether or not it has seen the

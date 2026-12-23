@@ -45,6 +45,7 @@ public static class ClassificationModelSerializer
         NaiveBayes = 6,
         NearestNeighbor = 7,
         FuzzyPatternTsetlin = 8,
+        TsetlinMachine = 9,
     }
 
     /// <summary>Saves a trained model.</summary>
@@ -105,6 +106,12 @@ public static class ClassificationModelSerializer
     /// <param name="model">The model to save.</param>
     /// <param name="destination">The stream to write to; it is left open.</param>
     public static void Save(FuzzyPatternTsetlinClassifier model, Stream destination) =>
+        Save((ITextClassifier)model, destination);
+
+    /// <summary>Saves a Tsetlin Machine model.</summary>
+    /// <param name="model">The model to save.</param>
+    /// <param name="destination">The stream to write to; it is left open.</param>
+    public static void Save(TsetlinMachineClassifier model, Stream destination) =>
         Save((ITextClassifier)model, destination);
 
     /// <summary>Loads a model, dispatching on the stored kind.</summary>
@@ -187,6 +194,24 @@ public static class ClassificationModelSerializer
         using var reader = new BinaryReader(source, Encoding.UTF8, leaveOpen: true);
         ReadHeader(reader, ModelKind.FuzzyPatternTsetlin, out string hash);
         var model = FuzzyPatternTsetlinClassifier.ReadState(reader, features);
+        VerifyHash(hash, model.FeatureSpaceHash);
+
+        return model;
+    }
+
+    /// <summary>Loads a Tsetlin Machine model.</summary>
+    /// <param name="source">The stream to read; it is left open.</param>
+    /// <param name="features">The feature source to pair with the loaded state; null means a default <see cref="TextFeatureSource"/>.</param>
+    /// <returns>The loaded model.</returns>
+    public static TsetlinMachineClassifier LoadTsetlinMachine(
+        Stream source,
+        IFeatureSource<SearchDocument>? features = null)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+
+        using var reader = new BinaryReader(source, Encoding.UTF8, leaveOpen: true);
+        ReadHeader(reader, ModelKind.TsetlinMachine, out string hash);
+        var model = TsetlinMachineClassifier.ReadState(reader, features);
         VerifyHash(hash, model.FeatureSpaceHash);
 
         return model;
@@ -306,6 +331,11 @@ public static class ClassificationModelSerializer
                 tsetlin.WriteState(writer);
                 break;
 
+            case TsetlinMachineClassifier tsetlin:
+                WriteHeader(writer, ModelKind.TsetlinMachine, tsetlin.FeatureSpaceHash);
+                tsetlin.WriteState(writer);
+                break;
+
             case FusedTextClassifier:
             case BlendTextClassifier:
                 throw new NotSupportedException(
@@ -386,6 +416,11 @@ public static class ClassificationModelSerializer
             case ModelKind.FuzzyPatternTsetlin:
                 model = FuzzyPatternTsetlinClassifier.ReadState(reader, features);
                 actual = ((FuzzyPatternTsetlinClassifier)model).FeatureSpaceHash;
+                break;
+
+            case ModelKind.TsetlinMachine:
+                model = TsetlinMachineClassifier.ReadState(reader, features);
+                actual = ((TsetlinMachineClassifier)model).FeatureSpaceHash;
                 break;
 
             default:

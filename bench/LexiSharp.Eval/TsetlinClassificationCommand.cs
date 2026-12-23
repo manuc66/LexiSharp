@@ -75,13 +75,22 @@ internal static class TsetlinClassificationCommand
                 "validation split first; use this only for the final report.");
         }
 
-        Console.WriteLine(string.Create(
-            CultureInfo.InvariantCulture,
-            $"FPTM config: clauses={options.ClausesPerClass}, epochs={options.Epochs}, margin={options.VoteMargin}, " +
-            $"specificity={options.Specificity}, L={options.MaxClauseLiterals}, LF={options.MaxFuzzyFailures}, " +
-            $"max-features={options.MaxFeatures}, candidate-limit={options.FeedbackCandidateLimit}, " +
-            $"max-ngram={options.MaxNgram}, stopwords={options.RemoveStopWords}, " +
-            $"per-class={options.PerClass}, seeds={string.Join(',', options.Seeds)}"));
+        bool tsetlinMachine = string.Equals(options.Engine, "tm", StringComparison.Ordinal);
+        string engineName = tsetlinMachine ? "TM" : "FPTM";
+        Console.WriteLine(tsetlinMachine
+            ? string.Create(
+                CultureInfo.InvariantCulture,
+                $"TM config: clauses={options.ClausesPerClass}, epochs={options.Epochs}, margin={options.VoteMargin}, " +
+                $"specificity={options.Specificity}, L={options.MaxClauseLiterals}, " +
+                $"max-features={options.MaxFeatures}, max-ngram={options.MaxNgram}, stopwords={options.RemoveStopWords}, " +
+                $"per-class={options.PerClass}, seeds={string.Join(',', options.Seeds)}")
+            : string.Create(
+                CultureInfo.InvariantCulture,
+                $"FPTM config: clauses={options.ClausesPerClass}, epochs={options.Epochs}, margin={options.VoteMargin}, " +
+                $"specificity={options.Specificity}, L={options.MaxClauseLiterals}, LF={options.MaxFuzzyFailures}, " +
+                $"max-features={options.MaxFeatures}, candidate-limit={options.FeedbackCandidateLimit}, " +
+                $"max-ngram={options.MaxNgram}, stopwords={options.RemoveStopWords}, " +
+                $"per-class={options.PerClass}, seeds={string.Join(',', options.Seeds)}"));
         Console.WriteLine();
 
         var rows = new List<TsetlinBenchmarkRow>
@@ -117,7 +126,7 @@ internal static class TsetlinClassificationCommand
         double[] accuracies = new double[options.Seeds.Length];
         var trainMilliseconds = new double[options.Seeds.Length];
         var predictMilliseconds = new double[options.Seeds.Length];
-        FuzzyPatternTsetlinClassifier? firstModel = null;
+        IReadOnlyList<string>? firstVocabulary = null;
         string[] categoryNames = corpus.Categories.OrderBy(name => name, StringComparer.Ordinal).ToArray();
         var categoryIndex = new Dictionary<string, int>(categoryNames.Length, StringComparer.Ordinal);
 
@@ -137,25 +146,51 @@ internal static class TsetlinClassificationCommand
                 tokenizer,
                 emitTermFrequency: false,
                 maxNgram: options.MaxNgram);
-            var model = new FuzzyPatternTsetlinClassifier(features, new FuzzyPatternTsetlinOptions
+            ITextClassifier model;
+            IReadOnlyList<string> vocabulary;
+
+            if (tsetlinMachine)
             {
-                ClausesPerClass = options.ClausesPerClass,
-                Epochs = options.Epochs,
-                VoteMargin = options.VoteMargin,
-                Specificity = options.Specificity,
-                MaxClauseLiterals = options.MaxClauseLiterals,
-                MaxFuzzyFailures = options.MaxFuzzyFailures,
-                MaxFeatures = options.MaxFeatures,
-                FeedbackCandidateLimit = options.FeedbackCandidateLimit,
-                Seed = seed,
-            });
+                var tm = new TsetlinMachineClassifier(features, new TsetlinMachineOptions
+                {
+                    ClausesPerClass = options.ClausesPerClass,
+                    Epochs = options.Epochs,
+                    VoteMargin = options.VoteMargin,
+                    Specificity = options.Specificity,
+                    MaxClauseLiterals = options.MaxClauseLiterals,
+                    MaxFeatures = options.MaxFeatures,
+                    Seed = seed,
+                });
+                model = tm;
+                var tmWatch = Stopwatch.StartNew();
+                tm.Train(train.Select(ToDocument));
+                tmWatch.Stop();
+                trainMilliseconds[i] = tmWatch.Elapsed.TotalMilliseconds;
+                vocabulary = tm.Vocabulary;
+            }
+            else
+            {
+                var fptm = new FuzzyPatternTsetlinClassifier(features, new FuzzyPatternTsetlinOptions
+                {
+                    ClausesPerClass = options.ClausesPerClass,
+                    Epochs = options.Epochs,
+                    VoteMargin = options.VoteMargin,
+                    Specificity = options.Specificity,
+                    MaxClauseLiterals = options.MaxClauseLiterals,
+                    MaxFuzzyFailures = options.MaxFuzzyFailures,
+                    MaxFeatures = options.MaxFeatures,
+                    FeedbackCandidateLimit = options.FeedbackCandidateLimit,
+                    Seed = seed,
+                });
+                model = fptm;
+                var fptmWatch = Stopwatch.StartNew();
+                fptm.Train(train.Select(ToDocument));
+                fptmWatch.Stop();
+                trainMilliseconds[i] = fptmWatch.Elapsed.TotalMilliseconds;
+                vocabulary = fptm.Vocabulary;
+            }
 
             var watch = Stopwatch.StartNew();
-            model.Train(train.Select(ToDocument));
-            watch.Stop();
-            trainMilliseconds[i] = watch.Elapsed.TotalMilliseconds;
-
-            watch.Restart();
             int correct = 0;
 
             for (int d = 0; d < test.Count; d++)
@@ -181,11 +216,11 @@ internal static class TsetlinClassificationCommand
             watch.Stop();
             predictMilliseconds[i] = watch.Elapsed.TotalMilliseconds;
             accuracies[i] = (double)correct / test.Count;
-            firstModel ??= model;
+            firstVocabulary ??= vocabulary;
 
             Console.WriteLine(string.Create(
                 CultureInfo.InvariantCulture,
-                $"FPTM seed {seed,-10} {accuracies[i],10:F4} {trainMilliseconds[i],12:F0} {predictMilliseconds[i],12:F0}"));
+                $"{engineName} seed {seed,-10} {accuracies[i],10:F4} {trainMilliseconds[i],12:F0} {predictMilliseconds[i],12:F0}"));
         }
 
         double mean = accuracies.Average();
@@ -193,7 +228,7 @@ internal static class TsetlinClassificationCommand
         Console.WriteLine(new string('-', 60));
         Console.WriteLine(string.Create(
             CultureInfo.InvariantCulture,
-            $"{"FPTM mean±sd",-22} {mean,10:F4} ± {standardDeviation:F4}"));
+            $"{engineName + " mean±sd",-22} {mean,10:F4} ± {standardDeviation:F4}"));
 
         if (ensembleSums is not null)
         {
@@ -216,26 +251,26 @@ internal static class TsetlinClassificationCommand
 
             Console.WriteLine(string.Create(
                 CultureInfo.InvariantCulture,
-                $"FPTM ensemble({options.Seeds.Length}) { (double)ensembleCorrect / test.Count,10:F4}"));
+                $"{engineName} ensemble({options.Seeds.Length}) { (double)ensembleCorrect / test.Count,10:F4}"));
         }
 
-        if (firstModel is not null)
-            PrintCoverage(firstModel, train, test);
+        if (firstVocabulary is not null)
+            PrintCoverage(firstVocabulary, train, test);
 
-        if (options.ExportMatrixDir is not null && firstModel is not null)
+        if (options.ExportMatrixDir is not null && firstVocabulary is not null)
         {
-            ExportMatrix(options, firstModel, train, test, categoryNames);
+            ExportMatrix(options, firstVocabulary, train, test, categoryNames);
         }
 
         return 0;
     }
 
     private static void PrintCoverage(
-        FuzzyPatternTsetlinClassifier model,
+        IReadOnlyList<string> modelVocabulary,
         IReadOnlyList<ClassificationDocument> train,
         IReadOnlyList<ClassificationDocument> test)
     {
-        var vocabulary = new HashSet<string>(model.Vocabulary, StringComparer.Ordinal);
+        var vocabulary = new HashSet<string>(modelVocabulary, StringComparer.Ordinal);
         var features = new TextFeatureSource();
         var counts = test.Select(document =>
         {
@@ -289,7 +324,7 @@ internal static class TsetlinClassificationCommand
 
     private static void ExportMatrix(
         CommandOptions options,
-        FuzzyPatternTsetlinClassifier model,
+        IReadOnlyList<string> vocabulary,
         IReadOnlyList<ClassificationDocument> fit,
         IReadOnlyList<ClassificationDocument> evaluated,
         string[] categoryNames)
@@ -309,7 +344,6 @@ internal static class TsetlinClassificationCommand
             tokenizer,
             emitTermFrequency: false,
             maxNgram: options.MaxNgram);
-        IReadOnlyList<string> vocabulary = model.Vocabulary;
         var encoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
 
         File.WriteAllLines(Path.Combine(directory, "vocabulary.txt"), vocabulary, encoding);
@@ -395,6 +429,7 @@ internal static class TsetlinClassificationCommand
                     && CommandParsing.TryPositiveInt(args[i + 1], out int clauses)
                     && clauses % 2 == 0:
                     options.ClausesPerClass = clauses;
+                    options.ClausesSpecified = true;
                     i++;
                     break;
 
@@ -407,6 +442,7 @@ internal static class TsetlinClassificationCommand
                 case "--margin" when i + 1 < args.Length
                     && CommandParsing.TryPositiveInt(args[i + 1], out int margin):
                     options.VoteMargin = margin;
+                    options.MarginSpecified = true;
                     i++;
                     break;
 
@@ -437,6 +473,18 @@ internal static class TsetlinClassificationCommand
                 case "--candidate-limit" when i + 1 < args.Length
                     && CommandParsing.TryNonNegativeInt(args[i + 1], out int candidateLimit):
                     options.FeedbackCandidateLimit = candidateLimit;
+                    i++;
+                    break;
+
+                case "--engine" when i + 1 < args.Length:
+                    if (!string.Equals(args[i + 1], "fptm", StringComparison.OrdinalIgnoreCase)
+                        && !string.Equals(args[i + 1], "tm", StringComparison.OrdinalIgnoreCase))
+                    {
+                        Console.Error.WriteLine("classification-tsetlin: --engine expects 'fptm' or 'tm'.");
+                        return false;
+                    }
+
+                    options.Engine = args[i + 1].ToLowerInvariant();
                     i++;
                     break;
 
@@ -502,6 +550,15 @@ internal static class TsetlinClassificationCommand
         if (seeds.Count > 0)
             options.Seeds = [.. seeds];
 
+        if (options.Engine == "tm")
+        {
+            if (!options.ClausesSpecified)
+                options.ClausesPerClass = TsetlinMachineOptions.Default.ClausesPerClass;
+
+            if (!options.MarginSpecified)
+                options.VoteMargin = TsetlinMachineOptions.Default.VoteMargin;
+        }
+
         return true;
     }
 
@@ -511,17 +568,23 @@ internal static class TsetlinClassificationCommand
 
         public int PerClass { get; set; } = 100;
 
-        public int ClausesPerClass { get; set; } = 32;
+        public int ClausesPerClass { get; set; } = 128;
 
         public int Epochs { get; set; } = 20;
 
-        public int VoteMargin { get; set; } = 10;
+        public int VoteMargin { get; set; } = 14;
 
         public int Specificity { get; set; } = 32;
 
         public int MaxClauseLiterals { get; set; } = 8;
 
-        public int MaxFuzzyFailures { get; set; } = 8;
+        public int MaxFuzzyFailures { get; set; } = 1;
+
+        public string Engine { get; set; } = "fptm";
+
+        public bool ClausesSpecified { get; set; }
+
+        public bool MarginSpecified { get; set; }
 
         public int MaxFeatures { get; set; } = 512;
 

@@ -123,6 +123,8 @@ dotnet run --project bench/LexiSharp.Eval -c Release -- classification-centroid 
 dotnet run --project bench/LexiSharp.Eval -c Release -- classification-tsetlin --per-class 100
 # final report on the official test split, only after choosing the configuration:
 dotnet run --project bench/LexiSharp.Eval -c Release -- classification-tsetlin --per-class 0 --test --seeds 7,11,42,99,123
+# canonical Tsetlin Machine (pairwise reference algorithm) instead of the FPTM:
+dotnet run --project bench/LexiSharp.Eval -c Release -- classification-tsetlin --engine tm --per-class 0
 # representation probes: --max-ngram N, --remove-stopwords, --candidate-limit K; the table
 # also reports a probability-average ensemble over the seed models. --export-matrix <dir>
 # writes vocabulary.txt, fit.tsv and eval.tsv for external reference runs.
