@@ -29,7 +29,10 @@
   0.0022/0.0086/0.1686/0.0022/0.0642 (3 of 5 below 0.05); BlendLin vs Linear p =
   0.4583/0.7552/0.7011/0.0351/0.8388 (only 1 of 5, mean gain +0.0026); Gate vs NB never
   below 0.2. The linear+FPTM gain is not demonstrated and costs the FPTM training; the linear
-  classifier remains the practical choice.
+  classifier remains the practical choice. Pushing capacity beyond the default did not help:
+  256 clauses / T=50 / LF=1 read 0.6358 ± 0.0214 over three validation seeds against
+  0.6596 ± 0.0137 for 128 / T=14 / LF=1; a minimum document-frequency filter was neutral up to
+  5 and degraded at 10–20.
 - **`LexiSharp.StaticEmbeddings`, Model2Vec static embeddings in pure managed code.**
   `StaticEmbeddingModel` reads a Model2Vec checkpoint (`model.safetensors` with `F32`, `F16` or
   `I8` embeddings, optional `weights` and `mapping`; `config.json`; `tokenizer.json` or a

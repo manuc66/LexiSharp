@@ -114,7 +114,10 @@ fallback gate 0.8198 (NB coverage 0.963). Exact McNemar per seed: Blend vs NB p 
 0.0022/0.0086/0.1686/0.0022/0.0642 (3 of 5 below 0.05); BlendLin vs Linear p =
 0.4583/0.7552/0.7011/0.0351/0.8388 (only one seed, mean +0.0026); Gate vs NB never below 0.2.
 The linear+FPTM gain is not demonstrated and costs the FPTM training; the linear classifier
-remains the practical choice, with the FPTM as a complementary/interprettable lane.
+remains the practical choice, with the FPTM as a complementary/interprettable lane. A capacity
+sweep beyond the default did not help: `C256/T50/LF1` read 0.6358 ± 0.0214 over three seeds
+against 0.6596 ± 0.0137 for `C128/T14/LF1`; a minimum document-frequency filter was equal up to
+5 and degraded at 10–20.
 
 ### Declining to answer
 
