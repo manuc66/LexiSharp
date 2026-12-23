@@ -120,6 +120,7 @@ public class TokenizerTests
             "naïve café", "Tiếng Việt", "Привет", "Αθήνα", "ǅ", "ﬁle", "①㍿",
             "e\u0301", "A\u030A", "Café naïve résumé", "Zertifikatsrotation",
             "renovación de tokens", "ricerca ibrida", "Índice invertido", "日本語", "🚀",
+            "ΟΣ", "\u1100\u1161", "꟎", "꟱",
         ];
 
         foreach (string sample in samples)
