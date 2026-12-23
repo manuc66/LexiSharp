@@ -48,7 +48,7 @@
   linear classifier and the canonical Tsetlin Machine through a multinomial logistic meta-model.
   Base probabilities on the fit split are generated out-of-fold; meta hyperparameters (raw vs log
   probabilities and L2) are chosen by cross-validation on those out-of-fold predictions; the outer
-  validation holdout is read once per seed and the test split is not loaded. Over five seeds the
+  validation holdout is read once per seed and the test split is not evaluated. Over five seeds the
   stacker reads **0.9038 ± 0.0027** against **0.8951** for Linear alone (mean gain +0.0088, better
   on 5/5 seeds; exact McNemar p = 0.3425/0.0183/0.0869/0.0119/0.1550, 2 of 5 below 0.05). The
   base-model oracle is 0.9482, so the gain is modest; Linear remains the simple default.

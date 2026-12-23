@@ -14,7 +14,7 @@ internal sealed record StackingRow(string Name, double Accuracy, string Detail);
 /// and the canonical Tsetlin Machine with a multinomial logistic meta-model. Base-model
 /// probabilities on the fit split are produced out-of-fold; meta hyperparameters are chosen by
 /// cross-validation on those out-of-fold predictions; the outer validation holdout is read once
-/// per seed and the official test split is never loaded.
+/// per seed and the official test split is never evaluated.
 /// </summary>
 internal static class ClassificationStackingCommand
 {
@@ -64,7 +64,7 @@ internal static class ClassificationStackingCommand
             CultureInfo.InvariantCulture,
             $"Base models: Naive Bayes, Linear, Tsetlin Machine (default C={TsetlinMachineOptions.Default.ClausesPerClass}, " +
             $"T={TsetlinMachineOptions.Default.VoteMargin}); {options.Folds}-fold out-of-fold meta training; " +
-            $"meta CV {options.MetaFolds} folds; outer validation read once per seed; official test is not loaded."));
+            $"meta CV {options.MetaFolds} folds; outer validation read once per seed; official test is not evaluated."));
         Console.WriteLine($"Seeds: {string.Join(',', options.Seeds)}");
         Console.WriteLine();
 
@@ -201,7 +201,7 @@ internal static class ClassificationStackingCommand
         PrintSummary(rows, options.Seeds.Length);
         Console.WriteLine(string.Create(
             CultureInfo.InvariantCulture,
-            $"Exact McNemar Stacker vs Linear significant wins: {significantWins}/{options.Seeds.Length} seed(s); no official test read."));
+            $"Exact McNemar Stacker vs Linear significant wins: {significantWins}/{options.Seeds.Length} seed(s); no official test evaluation."));
         return 0;
     }
 
@@ -597,7 +597,7 @@ internal static class ClassificationStackingCommand
                 $"{name,-10} {accuracy,10:F4}"));
         }
 
-        Console.WriteLine($"({seeds} seed(s); no official test read)");
+        Console.WriteLine($"({seeds} seed(s); no official test evaluation)");
     }
 
     private enum MetaFeatures
