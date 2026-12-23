@@ -3,6 +3,7 @@ using System.Globalization;
 
 using LexiSharp.Classification;
 using LexiSharp.Core;
+using LexiSharp.StaticEmbeddings;
 
 namespace LexiSharp.Eval;
 
@@ -56,13 +57,37 @@ internal static class ClassificationStackingCommand
             return 2;
         }
 
+        StaticEmbeddingModel? embedder = null;
+        ReadOnlyMemory<float>[]? fitVectors = null;
+        ReadOnlyMemory<float>[]? validationVectors = null;
+
+        if (options.EmbeddingModelDir is not null)
+        {
+            var embeddingWatch = Stopwatch.StartNew();
+            embedder = new StaticEmbeddingModel(options.EmbeddingModelDir);
+            fitVectors = embedder.GetEmbeddings(
+                outer.Fit.Select(document => document.Text).ToArray(),
+                EmbeddingUse.Passage).ToArray();
+            validationVectors = embedder.GetEmbeddings(
+                outer.Validation.Select(document => document.Text).ToArray(),
+                EmbeddingUse.Passage).ToArray();
+            Console.WriteLine(string.Create(
+                CultureInfo.InvariantCulture,
+                $"Embedding lane: {embedder.Name}, {embedder.Dimension} dimensions, " +
+                $"max-length {embedder.MaxLength?.ToString(CultureInfo.InvariantCulture) ?? "none"}; " +
+                $"embedded {outer.Fit.Count + outer.Validation.Count} texts in {embeddingWatch.ElapsedMilliseconds} ms"));
+        }
+
         Console.WriteLine(string.Create(
             CultureInfo.InvariantCulture,
             $"20 Newsgroups ({corpus.Name}): {outer.Fit.Count} fit, {outer.Validation.Count} outer validation, " +
             $"{categories.Length} categories"));
+        string baseModels = embedder is null
+            ? "Naive Bayes, Linear, Tsetlin Machine"
+            : "Naive Bayes, Linear, Tsetlin Machine, static-embedding centroid";
         Console.WriteLine(string.Create(
             CultureInfo.InvariantCulture,
-            $"Base models: Naive Bayes, Linear, Tsetlin Machine (default C={TsetlinMachineOptions.Default.ClausesPerClass}, " +
+            $"Base models: {baseModels} (TM default C={TsetlinMachineOptions.Default.ClausesPerClass}, " +
             $"T={TsetlinMachineOptions.Default.VoteMargin}); {options.Folds}-fold out-of-fold meta training; " +
             $"meta CV {options.MetaFolds} folds; outer validation read once per seed; official test is not evaluated."));
         Console.WriteLine($"Seeds: {string.Join(',', options.Seeds)}");
@@ -74,8 +99,9 @@ internal static class ClassificationStackingCommand
         foreach (int seed in options.Seeds)
         {
             var seedWatch = Stopwatch.StartNew();
-            (double[][] nbOof, double[][] linearOof, double[][] tmOof) = ComputeOutOfFold(
+            (double[][] nbOof, double[][] linearOof, double[][] tmOof, double[][]? embeddingOof) = ComputeOutOfFold(
                 outer.Fit,
+                fitVectors,
                 options,
                 seed,
                 categoryIndex,
@@ -87,6 +113,7 @@ internal static class ClassificationStackingCommand
                 nbOof,
                 linearOof,
                 tmOof,
+                embeddingOof,
                 categories.Length,
                 options,
                 seed);
@@ -105,12 +132,28 @@ internal static class ClassificationStackingCommand
             double[][] nbScores = PredictAll(nb, outer.Validation, categoryIndex, categories.Length);
             double[][] linearScores = PredictAll(linear, outer.Validation, categoryIndex, categories.Length);
             double[][] tmScores = PredictAll(tm, outer.Validation, categoryIndex, categories.Length);
+            double[][]? embeddingScores = null;
+
+            if (fitVectors is not null && validationVectors is not null)
+            {
+                CentroidClassifier<LabelledEmbedding> centroid = TrainEmbeddingModel(
+                    outer.Fit,
+                    fitVectors,
+                    Enumerable.Range(0, outer.Fit.Count).ToArray());
+                embeddingScores = PredictEmbeddingAll(
+                    centroid,
+                    validationVectors,
+                    Enumerable.Range(0, validationVectors.Length).ToArray(),
+                    categoryIndex,
+                    categories.Length);
+            }
 
             LinearClassifier<MetaItem> meta = TrainMeta(
                 outer.Fit,
                 nbOof,
                 linearOof,
                 tmOof,
+                embeddingOof,
                 config,
                 categories.Length,
                 options.MetaEpochs,
@@ -121,6 +164,7 @@ internal static class ClassificationStackingCommand
                 nbScores,
                 linearScores,
                 tmScores,
+                embeddingScores,
                 config,
                 categoryIndex,
                 categories.Length);
@@ -128,11 +172,15 @@ internal static class ClassificationStackingCommand
             bool[] nbMask = CorrectMask(nbScores, outer.Validation, categoryIndex);
             bool[] linearMask = CorrectMask(linearScores, outer.Validation, categoryIndex);
             bool[] tmMask = CorrectMask(tmScores, outer.Validation, categoryIndex);
-            bool[] oracleMask = OracleMask(nbMask, linearMask, tmMask);
+            bool[]? embeddingMask = embeddingScores is null
+                ? null
+                : CorrectMask(embeddingScores, outer.Validation, categoryIndex);
+            bool[] oracleMask = OracleMask(nbMask, linearMask, tmMask, embeddingMask);
 
             int nbCorrect = CountTrue(nbMask);
             int linearCorrect = CountTrue(linearMask);
             int tmCorrect = CountTrue(tmMask);
+            int embeddingCorrect = embeddingMask is null ? 0 : CountTrue(embeddingMask);
             int metaCorrect = CountTrue(metaMask);
             int oracleCorrect = CountTrue(oracleMask);
 
@@ -177,10 +225,13 @@ internal static class ClassificationStackingCommand
                 _ => "both",
             };
 
+            string embeddingDetail = embeddingMask is null
+                ? string.Empty
+                : $" | Emb {embeddingCorrect / count:F4}";
             Console.WriteLine(string.Create(
                 CultureInfo.InvariantCulture,
                 $"seed {seed}: NB {nbCorrect / count:F4} | Linear {linearCorrect / count:F4} | " +
-                $"TM {tmCorrect / count:F4} | Stacker {metaCorrect / count:F4} | " +
+                $"TM {tmCorrect / count:F4}{embeddingDetail} | Stacker {metaCorrect / count:F4} | " +
                 $"meta({subsetName}, L2={config.L2:G}, cv={loadedMeta.Accuracy:F4}) | " +
                 $"oracle {oracleCorrect / count:F4}; oof ms {oofMs}; " +
                 $"Linear-Wrong/Meta-Right {linearWrongMetaRight}, Linear-Right/Meta-Wrong {linearRightMetaWrong}; " +
@@ -193,6 +244,10 @@ internal static class ClassificationStackingCommand
             rows.Add(new StackingRow("NB", nbCorrect / count, string.Empty));
             rows.Add(new StackingRow("Linear", linearCorrect / count, string.Empty));
             rows.Add(new StackingRow("TM", tmCorrect / count, string.Empty));
+
+            if (embeddingMask is not null)
+                rows.Add(new StackingRow("Emb", embeddingCorrect / count, string.Empty));
+
             rows.Add(new StackingRow("Stacker", metaCorrect / count, $"{subsetName}, L2={config.L2:G}"));
             rows.Add(new StackingRow("Oracle", oracleCorrect / count, string.Empty));
         }
@@ -205,8 +260,9 @@ internal static class ClassificationStackingCommand
         return 0;
     }
 
-    private static (double[][] Nb, double[][] Linear, double[][] Tm) ComputeOutOfFold(
+    private static (double[][] Nb, double[][] Linear, double[][] Tm, double[][]? Embedding) ComputeOutOfFold(
         IReadOnlyList<ClassificationDocument> fit,
+        ReadOnlyMemory<float>[]? fitVectors,
         CommandOptions options,
         int seed,
         Dictionary<string, int> categoryIndex,
@@ -216,10 +272,12 @@ internal static class ClassificationStackingCommand
         var nbResult = new double[fit.Count][];
         var linearResult = new double[fit.Count][];
         var tmResult = new double[fit.Count][];
+        var embeddingResult = fitVectors is null ? null : new double[fit.Count][];
 
         for (int fold = 0; fold < options.Folds; fold++)
         {
             var foldTrain = new List<SearchDocument>();
+            var foldTrainIndices = new List<int>();
             var foldEval = new List<ClassificationDocument>();
             var foldEvalIndices = new List<int>();
 
@@ -233,6 +291,7 @@ internal static class ClassificationStackingCommand
                 else
                 {
                     foldTrain.Add(ToDocument(fit[i]));
+                    foldTrainIndices.Add(i);
                 }
             }
 
@@ -251,6 +310,21 @@ internal static class ClassificationStackingCommand
                 options: TsetlinMachineOptions.Default with { Seed = seed });
             tm.Train(foldTrain);
             double[][] tmScores = PredictAll(tm, foldEval, categoryIndex, categoryCount);
+            double[][]? embeddingScores = null;
+
+            if (fitVectors is not null)
+            {
+                CentroidClassifier<LabelledEmbedding> centroid = TrainEmbeddingModel(
+                    fit,
+                    fitVectors,
+                    foldTrainIndices);
+                embeddingScores = PredictEmbeddingAll(
+                    centroid,
+                    fitVectors,
+                    foldEvalIndices,
+                    categoryIndex,
+                    categoryCount);
+            }
 
             for (int i = 0; i < foldEval.Count; i++)
             {
@@ -258,10 +332,13 @@ internal static class ClassificationStackingCommand
                 nbResult[index] = nbScores[i];
                 linearResult[index] = linearScores[i];
                 tmResult[index] = tmScores[i];
+
+                if (embeddingScores is not null && embeddingResult is not null)
+                    embeddingResult[index] = embeddingScores[i];
             }
         }
 
-        return (nbResult, linearResult, tmResult);
+        return (nbResult, linearResult, tmResult, embeddingResult);
     }
 
     private static LoadedMeta TuneMeta(
@@ -269,6 +346,7 @@ internal static class ClassificationStackingCommand
         double[][] nbOof,
         double[][] linearOof,
         double[][] tmOof,
+        double[][]? embeddingOof,
         int categoryCount,
         CommandOptions options,
         int seed)
@@ -313,6 +391,7 @@ internal static class ClassificationStackingCommand
                         nbOof[index],
                         linearOof[index],
                         tmOof[index],
+                        embeddingOof?[index],
                         candidate,
                         categoryCount);
                     trainItems.Add(new MetaItem(vector, fit[index].Category));
@@ -327,6 +406,7 @@ internal static class ClassificationStackingCommand
                         nbOof[index],
                         linearOof[index],
                         tmOof[index],
+                        embeddingOof?[index],
                         candidate,
                         categoryCount);
                     var item = new MetaItem(vector, category: null);
@@ -355,6 +435,7 @@ internal static class ClassificationStackingCommand
         double[][] nbOof,
         double[][] linearOof,
         double[][] tmOof,
+        double[][]? embeddingOof,
         MetaConfig config,
         int categoryCount,
         int epochs,
@@ -368,6 +449,7 @@ internal static class ClassificationStackingCommand
                 nbOof[i],
                 linearOof[i],
                 tmOof[i],
+                embeddingOof?[i],
                 config,
                 categoryCount);
             items.Add(new MetaItem(vector, fit[i].Category));
@@ -396,26 +478,32 @@ internal static class ClassificationStackingCommand
         double[] nb,
         double[] linear,
         double[] tm,
+        double[]? embedding,
         MetaConfig config,
         int categoryCount)
     {
-        double[] vector = new double[3 * categoryCount];
+        double[] vector = new double[(embedding is null ? 3 : 4) * categoryCount];
         int offset = 0;
+        bool log = config.Features == MetaFeatures.Log;
+        offset = AppendScores(vector, offset, nb, log);
+        offset = AppendScores(vector, offset, linear, log);
+        offset = AppendScores(vector, offset, tm, log);
 
-        foreach (double[] scores in new[] { nb, linear, tm })
-        {
-            for (int c = 0; c < categoryCount; c++)
-            {
-                double value = scores[c];
-
-                if (config.Features == MetaFeatures.Log)
-                    value = Math.Log(Math.Max(value, 1e-6));
-
-                vector[offset++] = value;
-            }
-        }
+        if (embedding is not null)
+            offset = AppendScores(vector, offset, embedding, log);
 
         return vector;
+    }
+
+    private static int AppendScores(double[] vector, int offset, double[] scores, bool log)
+    {
+        for (int c = 0; c < scores.Length; c++)
+        {
+            double value = scores[c];
+            vector[offset++] = log ? Math.Log(Math.Max(value, 1e-6)) : value;
+        }
+
+        return offset;
     }
 
     private static bool[] PredictMetaMask(
@@ -424,6 +512,7 @@ internal static class ClassificationStackingCommand
         double[][] nbScores,
         double[][] linearScores,
         double[][] tmScores,
+        double[][]? embeddingScores,
         MetaConfig config,
         Dictionary<string, int> categoryIndex,
         int categoryCount)
@@ -436,6 +525,7 @@ internal static class ClassificationStackingCommand
                 nbScores[i],
                 linearScores[i],
                 tmScores[i],
+                embeddingScores?[i],
                 config,
                 categoryCount);
             string? predicted = meta.PredictBest(new MetaItem(vector, category: null));
@@ -460,14 +550,56 @@ internal static class ClassificationStackingCommand
         return mask;
     }
 
-    private static bool[] OracleMask(bool[] nb, bool[] linear, bool[] tm)
+    private static bool[] OracleMask(bool[] nb, bool[] linear, bool[] tm, bool[]? embedding)
     {
         var mask = new bool[nb.Length];
 
         for (int i = 0; i < nb.Length; i++)
-            mask[i] = nb[i] || linear[i] || tm[i];
+            mask[i] = nb[i] || linear[i] || tm[i] || (embedding is not null && embedding[i]);
 
         return mask;
+    }
+
+    private static CentroidClassifier<LabelledEmbedding> TrainEmbeddingModel(
+        IReadOnlyList<ClassificationDocument> fit,
+        ReadOnlyMemory<float>[] vectors,
+        IReadOnlyList<int> indices)
+    {
+        var centroid = new CentroidClassifier<LabelledEmbedding>(
+            static item => item.Vector,
+            static item => item.Category,
+            new CentroidClassifierOptions());
+
+        centroid.Train(indices.Select(index =>
+            new LabelledEmbedding(vectors[index], fit[index].Category)));
+        return centroid;
+    }
+
+    private static double[][] PredictEmbeddingAll(
+        CentroidClassifier<LabelledEmbedding> model,
+        ReadOnlyMemory<float>[] vectors,
+        IReadOnlyList<int> indices,
+        Dictionary<string, int> categoryIndex,
+        int categoryCount)
+    {
+        var result = new double[indices.Count][];
+
+        for (int i = 0; i < indices.Count; i++)
+        {
+            var scores = new double[categoryCount];
+
+            foreach (ClassificationResult prediction in model.Predict(
+                vectors[indices[i]],
+                limit: int.MaxValue))
+            {
+                if (categoryIndex.TryGetValue(prediction.Category, out int index))
+                    scores[index] = prediction.Probability;
+            }
+
+            result[i] = scores;
+        }
+
+        return result;
     }
 
     private static int CountTrue(bool[] mask)
@@ -588,9 +720,13 @@ internal static class ClassificationStackingCommand
         Console.WriteLine($"{"mode",-10} {"mean acc",10}");
         Console.WriteLine(new string('-', 24));
 
-        foreach (string name in new[] { "NB", "Linear", "TM", "Stacker", "Oracle" })
+        foreach (string name in new[] { "NB", "Linear", "TM", "Emb", "Stacker", "Oracle" })
         {
             List<StackingRow> group = rows.Where(row => row.Name == name).ToList();
+
+            if (group.Count == 0)
+                continue;
+
             double accuracy = group.Average(row => row.Accuracy);
             Console.WriteLine(string.Create(
                 CultureInfo.InvariantCulture,
@@ -607,6 +743,8 @@ internal static class ClassificationStackingCommand
     }
 
     private sealed record MetaConfig(MetaFeatures Features, double L2);
+
+    private sealed record LabelledEmbedding(ReadOnlyMemory<float> Vector, string Category);
 
     private sealed record LoadedMeta(MetaConfig Config, double Accuracy);
 
@@ -693,6 +831,10 @@ internal static class ClassificationStackingCommand
                     i++;
                     break;
 
+                case "--embedding-model" when i + 1 < args.Length:
+                    options.EmbeddingModelDir = args[++i];
+                    break;
+
                 case "--text" when i + 1 < args.Length
                     && CommandParsing.TryTextMode(args[i + 1], out ClassificationTextMode mode):
                     options.TextMode = mode;
@@ -755,6 +897,8 @@ internal static class ClassificationStackingCommand
         public int MetaEpochs { get; set; } = 30;
 
         public ClassificationTextMode TextMode { get; set; } = ClassificationTextMode.SubjectAndBody;
+
+        public string? EmbeddingModelDir { get; set; }
 
         public int[] Seeds { get; set; } = DefaultSeeds;
     }

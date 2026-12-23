@@ -137,9 +137,12 @@ dotnet run --project bench/LexiSharp.Eval -c Release -- classification-collabora
 
 # Stacking NB + Linear + Tsetlin Machine with a logistic meta-model: out-of-fold meta
 # training on the fit split, meta hyperparameters cross-validated on those OOF predictions,
-# outer validation read once per seed; exact McNemar Stacker vs Linear per seed:
+# outer validation read once per seed; exact McNemar Stacker vs Linear per seed. Add
+# --embedding-model <dir> to add a static-embedding centroid lane (Model2Vec checkpoint):
 dotnet run --project bench/LexiSharp.Eval -c Release -- classification-stacking \
   --per-class 0 --seeds 7,11,42,99,123
+dotnet run --project bench/LexiSharp.Eval -c Release -- classification-stacking \
+  --per-class 0 --seeds 7,11,42,99,123 --embedding-model /path/to/potion-base-8M
 ```
 
 - Datasets live under `bench/LexiSharp.Eval/data/<name>/` (gitignored).

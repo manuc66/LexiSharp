@@ -158,6 +158,16 @@ seeds); exact McNemar per seed gives p = 0.3425/0.0183/0.0869/0.0119/0.1550 (2 o
 0.9482, so the gain is real but modest and not yet uniformly significant at the 0.05 level;
 the meta-model chose raw probabilities with L2 in 0.01–0.1. Linear remains the simple default.
 
+Adding a static word-embedding lane to that stacker did not help on the same validation
+holdout. With `--embedding-model` pointing at Model2Vec `potion-base-8M` (256 dimensions, mean
+of static token vectors), the centroid trained on those vectors reads **0.6847** alone (below
+TM 0.6913 and far below Linear 0.8951). With it as a fourth lane the stacker reads
+**0.9028 ± 0.0016** against 0.9038 ± 0.0027 without it — mean change -0.0011 — with McNemar
+p = 0.3203/0.0396/0.1619/0.0925/0.1619. The oracle over all four models rises from 0.9482 to
+0.9610, so static embeddings carry some complementary signal, but this simple meta-model does
+not convert it into accuracy; averaging word vectors still loses the exact-term evidence that
+Linear already uses.
+
 ### Declining to answer
 
 `Predict` always returns a distribution — the model has a prior whether or not it has seen the

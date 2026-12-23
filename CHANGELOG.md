@@ -52,6 +52,10 @@
   stacker reads **0.9038 ± 0.0027** against **0.8951** for Linear alone (mean gain +0.0088, better
   on 5/5 seeds; exact McNemar p = 0.3425/0.0183/0.0869/0.0119/0.1550, 2 of 5 below 0.05). The
   base-model oracle is 0.9482, so the gain is modest; Linear remains the simple default.
+  An optional static-embedding centroid lane (`--embedding-model <Model2Vec dir>`, measured on
+  `potion-base-8M`) reads 0.6847 alone and changes the stacker to 0.9028 ± 0.0016 (mean -0.0011
+  vs the lexical stacker; McNemar p = 0.3203/0.0396/0.1619/0.0925/0.1619) even though the
+  four-model oracle rises to 0.9610; static word vectors do not help here.
 - **`LexiSharp.StaticEmbeddings`, Model2Vec static embeddings in pure managed code.**
   `StaticEmbeddingModel` reads a Model2Vec checkpoint (`model.safetensors` with `F32`, `F16` or
   `I8` embeddings, optional `weights` and `mapping`; `config.json`; `tokenizer.json` or a
