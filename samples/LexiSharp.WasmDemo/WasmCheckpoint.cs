@@ -103,18 +103,43 @@ internal static class WasmCheckpoint
     /// </summary>
     public static StaticEmbeddingModel FromFiles(IReadOnlyDictionary<string, byte[]> files)
     {
-        byte[] safetensors = Find(files, "model.safetensors")
-            ?? throw new InvalidDataException("The checkpoint has no model.safetensors file.");
-        byte[] config = Find(files, "config.json")
-            ?? throw new InvalidDataException("The checkpoint has no config.json file.");
+        ArgumentNullException.ThrowIfNull(files);
+        byte[] safetensors = RequireFile(files, "model.safetensors");
+        byte[] config = RequireFile(files, "config.json");
+        StaticEmbeddingTokenizer tokenizer = BuildTokenizer(files);
+        return StaticEmbeddingModel.FromBytes(safetensors, config, tokenizer);
+    }
 
-        StaticEmbeddingTokenizer tokenizer;
+    /// <summary>
+    /// Asynchronous variant that reports parse stages so a Blazor page can paint status text
+    /// between the tokenizer parse and the weight/signature load (both are synchronous CPU work).
+    /// </summary>
+    public static async Task<StaticEmbeddingModel> FromFilesAsync(
+        IReadOnlyDictionary<string, byte[]> files,
+        Func<string, Task> onStage)
+    {
+        ArgumentNullException.ThrowIfNull(files);
+        ArgumentNullException.ThrowIfNull(onStage);
 
+        byte[] safetensors = RequireFile(files, "model.safetensors");
+        byte[] config = RequireFile(files, "config.json");
+
+        await onStage("Parsing tokenizer…").ConfigureAwait(false);
+        StaticEmbeddingTokenizer tokenizer = BuildTokenizer(files);
+
+        await onStage("Loading weights and computing signature…").ConfigureAwait(false);
+        return StaticEmbeddingModel.FromBytes(safetensors, config, tokenizer);
+    }
+
+    private static byte[] RequireFile(IReadOnlyDictionary<string, byte[]> files, string name) =>
+        Find(files, name) ?? throw new InvalidDataException($"The checkpoint has no {name} file.");
+
+    private static StaticEmbeddingTokenizer BuildTokenizer(IReadOnlyDictionary<string, byte[]> files)
+    {
         if (Find(files, "tokenizer.json") is byte[] tokenizerJson)
-        {
-            tokenizer = StaticEmbeddingTokenizer.FromUtf8Json(tokenizerJson);
-        }
-        else if (Find(files, "vocab.txt") is byte[] vocabulary)
+            return StaticEmbeddingTokenizer.FromUtf8Json(tokenizerJson);
+
+        if (Find(files, "vocab.txt") is byte[] vocabulary)
         {
             string[] lines = Encoding.UTF8.GetString(vocabulary).Split('\n');
 
@@ -123,14 +148,10 @@ internal static class WasmCheckpoint
             if (lines.Length > 0 && lines[^1].Length == 0)
                 lines = lines[..^1];
 
-            tokenizer = StaticEmbeddingTokenizer.FromVocabulary(lines);
-        }
-        else
-        {
-            throw new InvalidDataException("The checkpoint has no tokenizer.json or vocab.txt file.");
+            return StaticEmbeddingTokenizer.FromVocabulary(lines);
         }
 
-        return StaticEmbeddingModel.FromBytes(safetensors, config, tokenizer);
+        throw new InvalidDataException("The checkpoint has no tokenizer.json or vocab.txt file.");
     }
 
     private static byte[]? Find(IReadOnlyDictionary<string, byte[]> files, string name)

@@ -1,0 +1,38 @@
+[
+  {
+    "id": "ml-fr-certificat",
+    "title": "Rotation des certificats",
+    "category": "multilingue",
+    "text": "La rotation des certificats renouvelle périodiquement les clés et les certificats TLS. Un certificat expiré doit être remplacé avant sa date d'expiration pour éviter une interruption de service."
+  },
+  {
+    "id": "ml-de-zertifikat",
+    "title": "Zertifikatsrotation",
+    "category": "multilingue",
+    "text": "Die Zertifikatsrotation erneuert regelmäßig Schlüssel und TLS-Zertifikate. Ein abgelaufenes Zertifikat muss vor dem Ablaufdatum ersetzt werden, damit der Dienst nicht unterbrochen wird."
+  },
+  {
+    "id": "ml-es-token",
+    "title": "Renovación de tokens",
+    "category": "multilingue",
+    "text": "La renovación de tokens permite mantener una sesión activa sin pedir de nuevo las credenciales. Un token de acceso de corta duración se cambia por otro antes de que expire."
+  },
+  {
+    "id": "ml-it-ricerca",
+    "title": "Ricerca ibrida",
+    "category": "multilingue",
+    "text": "La ricerca ibrida combina BM25 e embedding statici con Reciprocal Rank Fusion. Un indice invertito accelera la ricerca lessicale."
+  },
+  {
+    "id": "ml-pt-indice",
+    "title": "Índice invertido",
+    "category": "multilingue",
+    "text": "Um índice invertido mapeia cada termo para os documentos e posições onde ocorre. A busca textual usa esse índice para localizar documentos relevantes."
+  },
+  {
+    "id": "ml-en-multilingual",
+    "title": "Multilingual tokenization",
+    "category": "multilingue",
+    "text": "A multilingual tokenizer must preserve accents, scripts and word boundaries across languages. Unigram, WordPiece and WordLevel pipelines handle different Model2Vec checkpoints."
+  }
+]

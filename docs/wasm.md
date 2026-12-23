@@ -30,7 +30,7 @@ vectors are static files, and the page says which is which.
 
 - `InMemoryTextIndex` and `RankedTextSearchEngine`
 - BM25 scoring
-- the demo's 26-document corpus, fetched once from a static JSON file and indexed in the tab
+- the demo's 32-document corpus (26 English documents plus 6 multilingual examples), fetched once from static JSON files and indexed in the tab
 - "similar documents" over precomputed embeddings, ranked by cosine in the tab
 - `Explain` — the engine's own term-by-term BM25 breakdown behind "why" on every result
 - optionally, a Model2Vec checkpoint loaded and executed with `LexiSharp.StaticEmbeddings` in the
@@ -43,6 +43,7 @@ Two files are fetched once and then used locally:
 | File | Produced by | Runs in the tab |
 |---|---|---|
 | `corpus.json` | `samples/LexiSharp.Demo/corpus.json` — embedded by the server demo, copied to `wwwroot` for the browser | BM25 indexing and search |
+| `multilingual-corpus.json` | six French/German/Spanish/Italian/Portuguese documents in the WASM demo | trying the multilingual checkpoint in the tab |
 | `embeddings.json` | `scripts/generate-embeddings.py`, with **BAAI/bge-small-en-v1.5** (MIT, 384 dimensions) | loading the vectors and computing cosine |
 
 By default the embedding model is **not** downloaded, loaded or executed by the page. The vectors
@@ -75,12 +76,16 @@ size, download time, parse time and corpus-embedding time of the visit, with MiB
 checkpoints are opt-in downloads rather than the default.
 
 In a local headless Chromium run on 2026-12-23, `/wasm/?model=hf` fetched 29.5 MiB in 2.4 s, parsed
-the checkpoint in 1.5 s and embedded the 26 documents in 31 ms. On the same day,
-`/wasm/?model=hf-multilingual` fetched 72.1 MiB in 6.1 s, parsed the checkpoint in 3.4 s and
-embedded the 26 documents in 46 ms on a fresh profile; a second visit read the cached 72.1 MiB,
-parsed in 3.4 s and embedded the 26 documents in 40 ms (4.7 s end to end including framework load).
-The int8 weights stay compact in the tab instead of being widened to a 244 MiB float array. Those
-figures describe those runs (the page prints its own live timings), not a spec.
+the checkpoint in 1.5 s and embedded the then-26 documents in 31 ms. On the same day,
+`/wasm/?model=hf-multilingual` with the 32-document corpus fetched 72.1 MiB in 6.5 s, reported
+parse stages (`Parsing tokenizer…`, `Loading weights and computing signature…`), parsed the
+checkpoint in 3.4 s and embedded the 32 documents in 34 ms on a fresh profile; a second visit read
+the cached 72.1 MiB, parsed in 3.3 s and embedded the 32 documents in 48 ms (5.2 s end to end
+including framework load). The int8 weights stay compact in the tab instead of being widened to a
+244 MiB float array, and the safetensors buffer is read in place rather than copied. The corpus's
+accented documents also exercise the browser normalization fallback in the core tokenizer, since
+Blazor WebAssembly does not provide `string.Normalize`. Those figures describe those runs (the
+page prints its own live timings), not a spec.
 
 ## What it does not cover
 

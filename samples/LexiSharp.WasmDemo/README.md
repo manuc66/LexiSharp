@@ -38,8 +38,12 @@ picked from disk in the panel, which needs no hosting setup. In every case the p
 with `StaticEmbeddingModel.FromBytes`, embeds the corpus in the tab and switches to the `dense` and
 `hybrid` (BM25 + static RRF) retrieval lanes; `lexical` stays available.
 
-Without a model (no button click, `?model`, or picked files) the demo is unchanged: BM25 plus the
-precomputed `embeddings.json` vectors, with no model downloaded, loaded or executed.
+The corpus adds six French, German, Spanish, Italian and Portuguese documents from
+`wwwroot/multilingual-corpus.json` next to the English documents, with matching query chips; the
+precomputed `embeddings.json` still covers the 26 English documents, while a loaded checkpoint
+embeds all 32. Without a model (no button click, `?model`, or picked files) the demo is unchanged:
+BM25 over the 32 documents plus the precomputed vectors, with no model downloaded, loaded or
+executed.
 
 ## Scope
 

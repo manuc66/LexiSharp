@@ -60,12 +60,16 @@
   `Utf8JsonReader` and builds the Unigram trie from pooled byte buffers; frozen category tables from
   `unicode_categories` 0.1.1 make BERT punctuation/clean-text/combining-mark classification match
   `tokenizers` 0.21.4 across a 1,137,156-string Unicode sweep, with
-  `scripts/check-tokenizer-parity.py` as the reproducible differential fuzz tool. F32/F16/I8
-  embeddings load with bulk copies and `InMemoryVectorSearchEngine` stores document norms at insert
-  instead of taking a square root on every query scan. The WASM demo now also pins
-  `minishlab/blink-multilingual-64M-int8` behind a second button and `?model=hf-multilingual`,
-  streams downloads with progress, caches pinned files in browser Cache Storage and reports MiB
-  consistently. Pooling averages token
+  `scripts/check-tokenizer-parity.py` as the reproducible differential fuzz tool. Embedding
+  matrices are read in place from the safetensors buffer for F32/F16/I8 instead of being copied
+  into a widened `float[]` (the WASM demo reports its parse stages and avoids the copy), and
+  `InMemoryVectorSearchEngine` stores document norms at insert instead of taking a square root on
+  every query scan. Blazor WebAssembly has no `string.Normalize`; the core tokenizer falls back to
+  a generated Unicode folding table so accented and multilingual documents tokenize in the
+  browser. The WASM demo now also pins `minishlab/blink-multilingual-64M-int8` behind a second
+  button and `?model=hf-multilingual`, streams downloads with progress, caches pinned files in
+  browser Cache Storage, reports MiB consistently and includes six multilingual sample documents
+  and query chips next to the English corpus. Pooling averages token
   vectors with optional per-token weights and vocabulary mapping, divides by the token count and
   L2-normalizes when configured; unknown or empty text yields the zero vector. `StaticEmbeddingModelOptions`
   overrides `normalize`/`max_length`, and the effective settings and model data feed the

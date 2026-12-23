@@ -80,13 +80,14 @@
         }
     </div>
     <p class="wasm-model-note">
-        No checkpoint ships with this demo. Load <code>minishlab/potion-base-8M</code> (~29 MB) or
-        the multilingual <code>minishlab/blink-multilingual-64M-int8</code> (~76 MB) directly from
+        No checkpoint ships with this demo. Load <code>minishlab/potion-base-8M</code> (~29 MiB) or
+        the multilingual <code>minishlab/blink-multilingual-64M-int8</code> (~72 MiB) directly from
         Hugging Face (pinned commits, fetched by the browser — nothing is uploaded) or pick a local
         checkpoint below. A folder served under the site is loaded with
         <code>?model=models/&lt;name&gt;</code>; <code>?model=hf</code> and
         <code>?model=hf-multilingual</code> load the pinned checkpoints on page open. The files are
-        parsed and executed in this tab.
+        parsed and executed in this tab. A few French, German, Spanish, Italian and Portuguese
+        documents are included next to the English corpus to try the multilingual model.
     </p>
     <div class="wasm-model-files wasm-model-actions">
         <button class="wasm-model-button" @onclick="() => LoadDemoModelAsync(WasmCheckpoint.DemoModelKey)" disabled="@_loadingModel">
@@ -254,7 +255,7 @@
                     {
                         <button class="wasm-similar" @onclick="() => Explain(hit.Document)">why</button>
                     }
-                    @if (HasSimilar)
+                    @if (HasSimilar && _vectorsById.ContainsKey(hit.Document.Id))
                     {
                         <button class="wasm-similar" @onclick="() => ShowSimilar(hit.Document)">similar</button>
                     }
@@ -285,6 +286,10 @@ else if (!string.IsNullOrWhiteSpace(Query))
         "session expiry",
         "embeddings",
         "inverted index",
+        "rotation des certificats",
+        "Zertifikatsrotation",
+        "renovación de tokens",
+        "ricerca ibrida",
     };
 
     /// <summary>
@@ -403,7 +408,36 @@ else if (!string.IsNullOrWhiteSpace(Query))
                 "corpus.json", CorpusJsonContext.Default.ListCorpusDocument);
 
             if (corpus is { Count: > 0 })
-                return (corpus.Select(ToSearchDocument).ToList(), true);
+            {
+                var documents = corpus.Select(ToSearchDocument).ToList();
+
+                try
+                {
+                    List<CorpusDocument>? multilingual = await Http.GetFromJsonAsync(
+                        "multilingual-corpus.json", CorpusJsonContext.Default.ListCorpusDocument);
+
+                    if (multilingual is { Count: > 0 })
+                    {
+                        var seen = new HashSet<string>(corpus.Select(item => item.Id), StringComparer.Ordinal);
+
+                        foreach (CorpusDocument extra in multilingual)
+                        {
+                            if (seen.Add(extra.Id))
+                                documents.Add(ToSearchDocument(extra));
+                        }
+                    }
+                }
+                catch (HttpRequestException)
+                {
+                    // The optional multilingual examples are absent; the English corpus still loads.
+                }
+                catch (JsonException)
+                {
+                    // A malformed optional file is ignored rather than losing the main corpus.
+                }
+
+                return (documents, true);
+            }
         }
         catch (HttpRequestException)
         {
@@ -496,7 +530,7 @@ else if (!string.IsNullOrWhiteSpace(Query))
             bytes += file.Length;
 
         Stopwatch parse = Stopwatch.StartNew();
-        StaticEmbeddingModel model = WasmCheckpoint.FromFiles(files);
+        StaticEmbeddingModel model = await WasmCheckpoint.FromFilesAsync(files, ReportParseStageAsync);
         parse.Stop();
 
         InstallModel(model, parse.Elapsed.TotalMilliseconds, download.Elapsed.TotalMilliseconds, bytes);
@@ -588,7 +622,7 @@ else if (!string.IsNullOrWhiteSpace(Query))
             bool allFromCache = _downloadAllCached && bytes > 0;
 
             Stopwatch parse = Stopwatch.StartNew();
-            StaticEmbeddingModel model = WasmCheckpoint.FromFiles(files);
+            StaticEmbeddingModel model = await WasmCheckpoint.FromFilesAsync(files, ReportParseStageAsync);
             parse.Stop();
 
             InstallModel(
@@ -692,7 +726,7 @@ else if (!string.IsNullOrWhiteSpace(Query))
             }
 
             Stopwatch parse = Stopwatch.StartNew();
-            StaticEmbeddingModel model = WasmCheckpoint.FromFiles(files);
+            StaticEmbeddingModel model = await WasmCheckpoint.FromFilesAsync(files, ReportParseStageAsync);
             parse.Stop();
 
             InstallModel(model, parse.Elapsed.TotalMilliseconds);
@@ -708,6 +742,13 @@ else if (!string.IsNullOrWhiteSpace(Query))
         {
             _modelError = $"Could not load the checkpoint: {exception.Message}";
         }
+    }
+
+    private async Task ReportParseStageAsync(string stage)
+    {
+        _modelStatus = stage;
+        await InvokeAsync(StateHasChanged);
+        await Task.Delay(1);
     }
 
     /// <summary>

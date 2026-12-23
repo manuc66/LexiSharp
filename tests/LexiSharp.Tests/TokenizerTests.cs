@@ -112,6 +112,21 @@ public class TokenizerTests
     }
 
     [Fact]
+    public void BrowserUnicodeFallbackMatchesDesktopNormalization()
+    {
+        string[] samples =
+        [
+            "Résumé", "É", "Æ", "Œ", "œ", "Straße", "İstanbul", "Größere Äpfel",
+            "naïve café", "Tiếng Việt", "Привет", "Αθήνα", "ǅ", "ﬁle", "①㍿",
+            "e\u0301", "A\u030A", "Café naïve résumé", "Zertifikatsrotation",
+            "renovación de tokens", "ricerca ibrida", "Índice invertido", "日本語", "🚀",
+        ];
+
+        foreach (string sample in samples)
+            Assert.Equal(Tokenizer.Normalize(sample), Tokenizer.NormalizeSlowFallback(sample));
+    }
+
+    [Fact]
     public void IdentifiersAnalysis_KeepsSerialNumberAsSingleToken()
     {
         var options = new TokenizerOptions

@@ -61,7 +61,10 @@ public sealed class StaticEmbeddingModel : IBatchEmbeddingProvider, ITokenEmbedd
     /// constructor, for hosts without a file system such as a WebAssembly tab fetching the
     /// checkpoint over HTTP or reading files picked by the user.
     /// </summary>
-    /// <param name="safetensors">Contents of <c>model.safetensors</c>.</param>
+    /// <param name="safetensors">
+/// Contents of <c>model.safetensors</c>. The model reads the embedding matrix directly from this
+/// memory without copying it, so the buffer must not be mutated while the model is alive.
+/// </param>
     /// <param name="configJson">Contents of <c>config.json</c>.</param>
     /// <param name="tokenizer">Tokenizer built from <c>tokenizer.json</c> (<see cref="StaticEmbeddingTokenizer.FromJson"/>) or <c>vocab.txt</c> (<see cref="StaticEmbeddingTokenizer.FromVocabulary"/>).</param>
     /// <param name="options">Optional overrides for normalization or truncation.</param>
@@ -281,17 +284,10 @@ public sealed class StaticEmbeddingModel : IBatchEmbeddingProvider, ITokenEmbedd
             int tokenId = ids[i];
             int row = ResolveRow(tokenId);
 
-            if (_weights is null && _embeddings.TryGetFloat32Row(row, out ReadOnlyMemory<float> rowMemory))
-            {
-                vectors[i] = rowMemory;
-            }
-            else
-            {
-                float weight = _weights is null ? 1f : GetWeight(tokenId);
-                var scaled = new float[Dimension];
-                _embeddings.Accumulate(row, weight, scaled);
-                vectors[i] = scaled;
-            }
+            float weight = _weights is null ? 1f : GetWeight(tokenId);
+            var scaled = new float[Dimension];
+            _embeddings.Accumulate(row, weight, scaled);
+            vectors[i] = scaled;
         }
 
         return vectors;

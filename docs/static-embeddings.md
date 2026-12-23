@@ -78,9 +78,11 @@ rejected as unsupported checkpoints.
 
 Pooling weights each token vector, remaps it through `mapping` when present, divides by the token
 count and L2-normalizes when `normalize` is enabled. Text with no known tokens yields the zero
-vector, so every embedding keeps the declared `Dimension`. `F16` and `I8` matrices stay in their
-stored width in memory (2 and 1 byte per value) and are widened per token when pooled or returned
-by `GetTokenEmbeddings`, instead of allocating a full `float[]` copy on load.
+vector, so every embedding keeps the declared `Dimension`. The embedding matrix stays in the safetensors buffer and is read
+in place: `F16` and `I8` values keep their stored width (2 and 1 byte per value), and all dtypes
+are converted to float per token when pooled, instead of allocating a full `float[]` copy on load.
+`FromBytes` therefore keeps a reference to the supplied safetensors memory for the model's
+lifetime; callers must not mutate that buffer while the model is alive.
 
 The official `minishlab` inventory on 2026-12-23 has 27 repositories: 21 dense checkpoints whose
 tokenizer parses and whose safetensors layout and dtypes are supported by this package, 4
@@ -253,15 +255,18 @@ run; 25 mixed-language texts embedded; parity against Model2Vec Python 0.13.0 / 
 
 | Checkpoint | Dtype | Load | GC delta | Working set | 25 texts | Parity |
 |---|---|---:|---:|---:|---:|---|
-| `potion-multilingual-128M` | F32 | 2.4 s | 514 MiB | 1.17 GiB | 10.0 ms | max abs diff 7.5e-8, 0 id mismatches |
-| `blink-multilingual-64M-int8` | I8 | 0.43 s | 80 MiB | 233 MiB | 5.6 ms | max abs diff 6.0e-8, 0 id mismatches |
-| `blink-multilingual-64M` | F32 | 0.96 s | 263 MiB | 598 MiB | 5.6 ms | max abs diff 6.0e-8, 0 id mismatches |
-| `potion-code-16M` | F32 | 0.21 s | 65 MiB | 197 MiB | 6.6 ms | max abs diff 1.5e-7, 0 id mismatches |
-| `potion-code-16M-v2` | F16 | 0.13 s | 35 MiB | 104 MiB | 14.1 ms | max abs diff 1.2e-4 vs float16 output, 0 id mismatches |
+| `potion-multilingual-128M` | F32 | 3.1 s | 514 MiB | 682 MiB | 10.1 ms | max abs diff 7.5e-8, 0 id mismatches |
+| `blink-multilingual-64M-int8` | I8 | 0.43 s | 80 MiB | 170 MiB | 5.3 ms | max abs diff 6.0e-8, 0 id mismatches |
+| `blink-multilingual-64M` | F32 | 0.90 s | 263 MiB | 352 MiB | 5.7 ms | max abs diff 6.0e-8, 0 id mismatches |
+| `potion-code-16M` | F32 | 0.22 s | 66 MiB | 137 MiB | 7.0 ms | max abs diff 1.5e-7, 0 id mismatches |
+| `potion-code-16M-v2` | F16 | 0.14 s | 35 MiB | 104 MiB | 14.9 ms | max abs diff 1.2e-4 vs float16 output, 0 id mismatches |
 
 The `F16` row compares against Model2Vec's float16 output (cosine ≥ 0.99999994); the other rows
-compare float32 outputs. Keeping `F16`/`I8` compact is what makes the int8 multilingual
-checkpoint fit a browser tab at ~61 MiB of weights instead of a 244 MiB widened float array.
+compare float32 outputs. Reading the safetensors buffer in place is what keeps the working set
+lower (about 682 MiB instead of 1.17 GiB for `potion-multilingual-128M`) and makes the int8
+multilingual checkpoint fit a browser tab at ~61 MiB of weights instead of a 244 MiB widened
+float array. `potion-multilingual-128M` load time varies with file-system cache state (2.7–4.3 s
+across repeated runs, median 3.1 s).
 
 ## The MCP server
 

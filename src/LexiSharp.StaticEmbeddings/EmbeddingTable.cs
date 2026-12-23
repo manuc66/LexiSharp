@@ -1,6 +1,9 @@
+using System.Buffers.Binary;
+using System.Runtime.InteropServices;
+
 namespace LexiSharp.StaticEmbeddings;
 
-/// <summary>The element width used to keep an embedding matrix in memory.</summary>
+/// <summary>The element width of an embedding matrix stored in a safetensors buffer.</summary>
 internal enum EmbeddingStorageKind
 {
     Float32,
@@ -9,31 +12,21 @@ internal enum EmbeddingStorageKind
 }
 
 /// <summary>
-/// A Model2Vec embedding matrix kept in its stored element width: F32, F16 (2 bytes per value) or
-/// I8 (1 byte per value) instead of widening every row to a float array on load. Rows are converted
-/// to float only for the tokens actually pooled or requested, which keeps the browser and
-/// memory-constrained hosts from holding four times an int8 checkpoint or twice a float16 one.
+/// A view over the embedding matrix inside the safetensors bytes, without copying it to a
+/// widened <c>float[]</c>. Rows are read in their stored width and converted to float only for
+/// the tokens being pooled. This keeps F16 and I8 checkpoints compact and avoids a second
+/// 64–512 MiB allocation for F32 checkpoints during and after load.
 /// </summary>
 internal sealed class EmbeddingTable
 {
-    private readonly float[]? _float32;
-    private readonly Half[]? _float16;
-    private readonly sbyte[]? _int8;
+    private readonly ReadOnlyMemory<byte> _bytes;
 
-    private EmbeddingTable(
-        int rows,
-        int columns,
-        EmbeddingStorageKind kind,
-        float[]? float32,
-        Half[]? float16,
-        sbyte[]? int8)
+    private EmbeddingTable(ReadOnlyMemory<byte> bytes, int rows, int columns, EmbeddingStorageKind kind)
     {
+        _bytes = bytes;
         Rows = rows;
         Columns = columns;
         Kind = kind;
-        _float32 = float32;
-        _float16 = float16;
-        _int8 = int8;
     }
 
     public int Rows { get; }
@@ -42,53 +35,72 @@ internal sealed class EmbeddingTable
 
     public EmbeddingStorageKind Kind { get; }
 
-    public static EmbeddingTable FromFloat32(int rows, int columns, float[] values) =>
-        new(rows, columns, EmbeddingStorageKind.Float32, values, float16: null, int8: null);
+    private int BytesPerValue => Kind switch
+    {
+        EmbeddingStorageKind.Float32 => 4,
+        EmbeddingStorageKind.Float16 => 2,
+        _ => 1,
+    };
 
-    public static EmbeddingTable FromFloat16(int rows, int columns, Half[] values) =>
-        new(rows, columns, EmbeddingStorageKind.Float16, float32: null, values, int8: null);
+    public static EmbeddingTable FromBytes(
+        ReadOnlyMemory<byte> bytes,
+        int rows,
+        int columns,
+        EmbeddingStorageKind kind)
+    {
+        int bytesPerValue = kind == EmbeddingStorageKind.Float32 ? 4 : kind == EmbeddingStorageKind.Float16 ? 2 : 1;
+        long expected = (long)rows * columns * bytesPerValue;
 
-    public static EmbeddingTable FromInt8(int rows, int columns, sbyte[] values) =>
-        new(rows, columns, EmbeddingStorageKind.Int8, float32: null, float16: null, values);
+        if (bytes.Length != expected)
+            throw new InvalidDataException("The embedding tensor byte length does not match its shape.");
+
+        return new EmbeddingTable(bytes, rows, columns, kind);
+    }
 
     /// <summary>Adds <c>row × weight</c> into <paramref name="target"/>.</summary>
     public void Accumulate(int row, float weight, Span<float> target)
     {
-        int offset = row * Columns;
+        ReadOnlySpan<byte> bytes = _bytes.Span.Slice(row * Columns * BytesPerValue, Columns * BytesPerValue);
 
-        if (_float32 is not null)
+        switch (Kind)
         {
-            ReadOnlySpan<float> source = _float32.AsSpan(offset, Columns);
+            case EmbeddingStorageKind.Float32:
+                if (BitConverter.IsLittleEndian)
+                {
+                    ReadOnlySpan<float> source = MemoryMarshal.Cast<byte, float>(bytes);
 
-            for (int i = 0; i < target.Length; i++)
-                target[i] += source[i] * weight;
+                    for (int i = 0; i < target.Length; i++)
+                        target[i] += source[i] * weight;
+                }
+                else
+                {
+                    for (int i = 0; i < target.Length; i++)
+                        target[i] += BinaryPrimitives.ReadSingleLittleEndian(bytes.Slice(i * 4, 4)) * weight;
+                }
+                break;
+
+            case EmbeddingStorageKind.Float16:
+                if (BitConverter.IsLittleEndian)
+                {
+                    ReadOnlySpan<ushort> bits = MemoryMarshal.Cast<byte, ushort>(bytes);
+
+                    for (int i = 0; i < target.Length; i++)
+                        target[i] += (float)BitConverter.UInt16BitsToHalf(bits[i]) * weight;
+                }
+                else
+                {
+                    for (int i = 0; i < target.Length; i++)
+                        target[i] += (float)BitConverter.UInt16BitsToHalf(
+                            BinaryPrimitives.ReadUInt16LittleEndian(bytes.Slice(i * 2, 2))) * weight;
+                }
+                break;
+
+            default:
+                ReadOnlySpan<sbyte> int8 = MemoryMarshal.Cast<byte, sbyte>(bytes);
+
+                for (int i = 0; i < target.Length; i++)
+                    target[i] += int8[i] * weight;
+                break;
         }
-        else if (_float16 is not null)
-        {
-            ReadOnlySpan<Half> source = _float16.AsSpan(offset, Columns);
-
-            for (int i = 0; i < target.Length; i++)
-                target[i] += (float)source[i] * weight;
-        }
-        else
-        {
-            ReadOnlySpan<sbyte> source = _int8.AsSpan(offset, Columns);
-
-            for (int i = 0; i < target.Length; i++)
-                target[i] += source[i] * weight;
-        }
-    }
-
-    /// <summary>Returns a view of an F32 row when the matrix is stored as floats; otherwise false.</summary>
-    public bool TryGetFloat32Row(int row, out ReadOnlyMemory<float> memory)
-    {
-        if (_float32 is null)
-        {
-            memory = default;
-            return false;
-        }
-
-        memory = new ReadOnlyMemory<float>(_float32, row * Columns, Columns);
-        return true;
     }
 }

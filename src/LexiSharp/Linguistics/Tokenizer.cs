@@ -1354,11 +1354,14 @@ public sealed class Tokenizer : ISpanTokenizer
         return term.ToString();
     }
 
-    private static string NormalizeSlow(string term)
-    {
+    /// <summary>Browser fallback entry point, exposed for the parity test against the desktop path.</summary>
+    internal static string NormalizeSlowFallback(string term) =>
+        UnicodeFoldingFallback.Fold(ReplaceLatinLigatures(term));
+
+    private static string ReplaceLatinLigatures(string term) =>
         // Fold the Latin ligatures that Unicode normalization does not decompose into their
         // ASCII spelling, so `cœur`, `æ` and `ß` land on the same term as `coeur`, `ae` and `ss`.
-        string replaced = term
+        term
             .Replace("œ", "oe", StringComparison.OrdinalIgnoreCase)
             .Replace("Œ", "oe", StringComparison.Ordinal)
             .Replace("æ", "ae", StringComparison.OrdinalIgnoreCase)
@@ -1366,16 +1369,29 @@ public sealed class Tokenizer : ISpanTokenizer
             .Replace("ß", "ss", StringComparison.OrdinalIgnoreCase)
             .Replace("ẞ", "ss", StringComparison.Ordinal);
 
-        var decomposed = replaced.Normalize(NormalizationForm.FormKD);
-        var cleaned = new StringBuilder(decomposed.Length);
+    private static string NormalizeSlow(string term)
+    {
+        string replaced = ReplaceLatinLigatures(term);
 
-        foreach (var ch in decomposed)
+        try
         {
-            if (CharUnicodeInfo.GetUnicodeCategory(ch) != UnicodeCategory.NonSpacingMark)
-                cleaned.Append(ch);
-        }
+            var decomposed = replaced.Normalize(NormalizationForm.FormKD);
+            var cleaned = new StringBuilder(decomposed.Length);
 
-        return cleaned.ToString().ToLowerInvariant().Normalize(NormalizationForm.FormC);
+            foreach (var ch in decomposed)
+            {
+                if (CharUnicodeInfo.GetUnicodeCategory(ch) != UnicodeCategory.NonSpacingMark)
+                    cleaned.Append(ch);
+            }
+
+            return cleaned.ToString().ToLowerInvariant().Normalize(NormalizationForm.FormC);
+        }
+        catch (PlatformNotSupportedException)
+        {
+            // Blazor WebAssembly has no string.Normalize; fold with the precomputed table so
+            // accented and non-Latin terms still tokenize in the browser.
+            return UnicodeFoldingFallback.Fold(replaced);
+        }
     }
 
     private bool _useNgrams => _options.NGramMax > 1;
