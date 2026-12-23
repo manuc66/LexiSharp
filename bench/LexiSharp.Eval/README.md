@@ -127,8 +127,8 @@ dotnet run --project bench/LexiSharp.Eval -c Release -- classification-tsetlin -
 # also reports a probability-average ensemble over the seed models. --export-matrix <dir>
 # writes vocabulary.txt, fit.tsv and eval.tsv for external reference runs.
 
-# NB + FPTM collaboration: blend weight and fallback threshold tuned on an inner holdout,
-# outer validation read once per seed (official test is not loaded):
+# NB/Linear and FPTM collaboration: blend weights and fallback threshold tuned on an inner
+# holdout, outer validation read once per seed (official test is not loaded):
 dotnet run --project bench/LexiSharp.Eval -c Release -- classification-collaboration \
   --per-class 100 --seeds 7,11,42,99,123
 ```

@@ -64,6 +64,7 @@ internal static class CollaborationClassificationCommand
         var fptmOptions = new FuzzyPatternTsetlinOptions();
         var rows = new List<CollaborationRow>();
         var blendWeights = new List<double>();
+        var linearBlendWeights = new List<double>();
         var gateDetails = new List<string>();
 
         foreach (int seed in options.Seeds)
@@ -75,11 +76,20 @@ internal static class CollaborationClassificationCommand
             var innerFptm = new FuzzyPatternTsetlinClassifier(options: innerFptmOptions);
             innerFptm.Train(inner.Fit.Select(ToDocument));
 
+            var innerLinear = new LinearClassifier();
+            innerLinear.Train(inner.Fit.Select(ToDocument));
+
             double[][] innerNbScores = PredictAll(innerNb, inner.Validation, categoryIndex, categories.Length);
             double[][] innerFptmScores = PredictAll(innerFptm, inner.Validation, categoryIndex, categories.Length);
+            double[][] innerLinearScores = PredictAll(innerLinear, inner.Validation, categoryIndex, categories.Length);
 
             (bool LogBlend, double Weight) blend = TuneBlend(
                 innerNbScores,
+                innerFptmScores,
+                inner.Validation,
+                categoryIndex);
+            (bool LogBlend, double Weight) linearBlend = TuneBlend(
+                innerLinearScores,
                 innerFptmScores,
                 inner.Validation,
                 categoryIndex);
@@ -102,12 +112,26 @@ internal static class CollaborationClassificationCommand
             fptm.Train(outer.Fit.Select(ToDocument));
             long fptmTrainMs = watch.ElapsedMilliseconds;
 
+            var linear = new LinearClassifier();
+            watch.Restart();
+            linear.Train(outer.Fit.Select(ToDocument));
+            long linearTrainMs = watch.ElapsedMilliseconds;
+
             double[][] nbScores = PredictAll(nb, outer.Validation, categoryIndex, categories.Length);
             double[][] fptmScores = PredictAll(fptm, outer.Validation, categoryIndex, categories.Length);
+            double[][] linearScores = PredictAll(linear, outer.Validation, categoryIndex, categories.Length);
 
             int nbCorrect = CountCorrect(nbScores, outer.Validation, categoryIndex);
             int fptmCorrect = CountCorrect(fptmScores, outer.Validation, categoryIndex);
+            int linearCorrect = CountCorrect(linearScores, outer.Validation, categoryIndex);
             double blendAccuracy = ScoreBlend(blend.LogBlend, blend.Weight, nbScores, fptmScores, outer.Validation, categoryIndex);
+            double linearBlendAccuracy = ScoreBlend(
+                linearBlend.LogBlend,
+                linearBlend.Weight,
+                linearScores,
+                fptmScores,
+                outer.Validation,
+                categoryIndex);
             (double gateAccuracy, double nbCoverage, int delegated) = ScoreGate(
                 gate.Threshold,
                 gate.OovFallback,
@@ -141,26 +165,34 @@ internal static class CollaborationClassificationCommand
 
             double count = outer.Validation.Count;
             string blendMode = blend.LogBlend ? "geometric" : "linear";
+            string linearBlendMode = linearBlend.LogBlend ? "geometric" : "linear";
             Console.WriteLine(string.Create(
                 CultureInfo.InvariantCulture,
                 $"seed {seed}: NB {nbCorrect / count:F4} | FPTM {fptmCorrect / count:F4} | " +
-                $"blend({blendMode}, w={blend.Weight:F2}) {blendAccuracy:F4} | " +
+                $"Linear {linearCorrect / count:F4} | blend({blendMode}, w={blend.Weight:F2}) {blendAccuracy:F4} | " +
+                $"lin+FPTM({linearBlendMode}, w={linearBlend.Weight:F2}) {linearBlendAccuracy:F4} | " +
                 $"gate(T>{gate.Threshold:F2}, oov={gate.OovFallback}) {gateAccuracy:F4} " +
-                $"(NB coverage {nbCoverage:F2}, delegated {delegated}); NB train {nbTrainMs} ms, FPTM train {fptmTrainMs} ms; " +
+                $"(NB coverage {nbCoverage:F2}, delegated {delegated}); train ms NB {nbTrainMs}, Linear {linearTrainMs}, FPTM {fptmTrainMs}; " +
                 $"disagree {disagreements}: NB {nbDisagreeCorrect}, FPTM {fptmDisagreeCorrect}"));
 
             rows.Add(new CollaborationRow("NB", nbCorrect / count, 1.0, string.Empty));
             rows.Add(new CollaborationRow("FPTM", fptmCorrect / count, 1.0, string.Empty));
+            rows.Add(new CollaborationRow("Linear", linearCorrect / count, 1.0, string.Empty));
             rows.Add(new CollaborationRow("Blend", blendAccuracy, 1.0, $"{blendMode} w={blend.Weight:F2}"));
+            rows.Add(new CollaborationRow("BlendLin", linearBlendAccuracy, 1.0, $"{linearBlendMode} w={linearBlend.Weight:F2}"));
             rows.Add(new CollaborationRow("Gate", gateAccuracy, nbCoverage, $"T={gate.Threshold:F2} oov={gate.OovFallback}"));
             blendWeights.Add(blend.Weight);
+            linearBlendWeights.Add(linearBlend.Weight);
             gateDetails.Add($"T={gate.Threshold:F2} oov={gate.OovFallback} delegated={delegated}");
         }
 
         Console.WriteLine();
         PrintSummary(rows, options.Seeds.Length);
         Console.WriteLine();
-        Console.WriteLine($"Mean blend weight: {blendWeights.Average():F3}; gates: {string.Join("; ", gateDetails)}");
+        Console.WriteLine(
+            $"Mean NB blend weight: {blendWeights.Average():F3}; " +
+            $"mean Linear blend weight: {linearBlendWeights.Average():F3}; " +
+            $"gates: {string.Join("; ", gateDetails)}");
         return 0;
     }
 
@@ -169,7 +201,7 @@ internal static class CollaborationClassificationCommand
         Console.WriteLine($"{"mode",-8} {"mean acc",10} {"mean cov",10}");
         Console.WriteLine(new string('-', 32));
 
-        foreach (string name in new[] { "NB", "FPTM", "Blend", "Gate" })
+        foreach (string name in new[] { "NB", "FPTM", "Linear", "Blend", "BlendLin", "Gate" })
         {
             List<CollaborationRow> group = rows.Where(row => row.Name == name).ToList();
             double accuracy = group.Average(row => row.Accuracy);

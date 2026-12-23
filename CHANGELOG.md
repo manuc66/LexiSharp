@@ -22,10 +22,11 @@
   `FeedbackCandidateLimit` option (default `0`, exhaustive) narrows clause feedback to present
   features, included literals and top frequent candidates; measured on the earlier default it
   read 0.3498 ± 0.0368 against 0.5056 ± 0.0241, so it stays opt-in. The
-  `classification-collaboration` benchmark compares NB and FPTM together on the validation
-  holdout (blend weight and fallback threshold tuned on an inner holdout): 5-seed means are NB
-  0.8179, FPTM 0.6596, probability blend 0.8301 and confidence/OOV fallback gate 0.8198 (NB
-  coverage 0.963); the linear classifier remains ahead at 0.8951.
+  `classification-collaboration` benchmark compares the lanes together on the validation holdout
+  (blend weights and fallback threshold tuned on an inner holdout): 5-seed means are NB 0.8179,
+  FPTM 0.6596, NB+FPTM blend 0.8301, linear 0.8951, linear+FPTM blend 0.8977 and confidence/OOV
+  NB→FPTM gate 0.8198 (NB coverage 0.963). The linear+FPTM gain is +0.0026 at the cost of
+  training the FPTM; the linear classifier remains the practical choice.
 - **`LexiSharp.StaticEmbeddings`, Model2Vec static embeddings in pure managed code.**
   `StaticEmbeddingModel` reads a Model2Vec checkpoint (`model.safetensors` with `F32`, `F16` or
   `I8` embeddings, optional `weights` and `mapping`; `config.json`; `tokenizer.json` or a
