@@ -125,6 +125,7 @@ public static class Program
         "classification-new-class" => await NewClassClassificationCommand.RunAsync(args[1..]),
         "classification-tsetlin" => await TsetlinClassificationCommand.RunAsync(args[1..]),
         "classification-collaboration" => await CollaborationClassificationCommand.RunAsync(args[1..]),
+        "classification-stacking" => await ClassificationStackingCommand.RunAsync(args[1..]),
         // The classification lane is a separate verb rather than a flag on the retrieval run: it
         // reads a different corpus format, reports different metrics, and has no query set.
         "classification" => await ClassificationCommand.RunAsync(args[1..]),

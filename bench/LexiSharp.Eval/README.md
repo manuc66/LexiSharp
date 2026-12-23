@@ -134,6 +134,12 @@ dotnet run --project bench/LexiSharp.Eval -c Release -- classification-tsetlin -
 # p-values compare Blend vs NB, BlendLin vs Linear and Gate vs NB per seed:
 dotnet run --project bench/LexiSharp.Eval -c Release -- classification-collaboration \
   --per-class 100 --seeds 7,11,42,99,123
+
+# Stacking NB + Linear + Tsetlin Machine with a logistic meta-model: out-of-fold meta
+# training on the fit split, meta hyperparameters cross-validated on those OOF predictions,
+# outer validation read once per seed; exact McNemar Stacker vs Linear per seed:
+dotnet run --project bench/LexiSharp.Eval -c Release -- classification-stacking \
+  --per-class 0 --seeds 7,11,42,99,123
 ```
 
 - Datasets live under `bench/LexiSharp.Eval/data/<name>/` (gitignored).

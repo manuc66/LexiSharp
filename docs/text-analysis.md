@@ -147,6 +147,17 @@ parity with the reference. A probability-average ensemble of the five seeds read
 `classification-tsetlin` benchmark selects the implementation with `--engine fptm` (default) or
 `--engine tm`; `--test` remains locked until a configuration is frozen on validation.
 
+A stacking experiment (`classification-stacking`) combines Naive Bayes, Linear and the TM with
+a multinomial logistic meta-model over their probabilities. Base predictions on the fit split
+are produced out-of-fold (3 folds), meta hyperparameters (raw vs log probabilities, L2) are
+chosen by 3-fold cross-validation on those out-of-fold predictions, and the outer validation
+holdout is read once per seed; the test split is never loaded. Over five seeds the stacker reads
+**0.9038 ± 0.0027** against **0.8951** for Linear alone (mean gain +0.0088, better on 5/5
+seeds); exact McNemar per seed gives p = 0.3425/0.0183/0.0869/0.0119/0.1550 (2 of 5 below
+0.05, 190 wins vs 116 losses). The oracle where any of the three base models is right is
+0.9482, so the gain is real but modest and not yet uniformly significant at the 0.05 level;
+the meta-model chose raw probabilities with L2 in 0.01–0.1. Linear remains the simple default.
+
 ### Declining to answer
 
 `Predict` always returns a distribution — the model has a prior whether or not it has seen the
