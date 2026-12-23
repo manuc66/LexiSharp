@@ -9,8 +9,8 @@
   and persistence (`ClassificationModelSerializer`, kind 9, `LoadTsetlinMachine`) as the FPTM.
   `TsetlinMachineOptions` defaults to 256 clauses per class, 20 epochs, margin 50, specificity 32,
   8 literals and 512 features. On the validation holdout (`classification-tsetlin --engine tm
-  --per-class 0`, five seeds) it reads **0.6919 ± 0.0095** (seed 7: 0.7018; five-seed ensemble
-  0.7142), matching the `pyTsetlinMachine` reference 0.6948 on the same exported matrix and
+  --per-class 0`, five seeds) it reads **0.6913 ± 0.0216** (seed 7: 0.6959; five-seed ensemble
+  0.7183), matching the `pyTsetlinMachine` reference 0.6948 on the same exported matrix and
   improving on the FPTM default 0.6596 ± 0.0137; the linear classifier remains higher at 0.8951.
   The benchmark accepts `--engine fptm` (default) or `--engine tm`; `--test` stays locked.
 - **`FuzzyPatternTsetlinClassifier`, an experimental logic-based text classifier.**

@@ -140,9 +140,9 @@ Console.WriteLine(tm.Describe());
 
 On the same validation holdout and 512 chi-square features
 (`classification-tsetlin --engine tm --per-class 0 --seeds 7,11,42,99,123`) the defaults read
-**0.6919 ± 0.0095** over five seeds (seed 7: 0.7018), against **0.6596 ± 0.0137** for the FPTM
+**0.6913 ± 0.0216** over five seeds (seed 7: 0.6959), against **0.6596 ± 0.0137** for the FPTM
 default and **0.6948** for `pyTsetlinMachine` on the same exported matrix — the port reached
-parity with the reference. A probability-average ensemble of the five seeds reads **0.7142**
+parity with the reference. A probability-average ensemble of the five seeds reads **0.7183**
 (FPTM ensemble 0.7154); the linear classifier is still higher at **0.8951**. The
 `classification-tsetlin` benchmark selects the implementation with `--engine fptm` (default) or
 `--engine tm`; `--test` remains locked until a configuration is frozen on validation.

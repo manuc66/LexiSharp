@@ -529,7 +529,8 @@ public sealed class TsetlinMachineClassifier : IExplainableTextClassifier
         double p = 1.0 / _options.Specificity;
         double mean = _literalCount * p;
         double variance = _literalCount * p * (1 - p);
-        double u1 = _rng.NextDouble() + 1e-12;
+        // Map [0, 1) to (0, 1] so Log is always finite, as the reference stream does.
+        double u1 = 1.0 - _rng.NextDouble();
         double u2 = _rng.NextDouble();
         double gaussian = Math.Sqrt(-2 * Math.Log(u1)) * Math.Cos(2 * Math.PI * u2);
         int active = (int)Math.Round(mean + Math.Sqrt(variance) * gaussian);

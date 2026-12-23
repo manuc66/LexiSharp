@@ -138,14 +138,7 @@ internal static class TsetlinClassificationCommand
         for (int i = 0; i < options.Seeds.Length; i++)
         {
             int seed = options.Seeds[i];
-            var tokenizer = new Tokenizer(new TokenizerOptions
-            {
-                RemoveStopWords = options.RemoveStopWords,
-            });
-            var features = new TextFeatureSource(
-                tokenizer,
-                emitTermFrequency: false,
-                maxNgram: options.MaxNgram);
+            TextFeatureSource features = CreateFeatures(options);
             ITextClassifier model;
             IReadOnlyList<string> vocabulary;
 
@@ -255,7 +248,7 @@ internal static class TsetlinClassificationCommand
         }
 
         if (firstVocabulary is not null)
-            PrintCoverage(firstVocabulary, train, test);
+            PrintCoverage(options, firstVocabulary, train, test);
 
         if (options.ExportMatrixDir is not null && firstVocabulary is not null)
         {
@@ -266,12 +259,13 @@ internal static class TsetlinClassificationCommand
     }
 
     private static void PrintCoverage(
+        CommandOptions options,
         IReadOnlyList<string> modelVocabulary,
         IReadOnlyList<ClassificationDocument> train,
         IReadOnlyList<ClassificationDocument> test)
     {
         var vocabulary = new HashSet<string>(modelVocabulary, StringComparer.Ordinal);
-        var features = new TextFeatureSource();
+        TextFeatureSource features = CreateFeatures(options);
         var counts = test.Select(document =>
         {
             IFeatureSet set = features.FeaturesOf(ToDocument(document));
@@ -297,6 +291,15 @@ internal static class TsetlinClassificationCommand
             $"Coverage: vocabulary={vocabulary.Count}, selected features present per evaluated document " +
             $"avg={average:F1}, min={min}, max={max}, zero={zero}/{counts.Count} (fit {train.Count})"));
     }
+
+    private static TextFeatureSource CreateFeatures(CommandOptions options) =>
+        new(
+            new Tokenizer(new TokenizerOptions
+            {
+                RemoveStopWords = options.RemoveStopWords,
+            }),
+            emitTermFrequency: false,
+            maxNgram: options.MaxNgram);
 
     private static SearchDocument ToDocument(ClassificationDocument document) =>
         new(document.Id, document.Text, Category: document.Category);
@@ -336,14 +339,7 @@ internal static class TsetlinClassificationCommand
         for (int i = 0; i < categoryNames.Length; i++)
             categoryIndex[categoryNames[i]] = i;
 
-        var tokenizer = new Tokenizer(new TokenizerOptions
-        {
-            RemoveStopWords = options.RemoveStopWords,
-        });
-        var features = new TextFeatureSource(
-            tokenizer,
-            emitTermFrequency: false,
-            maxNgram: options.MaxNgram);
+        TextFeatureSource features = CreateFeatures(options);
         var encoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
 
         File.WriteAllLines(Path.Combine(directory, "vocabulary.txt"), vocabulary, encoding);
