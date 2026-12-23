@@ -765,7 +765,7 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 
 | Type | Kind | Contracts | What it is |
 | --- | --- | --- | --- |
-| `StaticEmbeddingModel` | class | `IBatchEmbeddingProvider`, `IEmbeddingProvider`, `IEmbeddingSignatureProvider`, `ITokenEmbeddingProvider` | A Model2Vec static embedding model loaded from a checkpoint directory and run in pure managed code: the mean of its token vectors for the text's WordPiece… |
+| `StaticEmbeddingModel` | class | `IBatchEmbeddingProvider`, `IEmbeddingProvider`, `IEmbeddingSignatureProvider`, `ITokenEmbeddingProvider` | A Model2Vec static embedding model loaded from a checkpoint directory and run in pure managed code: the mean of its token vectors for the text's tokens,… |
 | `StaticEmbeddingModelOptions` | class | — | Explicit overrides for the settings a Model2Vec checkpoint declares in its config.json. |
-| `StaticEmbeddingTokenizer` | class | — | A pure-BCL WordPiece tokenizer matching the Hugging Face BertTokenizer pipeline used by Model2Vec checkpoints: added special tokens matched literally, BERT… |
+| `StaticEmbeddingTokenizer` | class | — | A pure-BCL tokenizer matching the Hugging Face tokenizers pipelines used by Model2Vec checkpoints: added tokens matched literally or after normalization, the… |
 

@@ -166,17 +166,17 @@ public sealed class StaticEmbeddingModelTests
         Assert.Throws<InvalidDataException>(() => StaticEmbeddingTokenizer.FromJson("{}"));
         Assert.Throws<InvalidDataException>(() => StaticEmbeddingTokenizer.FromJson("not json"));
         Assert.Throws<NotSupportedException>(() => StaticEmbeddingTokenizer.FromJson(
-            """{"normalizer":{"type":"NFC"},"model":{"type":"WordPiece","unk_token":"[UNK]","vocab":{"[UNK]":0}}}"""));
+            """{"normalizer":{"type":"ByteLevel"},"model":{"type":"WordPiece","unk_token":"[UNK]","vocab":{"[UNK]":0}}}"""));
         Assert.Throws<NotSupportedException>(() => StaticEmbeddingTokenizer.FromJson(
-            """{"pre_tokenizer":{"type":"Whitespace"},"model":{"type":"WordPiece","unk_token":"[UNK]","vocab":{"[UNK]":0}}}"""));
+            """{"pre_tokenizer":{"type":"ByteLevel"},"model":{"type":"WordPiece","unk_token":"[UNK]","vocab":{"[UNK]":0}}}"""));
         Assert.Throws<NotSupportedException>(() => StaticEmbeddingTokenizer.FromJson(
             """{"model":{"type":"BPE","unk_token":"[UNK]","vocab":{"[UNK]":0}}}"""));
         Assert.Throws<InvalidDataException>(() => StaticEmbeddingTokenizer.FromJson(
             """{"model":{"type":"WordPiece","unk_token":"[UNK]","vocab":{}}}"""));
         Assert.Throws<InvalidDataException>(() => StaticEmbeddingTokenizer.FromJson(
             """{"model":{"type":"WordPiece","unk_token":"[MISSING]","vocab":{"[UNK]":0}}}"""));
-        Assert.Throws<NotSupportedException>(() => StaticEmbeddingTokenizer.FromJson(
-            """{"model":{"type":"WordPiece","unk_token":"[UNK]","vocab":{"[UNK]":0}},"added_tokens":[{"id":0,"content":"[UNK]","lstrip":true}]}"""));
+        Assert.Throws<InvalidDataException>(() => StaticEmbeddingTokenizer.FromJson(
+            """{"model":{"type":"WordPiece","unk_token":"[UNK]","vocab":{"[UNK]":0}},"added_tokens":[{"id":0,"content":"[UNK]","lstrip":"yes"}]}"""));
         Assert.Throws<InvalidDataException>(() => StaticEmbeddingTokenizer.FromJson(
             """{"normalizer":{"type":"BertNormalizer","lowercase":"yes"},"model":{"type":"WordPiece","unk_token":"[UNK]","vocab":{"[UNK]":0}}}"""));
     }
@@ -260,6 +260,29 @@ public sealed class StaticEmbeddingModelTests
     }
 
     [Fact]
+    public void Float64WeightsAreRead()
+    {
+        using var temp = new RegressionTestSupport.TemporaryDirectory();
+        Directory.CreateDirectory(temp.Path);
+        double[] weights = new double[17];
+        Array.Fill(weights, 1.0);
+        weights[5] = 2.0;
+        weights[6] = 3.0;
+        byte[] weightBytes = new byte[weights.Length * 8];
+        for (int i = 0; i < weights.Length; i++)
+            BinaryPrimitives.WriteDoubleLittleEndian(weightBytes.AsSpan(i * 8, 8), weights[i]);
+        byte[] tensors = WriteSafeTensors(
+            Tensor("embeddings", "F32", [17, 4], TinyEmbeddingBytes()),
+            Tensor("weights", "F64", [17], weightBytes));
+        WriteCheckpoint(temp.Path, """{"normalize":false,"max_length":32}""", tensors);
+
+        var model = new StaticEmbeddingModel(temp.Path);
+
+        AssertVector(model.GetEmbedding("hello world").Span, 1f, 1.5f, 0f, 0f);
+        AssertVector(model.GetTokenEmbeddings("hello world", EmbeddingUse.Passage)[1].Span, 0f, 3f, 0f, 0f);
+    }
+
+    [Fact]
     public void DirectoriesWithMappingButNoTokenizerMappingRowFailClearly()
     {
         using var temp = new RegressionTestSupport.TemporaryDirectory();
@@ -324,6 +347,10 @@ public sealed class StaticEmbeddingModelTests
         WriteCheckpoint(temp.Path, """{"normalize":true}""",
             WriteSafeTensors(Tensor("embeddings", "F32", [17, 4], TinyEmbeddingBytes()), Tensor("weights", "F32", [17, 1], FloatBytes(new float[17]))));
         Assert.Throws<InvalidDataException>(() => new StaticEmbeddingModel(temp.Path));
+
+        WriteCheckpoint(temp.Path, """{"normalize":true}""",
+            WriteSafeTensors(Tensor("embeddings", "F32", [17, 4], TinyEmbeddingBytes()), Tensor("weights", "I32", [17], FloatBytes(new float[17]))));
+        Assert.Throws<NotSupportedException>(() => new StaticEmbeddingModel(temp.Path));
 
         WriteCheckpoint(temp.Path, """{"normalize":true}""",
             WriteSafeTensors(Tensor("embeddings", "F32", [17, 4], TinyEmbeddingBytes()), Tensor("mapping", "F32", [17], FloatBytes(new float[17]))));

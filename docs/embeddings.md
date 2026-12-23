@@ -33,7 +33,11 @@ testable offline with no model at all.
   `IEmbeddingProvider`, `IBatchEmbeddingProvider`, `ITokenEmbeddingProvider` and
   `IEmbeddingSignatureProvider` with no native library and no GPU, from a checkpoint directory or
   from checkpoint bytes (`FromBytes`) for a browser tab, so it runs in-process and in
-  WebAssembly. It is optional and wired into the repository's own seams behind an opt-in
+  WebAssembly. Its tokenizer covers the BERT WordPiece checkpoints and the multilingual
+  Hugging Face `tokenizers` pipelines (SentencePiece precompiled normalizer, metaspace, fixed
+  length, Unigram and WordLevel; see
+  [static embeddings](static-embeddings.md#embeddings-in-code)). It is optional and wired into the
+  repository's own seams behind an opt-in
   `--model`/`--static-model` directory: `lexisharp search` and `lexisharp mcp` (hybrid RRF),
   `lexisharp benchmark` (`static`, `hybrid-static`), the BEIR harness, and the Rag and server
   demos (the Rag sample also takes `--mode lexical|dense|hybrid` like the CLI). Without the

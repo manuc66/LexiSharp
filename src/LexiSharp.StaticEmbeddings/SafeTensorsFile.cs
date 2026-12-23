@@ -188,21 +188,28 @@ internal sealed class SafeTensorsFile
         if (tensor.Shape.Length != 1 || tensor.Shape[0] > int.MaxValue)
             throw new InvalidDataException($"Tensor '{tensor.Name}' must be a rank-1 vector.");
 
-        if (tensor.Dtype is not ("F32" or "F16"))
-            throw new NotSupportedException($"Tensor '{tensor.Name}' has dtype {tensor.Dtype}; expected F32 or F16.");
+        if (tensor.Dtype is not ("F32" or "F16" or "F64"))
+            throw new NotSupportedException($"Tensor '{tensor.Name}' has dtype {tensor.Dtype}; expected F32, F16 or F64.");
 
         ReadOnlySpan<byte> bytes = _data.Span.Slice(DataStart + tensor.Offset, tensor.ByteLength);
         var values = new float[(int)tensor.Shape[0]];
 
-        if (tensor.Dtype == "F32")
+        switch (tensor.Dtype)
         {
-            for (int i = 0; i < values.Length; i++)
-                values[i] = BinaryPrimitives.ReadSingleLittleEndian(bytes.Slice(i * 4, 4));
-        }
-        else
-        {
-            for (int i = 0; i < values.Length; i++)
-                values[i] = (float)BitConverter.UInt16BitsToHalf(BinaryPrimitives.ReadUInt16LittleEndian(bytes.Slice(i * 2, 2)));
+            case "F32":
+                for (int i = 0; i < values.Length; i++)
+                    values[i] = BinaryPrimitives.ReadSingleLittleEndian(bytes.Slice(i * 4, 4));
+                break;
+
+            case "F16":
+                for (int i = 0; i < values.Length; i++)
+                    values[i] = (float)BitConverter.UInt16BitsToHalf(BinaryPrimitives.ReadUInt16LittleEndian(bytes.Slice(i * 2, 2)));
+                break;
+
+            case "F64":
+                for (int i = 0; i < values.Length; i++)
+                    values[i] = (float)BinaryPrimitives.ReadDoubleLittleEndian(bytes.Slice(i * 8, 8));
+                break;
         }
 
         return values;

@@ -8,7 +8,7 @@ namespace LexiSharp.StaticEmbeddings;
 
 /// <summary>
 /// A Model2Vec static embedding model loaded from a checkpoint directory and run in pure managed
-/// code: the mean of its token vectors for the text's WordPiece tokens, optionally weighted and
+/// code: the mean of its token vectors for the text's tokens, optionally weighted and
 /// L2-normalized.
 /// </summary>
 /// <remarks>
@@ -16,14 +16,16 @@ namespace LexiSharp.StaticEmbeddings;
 /// The package ships <b>no model</b>. A Model2Vec checkpoint is a directory containing
 /// <c>model.safetensors</c>, <c>config.json</c> and <c>tokenizer.json</c> (or <c>vocab.txt</c>).
 /// The reader supports float32, float16 and int8 embedding matrices, plus the optional
-/// <c>weights</c> and <c>mapping</c> tensors of vocabulary-quantized models.
+/// <c>weights</c> (<c>F32</c>, <c>F16</c> or <c>F64</c>) and <c>mapping</c> (<c>I64</c> or
+/// <c>I32</c>) tensors of vocabulary-quantized models.
 /// </para>
 /// <para>
-/// Embedding follows the reference Model2Vec algorithm: tokenize with the BERT WordPiece
-/// pipeline, remap token ids through <c>mapping</c> when present, multiply each token vector by
-/// its optional <c>weights</c> entry, sum, divide by the number of tokens (even when weights are
-/// present), then L2-normalize when configured. Unknown tokens are omitted by the tokenizer. The
-/// <see cref="EmbeddingUse"/> role is ignored because static token embeddings are symmetric.
+/// Embedding follows the reference Model2Vec algorithm: tokenize with the checkpoint's Hugging
+/// Face <c>tokenizers</c> pipeline (WordPiece, WordLevel or Unigram), remap token ids through
+/// <c>mapping</c> when present, multiply each token vector by its optional <c>weights</c> entry,
+/// sum, divide by the number of tokens (even when weights are present), then L2-normalize when
+/// configured. Unknown tokens are omitted by the tokenizer. The <see cref="EmbeddingUse"/> role is
+/// ignored because static token embeddings are symmetric.
 /// </para>
 /// <para>
 /// The model is immutable after construction and safe for concurrent use. It owns no native

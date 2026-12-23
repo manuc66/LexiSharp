@@ -60,9 +60,12 @@ in between; pinning the commit keeps the bytes, and the `EmbeddingSignature`, st
 
 A Model2Vec folder (`config.json`, `tokenizer.json` or `vocab.txt`, `model.safetensors`) can also
 be deployed under `/wasm/models/` and opened as `/wasm/?model=models/<name>`, or the same files can
-be picked from disk in the page's panel. In every case the tab reads the bytes, builds the tokenizer
-and calls `StaticEmbeddingModel.FromBytes`, then tokenizes, pools and compares vectors itself: the
-corpus is embedded in the tab, the precomputed "similar" vectors are replaced with live ones, and
+be picked from disk in the page's panel. The same loader handles the multilingual tokenizer
+pipelines (Unigram, WordLevel, metaspace and precompiled normalizers) when the checkpoint is
+served or picked; only the pinned button downloads an English model. In every case the tab reads
+the bytes, builds the tokenizer and calls `StaticEmbeddingModel.FromBytes`, then tokenizes, pools
+and compares vectors itself: the corpus is embedded in the tab, the precomputed "similar" vectors
+are replaced with live ones, and
 the `dense` and `hybrid` retrieval lanes join BM25. The status line reports the measured download
 size, download time, parse time and corpus-embedding time of the visit. The model is a ~29 MB
 download for `potion-base-8M`, which is why it is opt-in rather than the default.

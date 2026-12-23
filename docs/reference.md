@@ -20,7 +20,7 @@ test and reproduce the numbers.
 | `LexiSharp.MessagePack` | MessagePack (binary) persistence for the in-memory index and the sparse engine |
 | `LexiSharp.AspNetCore` | a minimal-API `GET /search` endpoint over `LexiSharpIndex<T>` |
 | `LexiSharp.Onnx` | ONNX Runtime embeddings and cross-encoder reranking (no model shipped) |
-| `LexiSharp.StaticEmbeddings` | Model2Vec static embeddings in pure managed code: WordPiece tokenizer, safetensors reader, mean pooling (no native library, no model shipped) |
+| `LexiSharp.StaticEmbeddings` | Model2Vec static embeddings in pure managed code: WordPiece/WordLevel/Unigram tokenizers (multilingual pipelines), safetensors reader, mean pooling (no native library, no model shipped) |
 | `LexiSharp.Cli` | a .NET tool — `lexisharp search`, `mcp`, `segment build|search|info`, `benchmark`, `diff`, `baseline`, `verify` |
 
 The six library packages target `net10.0` and are on [nuget.org](https://www.nuget.org/packages/LexiSharp/).

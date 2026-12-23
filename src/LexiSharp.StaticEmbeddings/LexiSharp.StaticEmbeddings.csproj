@@ -9,11 +9,11 @@
     <RootNamespace>LexiSharp.StaticEmbeddings</RootNamespace>
     <PackageId>LexiSharp.StaticEmbeddings</PackageId>
     <Title>LexiSharp.StaticEmbeddings</Title>
-    <Description>Model2Vec static embeddings for LexiSharp in pure managed code: a BCL WordPiece tokenizer, a safetensors reader (float32, float16 and int8), mean pooling with optional per-token weights and vocabulary mapping, and the core IEmbeddingProvider interfaces. No native library, no model shipped.</Description>
+    <Description>Model2Vec static embeddings for LexiSharp in pure managed code: BCL tokenizers (WordPiece, WordLevel and Unigram pipelines including multilingual normalizers), a safetensors reader (float32, float16 and int8 embeddings, optional float weights and mappings), mean pooling, and the core IEmbeddingProvider interfaces. No native library, no model shipped.</Description>
     <Authors>manu</Authors>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <RepositoryType>git</RepositoryType>
-    <PackageTags>search;retrieval;embeddings;static-embeddings;model2vec;wordpiece;tokenizer;safetensors;semantic-search;wasm</PackageTags>
+    <PackageTags>search;retrieval;embeddings;static-embeddings;model2vec;wordpiece;unigram;tokenizer;multilingual;safetensors;semantic-search;wasm</PackageTags>
     <IsPackable>true</IsPackable>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <!-- No native dependency and no reflection-based serialization: safe to trim and AOT-compile. -->

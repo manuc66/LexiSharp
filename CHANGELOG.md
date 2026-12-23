@@ -30,7 +30,15 @@
   network call, so it is WebAssembly- and NativeAOT-safe. `StaticEmbeddingTokenizer` reproduces
   the reference BERT WordPiece pipeline (literal added tokens, BERT normalization including the
   Unicode `İ` lowercase case, CJK spacing, punctuation isolation, greedy WordPiece,
-  character pre-truncation, token truncation and unknown-token removal). Pooling averages token
+  character pre-truncation, token truncation and unknown-token removal) and the multilingual
+  Hugging Face `tokenizers` pipelines used by Model2Vec checkpoints: `Sequence`, `Precompiled`
+  SentencePiece charsmap, `Replace` (string/regex), `Strip`, `Lowercase` and Unicode normalizers;
+  `Whitespace`, `WhitespaceSplit`, `Metaspace` and `FixedLength` pre-tokenizers; `WordLevel` and
+  `Unigram` (including byte fallback) models; and `added_tokens` with
+  `single_word`/`lstrip`/`rstrip`/`normalized` matched with a compact longest-match trie. This
+  covers `potion-multilingual-128M`, `blink-multilingual-64M`, `potion-code-16M` (`F64` weights
+  included) and `M2V_base_glove`; sparse `shimmer` checkpoints are not dense embeddings and stay
+  unsupported. Pooling averages token
   vectors with optional per-token weights and vocabulary mapping, divides by the token count and
   L2-normalizes when configured; unknown or empty text yields the zero vector. `StaticEmbeddingModelOptions`
   overrides `normalize`/`max_length`, and the effective settings and model data feed the

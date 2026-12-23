@@ -17,13 +17,15 @@ implements the seams the core already defines:
 | Type | Implements | Use |
 |---|---|---|
 | `StaticEmbeddingModel` | `IEmbeddingProvider`, `IBatchEmbeddingProvider`, `ITokenEmbeddingProvider`, `IEmbeddingSignatureProvider` | Dense retrieval, MMR, MaxSim, `lexisharp mcp --model` |
-| `StaticEmbeddingTokenizer` | — | BERT WordPiece tokenization from `tokenizer.json` or `vocab.txt` |
+| `StaticEmbeddingTokenizer` | — | Hugging Face `tokenizer.json` pipelines (WordPiece, WordLevel, Unigram) or a `vocab.txt` fallback |
 | `StaticEmbeddingModelOptions` | — | Override `normalize` / `max_length` from `config.json` |
 
 Supported checkpoint data: `model.safetensors` with `embeddings` in `F32`, `F16` or `I8`, optional
-`weights` (`F32`/`F16`) and `mapping` (`I64`/`I32`); `config.json` (`normalize`, `max_length`);
-`tokenizer.json` with `BertNormalizer`, `BertPreTokenizer` and `WordPiece`, or a `vocab.txt`
-fallback.
+`weights` (`F32`/`F16`/`F64`) and `mapping` (`I64`/`I32`); `config.json` (`normalize`, `max_length`);
+`tokenizer.json` with `BertNormalizer`, `Sequence`, `Precompiled`, `Replace`, `Strip`, `Lowercase`
+and Unicode normalizers; `BertPreTokenizer`, `Whitespace`, `WhitespaceSplit`, `Metaspace`,
+`FixedLength` and `Sequence` pre-tokenizers; `WordPiece`, `WordLevel` and `Unigram` models with
+`added_tokens` (`single_word`, `lstrip`, `rstrip`, `normalized`); or a `vocab.txt` fallback.
 
 ## Usage
 
@@ -62,13 +64,17 @@ of the same files. Use `StaticEmbeddingTokenizer.FromVocabulary` for a `vocab.tx
 `samples/LexiSharp.WasmDemo` does exactly this behind its Hugging Face button / `?model=hf`, a
 served `?model=<dir>` folder and a file picker.
 
-The tokenizer follows the Model2Vec reference pipeline: literal added special tokens, BERT
-normalization (control removal, CJK spacing, lowercasing and diacritic stripping), whitespace and
-punctuation pre-tokenization, greedy WordPiece, the reference character pre-truncation rule,
-token truncation and removal of unknown tokens. Pooling averages the per-token vectors
-(optionally scaled by `weights`, remapped by `mapping`), divides by the token count and
-L2-normalizes when `normalize` is enabled. Embeddings match Model2Vec's reference output within
-floating-point tolerance.
+The tokenizer follows the Model2Vec reference pipeline: added tokens matched before and after
+normalization, the checkpoint's normalizer and pre-tokenizer chain, its model (greedy WordPiece,
+whole-piece WordLevel or Unigram Viterbi with unknown-score and byte fallback), the reference
+character pre-truncation rule, token truncation and removal of unknown tokens. That covers the
+English `potion-base-8M` BERT WordPiece checkpoints and multilingual checkpoints such as
+`potion-multilingual-128M` (SentencePiece precompiled normalizer, metaspace and Unigram) or
+`blink-multilingual-64M` (BERT WordPiece with fixed-length pre-tokenization and added tokens);
+sparse `shimmer` checkpoints are not dense Model2Vec matrices and are not loaded. Pooling averages
+the per-token vectors (optionally scaled by `weights`, remapped by `mapping`), divides by the
+token count and L2-normalizes when `normalize` is enabled. Embeddings match Model2Vec's reference
+output within floating-point tolerance.
 
 The package uses only the BCL and `LexiSharp`, carries `IsAotCompatible`, and is safe for
 WebAssembly. No model is bundled — download a Model2Vec checkpoint (for example

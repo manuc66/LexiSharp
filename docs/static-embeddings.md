@@ -52,19 +52,30 @@ It reads:
 
 | File | Contents |
 |---|---|
-| `model.safetensors` | `embeddings` (`F32`, `F16` or `I8`), optional `weights` (`F32`/`F16`) and `mapping` (`I64`/`I32`) |
+| `model.safetensors` | `embeddings` (`F32`, `F16` or `I8`), optional `weights` (`F32`/`F16`/`F64`) and `mapping` (`I64`/`I32`) |
 | `config.json` | `normalize`, `max_length` |
-| `tokenizer.json` | `BertNormalizer`, `BertPreTokenizer`, `WordPiece`, `added_tokens` |
+| `tokenizer.json` | Hugging Face `tokenizers` pipelines: normalizers (`BertNormalizer`, `Sequence`, `Precompiled`, `Replace` with string or regex patterns, `Strip`, `Lowercase`, `NFC`/`NFD`/`NFKC`/`NFKD`), pre-tokenizers (`BertPreTokenizer`, `Whitespace`, `WhitespaceSplit`, `Metaspace`, `FixedLength`, `Sequence`), models (`WordPiece`, `WordLevel`, `Unigram` with byte fallback), `added_tokens` with `single_word`/`lstrip`/`rstrip`/`normalized` |
 | `vocab.txt` | fallback when `tokenizer.json` is absent |
 
-`StaticEmbeddingTokenizer` reproduces the Model2Vec reference pipeline: literal matching of
-added special tokens before normalization, BERT normalization (control-character removal, CJK
-spacing, lowercasing and diacritic stripping, including the `İ` → `i` + combining dot case),
-whitespace and punctuation pre-tokenization, greedy longest-match WordPiece with `##` prefixes,
-character pre-truncation at `max_length × median_token_length`, token truncation, and dropping
-unknown tokens. Pooling weights each token vector, remaps it through `mapping` when present,
-divides by the token count and L2-normalizes when `normalize` is enabled. Text with no known
-tokens yields the zero vector, so every embedding keeps the declared `Dimension`.
+`StaticEmbeddingTokenizer` reproduces the Model2Vec reference pipeline: added tokens are extracted
+leftmost-longest before normalization (and after it for `normalized` tokens), then the
+checkpoint's normalizer and pre-tokenizer chain runs, then its model (greedy longest-match
+WordPiece with `##` prefixes, whole-piece WordLevel, or Unigram Viterbi with its unknown-score
+penalty and fused unknown runs), followed by character pre-truncation at
+`max_length × median_token_length`, token truncation, and dropping unknown tokens. The single
+BERT pipeline covers `potion-base-8M`; the general chain covers the multilingual checkpoints, for
+example `potion-multilingual-128M` (`Precompiled` SentencePiece charsmap, `Replace`/`Strip`,
+`Metaspace`, `Unigram`), `blink-multilingual-64M` (`BertNormalizer`, `Sequence` of
+`BertPreTokenizer` + `FixedLength`, `WordPiece` with an added-token vocabulary) and
+`potion-code-16M` (normalized added token with `single_word`/`lstrip`/`rstrip`, `F64` weights), as
+well as `M2V_base_glove` (`NFKC` + `Lowercase`, `Whitespace`, `WordLevel`). The test fixtures pin
+reference ids generated with Hugging Face `tokenizers` 0.21.4 for these pipelines. Sparse
+`shimmer` checkpoints store CSR embedding tensors instead of a dense `embeddings` matrix and are
+rejected as unsupported checkpoints.
+
+Pooling weights each token vector, remaps it through `mapping` when present, divides by the token
+count and L2-normalizes when `normalize` is enabled. Text with no known tokens yields the zero
+vector, so every embedding keeps the declared `Dimension`.
 
 `StaticEmbeddingModelOptions` overrides `normalize` or `max_length` from `config.json`; the
 effective settings and model data are folded into `EmbeddingSignature`, so a dense index
