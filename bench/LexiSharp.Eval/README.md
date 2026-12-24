@@ -118,13 +118,15 @@ dotnet run --project bench/LexiSharp.Eval -c Release -- --dataset nfcorpus --no-
 dotnet run --project bench/LexiSharp.Eval -c Release -- classification-centroid \
   --data /path/to/data --model /path/to/e5-export
 
-# Reproducible FPTM benchmark: validation holdout from train by default (test stays locked),
-# baselines, 5-seed mean±sd, train/predict time and coverage:
+# Reproducible FPTM benchmark: full validation holdout from train by default (test stays locked),
+# baselines, 5-seed mean±sd, train/predict time and coverage. --per-class 100 is a fast smoke
+# split only (not a reference measurement); omit it or pass --per-class 0 for the full split:
+dotnet run --project bench/LexiSharp.Eval -c Release -- classification-tsetlin
 dotnet run --project bench/LexiSharp.Eval -c Release -- classification-tsetlin --per-class 100
 # final report on the official test split, only after choosing the configuration:
-dotnet run --project bench/LexiSharp.Eval -c Release -- classification-tsetlin --per-class 0 --test --seeds 7,11,42,99,123
+dotnet run --project bench/LexiSharp.Eval -c Release -- classification-tsetlin --test --seeds 7,11,42,99,123
 # canonical Tsetlin Machine (pairwise reference algorithm) instead of the FPTM:
-dotnet run --project bench/LexiSharp.Eval -c Release -- classification-tsetlin --engine tm --per-class 0
+dotnet run --project bench/LexiSharp.Eval -c Release -- classification-tsetlin --engine tm
 # representation probes: --max-ngram N, --remove-stopwords, --candidate-limit K; the table
 # also reports a probability-average ensemble over the seed models. --export-matrix <dir>
 # writes vocabulary.txt, fit.tsv and eval.tsv for external reference runs.
@@ -133,7 +135,7 @@ dotnet run --project bench/LexiSharp.Eval -c Release -- classification-tsetlin -
 # holdout, outer validation read once per seed (official test is not loaded); exact McNemar
 # p-values compare Blend vs NB, BlendLin vs Linear and Gate vs NB per seed:
 dotnet run --project bench/LexiSharp.Eval -c Release -- classification-collaboration \
-  --per-class 100 --seeds 7,11,42,99,123
+  --per-class 0 --seeds 7,11,42,99,123
 
 # Stacking NB + Linear + Tsetlin Machine with a logistic meta-model: out-of-fold meta
 # training on the fit split, meta hyperparameters cross-validated on those OOF predictions,

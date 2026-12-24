@@ -146,6 +146,8 @@ parity with the reference. A probability-average ensemble of the five seeds read
 (FPTM ensemble 0.7154); the linear classifier is still higher at **0.8951**. The
 `classification-tsetlin` benchmark selects the implementation with `--engine fptm` (default) or
 `--engine tm`; `--test` remains locked until a configuration is frozen on validation.
+All benchmark commands default to the full validation split (`--per-class 0`); `--per-class
+100` is an explicit fast smoke split only and is not used for reference measurements.
 
 ### Memory versus accuracy
 
@@ -340,15 +342,23 @@ configuration. The documented conclusion is narrower than "TM cannot complement 
 with this representation, training procedure and gate, the selection signal did not
 generalize; the gate track is closed and Linear remains the reference.
 
+Three results are kept separate: (1) **Linear vs TM** — Linear is clearly stronger
+(0.8928 vs 0.6913 validation, ~9.4 MB vs ~58 KB serialized); (2) **sparse TM compression** —
+a successful technical contribution (dense 5–40 MiB to 57–118 KiB sparse, exact predictions
+verified); (3) **Linear + TM gate** — no demonstrated gain and insufficient generalization
+(oracle +2.7 to +3.2 pt, measured gate ~0).
+
 The fast `--per-class 100` split (1,700 fit / 300 validation, 15 documents per category)
 disagrees sharply with the full split and is not used for conclusions: over seeds 7 and 11
 the gate gain is -0.0483 = **-29 net documents over 600** (-14 and -15 per seed). The pair
 audit confirms this is not a pairing bug: mask net equals declared `corrections - regressions`
-(-14/-15), and the target is computed on the same documents. It is a small-split/transfer
-effect: base models are much weaker (Linear 0.8050, TM 0.5567 vs 0.8928/0.6913 on full),
-discordant docs are 46.5% of outer validation (vs 31.1% full), and the gate threshold fitted
-on OOF CV selects only 8–10% of OOF discordants but 34–43% of outer discordants, with
-precision 0.16–0.17. On the full split the OOF/outer coverage shift is small (6–11% to
+(-14/-15), and the target is computed on the same documents. The observed divergence is consistent with a combination
+of estimation variance from the much smaller fit split and a distribution shift between OOF
+and outer disagreement features; the fast split alone does not prove which factor dominates.
+Base models are much weaker (Linear 0.8050, TM 0.5567 vs 0.8928/0.6913 on full), discordant
+docs are 46.5% of outer validation (vs 31.1% full), and the gate threshold fitted on OOF CV
+selects only 8–10% of OOF discordants but 34–43% of outer discordants, with precision
+0.16–0.17. On the full split the OOF/outer coverage shift is small (6–11% to
 7.8–13.8%) and the gate result is the near-zero reported above.
 
 A stacking experiment (`classification-stacking`) combines Naive Bayes, Linear and the TM with

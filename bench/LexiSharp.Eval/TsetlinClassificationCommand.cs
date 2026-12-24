@@ -575,7 +575,7 @@ internal static class TsetlinClassificationCommand
     {
         public string DataBaseDir { get; set; } = Path.Combine(AppContext.BaseDirectory, "../../../data");
 
-        public int PerClass { get; set; } = 100;
+        public int PerClass { get; set; } = 0;
 
         public int ClausesPerClass { get; set; } = 128;
 

@@ -640,7 +640,7 @@ internal static class CollaborationClassificationCommand
     {
         public string DataBaseDir { get; set; } = Path.Combine(AppContext.BaseDirectory, "../../../data");
 
-        public int PerClass { get; set; } = 100;
+        public int PerClass { get; set; } = 0;
 
         public double ValidationFraction { get; set; } = 0.15;
 
