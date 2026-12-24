@@ -165,6 +165,12 @@ dotnet run --project bench/LexiSharp.Eval -c Release -- classification-pair \
 # entropy and disagreement, plus the 4-way error matrix; official test never evaluated:
 dotnet run --project bench/LexiSharp.Eval -c Release -- classification-pair-meta \
   --per-class 0 --seeds 7,11,42,99,123
+
+# Binary disagreement-only gate: logistic gate over calibrated margins/confidences/classes,
+# selected and thresholded on OOF; reports precision/coverage, corrections/regressions,
+# grouped bootstrap gain CI and the pre-written stop rule; test never evaluated:
+dotnet run --project bench/LexiSharp.Eval -c Release -- classification-disagreement-gate \
+  --per-class 0 --seeds 7,11,42,99,123
 ```
 
 - Datasets live under `bench/LexiSharp.Eval/data/<name>/` (gitignored).

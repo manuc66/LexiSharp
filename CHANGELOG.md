@@ -51,6 +51,14 @@
   256 clauses / T=50 / LF=1 read 0.6358 ± 0.0214 over three validation seeds against
   0.6596 ± 0.0137 for 128 / T=14 / LF=1; a minimum document-frequency filter was neutral up to
   5 and degraded at 10–20.
+- **Disagreement-only binary gate (`classification-disagreement-gate`).** Trains a binary
+  L2 logistic gate only on OOF Linear/TM disagreements, with OOF-fitted temperatures, predicted
+  class indicators/interactions, OOF CV selection among feature sets and L2, threshold on OOF CV
+  scores, grouped document bootstrap and a pre-written stop rule. Over five seeds the oracle
+  potential on outer disagreements is +45 to +55 documents (`c`), while always-TM net is
+  -298 to -390 (`c-b`). The OOF-selected gate has OOF CV precision 0.496-0.567 but outer
+  precision 0.319-0.456 at 7.8-13.8% coverage; net outer gains -3/-5/+7/+4/-4 docs, mean accuracy
+  0.8926 vs Linear 0.8928 (McNemar p >= 0.37, 0/5 significant). Stop rule fails: keep Linear.
 - **Verification controls for Linear+TM (`classification-pair-meta`).** Adds simple disagreement
   rules (choose TM / higher confidence / higher margin), per-category Meta-vs-Linear deltas, an
   OOF audit (fold partition, train/eval ID collisions, missing predictions, fit/validation ID

@@ -283,13 +283,15 @@ but the next useful step is calibration/conditional gating (per-category or conf
 not a larger global logistic layer.
 
 The same command now also prints the verification controls the meta-model needs. The simple
-disagreement rules are far below the meta-model and Linear: on five seeds, choosing TM whenever
-the two models disagree reads **0.6913**, choosing the higher-confidence model reads **0.8378**
-and the higher-margin model **0.8374**. The rich meta's 0.8919 does not show that its extra
-features learn a useful complementarity rule; it mostly stays near Linear. Per-category deltas
-aggregated over five seeds show that the small global loss hides opposite category effects:
-worst are `comp.sys.ibm.pc.hardware` -13 docs (-2.92 pt) and `comp.graphics` -7 (-1.59 pt);
-best are `talk.religion.misc` +15 (+5.26 pt), `talk.politics.misc` +5 (+1.43 pt) and
+disagreement rule accuracies are **overall accuracies over all validation documents**, not
+discordant-only denominators: choosing TM whenever the two models disagree reads **0.6913**
+(equivalent to TM alone), choosing the higher-confidence model **0.8378**, and the higher-margin
+model **0.8374**, against **0.8919** for the rich meta and **0.8928** for Linear. Per-category
+deltas use the same documents and identical denominators for Linear and the meta (accumulated
+in one document loop), but with 20 categories and repeated seeds they are a descriptive
+hypothesis rather than a multiple-comparison-corrected result: worst are
+`comp.sys.ibm.pc.hardware` -13 docs (-2.92 pt) and `comp.graphics` -7 (-1.59 pt); best are
+`talk.religion.misc` +15 (+5.26 pt), `talk.politics.misc` +5 (+1.43 pt) and
 `comp.os.ms-windows.misc` +4 (+0.91 pt).
 
 OOF integrity is checked on every seed: the 9,603 fit documents partition into folds
@@ -303,10 +305,33 @@ Serialization replay is also exact on all 1,697 outer-validation documents on ev
 mismatches** (serialized sizes: Linear 9,366,023 B, TM 58–59 KB). `classification-pair-meta`
 returns a non-zero exit code if any audit fails.
 
-A preliminary run of `classification-conditional-gate` on the 300-document fast split
-(seed 7) gave CatGate raw 0.8200 vs Linear 0.8233; calibrated CatGate 0.8333 (p = 0.6291);
-confidence/margin gates left accuracy at 0.8233. This is not a result to carry forward yet;
-the full 5-seed validation run is deferred until the audits above are accepted.
+The disagreement gate (`classification-disagreement-gate`) is trained only on OOF
+disagreements between Linear and TM, with a binary L2-regularized logistic model over calibrated
+confidences, margins, entropies, interaction terms and predicted-class indicators (selected on
+OOF CV among margin-only, margins+Linear class and margins+both classes); temperatures,
+hyperparameters and threshold are fitted on OOF only, and the outer validation is read once per
+seed. On outer validation the discordant counts and potential are:
+
+| Seed | b: Linear-only | c: TM-only | both wrong | discordant | Oracle gain = +c | always-TM net = c-b |
+|---:|---:|---:|---:|---:|---:|---:|
+| 7 | 393 | 55 | 80 | 528 | +55 | -338 |
+| 11 | 420 | 46 | 90 | 556 | +46 | -374 |
+| 42 | 435 | 45 | 78 | 558 | +45 | -390 |
+| 99 | 350 | 52 | 74 | 476 | +52 | -298 |
+| 123 | 360 | 51 | 80 | 491 | +51 | -309 |
+
+So the realistic oracle gain over Linear is only +45 to +55 documents (~+2.7 to +3.2 pt), and
+always choosing TM on disagreements loses ~300–390 documents. The OOF-selected gate (always
+`BothClasses`, L2 = 0.01, threshold 0.30–0.45) has OOF CV precision 0.496–0.567 at 6–11%
+coverage, but on outer validation its precision falls to **0.319–0.456** (below the 50%
+reference) at 7.8–13.8% coverage. Per seed outer corrections/regressions are 29/32, 15/20,
+26/19, 16/12, 15/19; net gains are -3, -5, +7, +4, -4 documents. Mean gate accuracy is
+**0.8926 ± 0.0052** vs Linear **0.8928 ± 0.0031** (mean gain -0.00014, t-based 95% interval
+[-0.0041, +0.0038]; McNemar p = 0.7982/0.4996/0.3713/0.5716/0.6076, 0/5 significant). Under the
+pre-written stopping rule (mean gain >= +0.003 with a 95% grouped-bootstrap interval above
+zero), the gate **fails: stop and keep Linear alone** for this pair. OOF temperatures show the
+TM is strongly overconfident (T ≈ 3.6–3.9) and Linear already close to calibrated (T ≈ 1.07);
+calibration of features does not rescue outer transfer.
 
 A stacking experiment (`classification-stacking`) combines Naive Bayes, Linear and the TM with
 a multinomial logistic meta-model over their probabilities. Base predictions on the fit split

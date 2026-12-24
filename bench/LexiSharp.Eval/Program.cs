@@ -131,6 +131,7 @@ public static class Program
         "classification-pair" => await ClassificationPairCommand.RunAsync(args[1..]),
         "classification-pair-meta" => await ClassificationPairMetaCommand.RunAsync(args[1..]),
         "classification-conditional-gate" => await ClassificationConditionalGateCommand.RunAsync(args[1..]),
+        "classification-disagreement-gate" => await ClassificationDisagreementGateCommand.RunAsync(args[1..]),
         // The classification lane is a separate verb rather than a flag on the retrieval run: it
         // reads a different corpus format, reports different metrics, and has no query set.
         "classification" => await ClassificationCommand.RunAsync(args[1..]),
