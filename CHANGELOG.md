@@ -2,6 +2,13 @@
 
 ### Added
 
+- **Sparse inference form for `TsetlinMachineClassifier`.** After training, the bit-packed
+  automaton state is compacted to the included literals of each clause and the dense arrays are
+  released; predictions are unchanged (verified on 512–4096 validation runs). Persistence writes
+  this sparse form as `ClassificationModelSerializer` kind 10 with delta-varint literals (dense
+  kind 9 files remain readable and are compacted on load). On 20 Newsgroups validation the
+  serialized model falls from 5–40 MiB to ~57–118 KiB (×90 to ×346 over 512–4096 features),
+  without changing accuracy.
 - **`TsetlinMachineClassifier`, the canonical pairwise Tsetlin Machine.** Ports the reference
   `pyTsetlinMachine` algorithm (bit-packed 8-bit automata, alternating positive/negative clauses,
   pairwise target/random-negative feedback, Type I/Ia/Ib/II updates, one-vs-rest categories) with
@@ -60,7 +67,7 @@
   top-k chi-square vocabulary or deterministic feature hashing against the Tsetlin Machine with
   dense automaton state and a sparse compressed inference representation (only included literals,
   varint-encoded) at 512–4096 features on validation. The compressed TM reproduces dense
-  predictions exactly and is ~96×–459× smaller (53–89 KiB vs 5–40 MiB), but the TM never reaches
+  predictions exactly and is ~90×–346× smaller (57–118 KiB vs 5–40 MiB), but the TM never reaches
   0.80 accuracy (0.668–0.688). Linear reaches 0.80 at 1024 top-k features (~195 KiB) and 0.85 at
   2048 (~389 KiB); hashing reaches 0.80 only at 4096 (~776 KiB) and never 0.85.
 - **`LexiSharp.StaticEmbeddings`, Model2Vec static embeddings in pure managed code.**

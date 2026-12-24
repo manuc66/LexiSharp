@@ -46,6 +46,7 @@ public static class ClassificationModelSerializer
         NearestNeighbor = 7,
         FuzzyPatternTsetlin = 8,
         TsetlinMachine = 9,
+        TsetlinMachineSparse = 10,
     }
 
     /// <summary>Saves a trained model.</summary>
@@ -210,8 +211,12 @@ public static class ClassificationModelSerializer
         ArgumentNullException.ThrowIfNull(source);
 
         using var reader = new BinaryReader(source, Encoding.UTF8, leaveOpen: true);
-        ReadHeader(reader, ModelKind.TsetlinMachine, out string hash);
-        var model = TsetlinMachineClassifier.ReadState(reader, features);
+        ModelKind kind = ReadHeader(reader, expected: null, out string hash);
+
+        if (kind != ModelKind.TsetlinMachine && kind != ModelKind.TsetlinMachineSparse)
+            throw new InvalidDataException($"Expected a Tsetlin Machine model, found {kind}.");
+
+        var model = TsetlinMachineClassifier.ReadState(reader, features, denseFormat: kind == ModelKind.TsetlinMachine);
         VerifyHash(hash, model.FeatureSpaceHash);
 
         return model;
@@ -332,7 +337,7 @@ public static class ClassificationModelSerializer
                 break;
 
             case TsetlinMachineClassifier tsetlin:
-                WriteHeader(writer, ModelKind.TsetlinMachine, tsetlin.FeatureSpaceHash);
+                WriteHeader(writer, ModelKind.TsetlinMachineSparse, tsetlin.FeatureSpaceHash);
                 tsetlin.WriteState(writer);
                 break;
 
@@ -419,7 +424,11 @@ public static class ClassificationModelSerializer
                 break;
 
             case ModelKind.TsetlinMachine:
-                model = TsetlinMachineClassifier.ReadState(reader, features);
+            case ModelKind.TsetlinMachineSparse:
+                model = TsetlinMachineClassifier.ReadState(
+                    reader,
+                    features,
+                    denseFormat: kind == ModelKind.TsetlinMachine);
                 actual = ((TsetlinMachineClassifier)model).FeatureSpaceHash;
                 break;
 

@@ -105,20 +105,21 @@ internal static class ClassificationMemoryCommand
                 long tmTrainMs = watch.ElapsedMilliseconds;
                 double tmAccuracy = Evaluate(tm, outer.Validation);
                 long tmSize = SerializedSize(tm);
+                long denseBytes = DenseStateBytes(tm);
                 CompressedReport compressed = CompressAndVerify(tm, outer.Validation);
                 rows.Add(new MemoryRow(
-                    "TM-dense",
+                    "TM-dense-state",
                     featureCount,
                     tmAccuracy,
-                    tmSize,
+                    denseBytes,
                     tmTrainMs,
                     seed,
                     compressed.AverageLiterals));
                 rows.Add(new MemoryRow(
-                    "TM-compressed",
+                    "TM-serialized",
                     featureCount,
                     compressed.Accuracy,
-                    compressed.CompressedBytes,
+                    tmSize,
                     tmTrainMs,
                     seed,
                     compressed.AverageLiterals));
@@ -131,7 +132,7 @@ internal static class ClassificationMemoryCommand
                     $"       | Linear-hash acc={hashAccuracy:F4} size={FormatSize(hashSize)} train={hashTrainMs}ms"));
                 Console.WriteLine(string.Create(
                     CultureInfo.InvariantCulture,
-                    $"       | TM acc={tmAccuracy:F4} dense={FormatSize(tmSize)} compressed={FormatSize(compressed.CompressedBytes)} " +
+                    $"       | TM acc={tmAccuracy:F4} dense-state={FormatSize(denseBytes)} serialized={FormatSize(tmSize)} " +
                     $"avgLit={compressed.AverageLiterals:F2} maxLit={compressed.MaxLiterals} empty={compressed.EmptyClauses} " +
                     $"compressedAcc={compressed.Accuracy:F4} match={compressed.MatchesDense} train={tmTrainMs}ms"));
             }
@@ -146,7 +147,7 @@ internal static class ClassificationMemoryCommand
 
     private static void PrintSummary(List<MemoryRow> rows, int seeds)
     {
-        Console.WriteLine($"{"mode",-14} {"F",5} {"mean acc",10} {"sd",7} {"size",10} {"train ms",9}");
+        Console.WriteLine($"{"mode",-16} {"F",5} {"mean acc",10} {"sd",7} {"size",10} {"train ms",9}");
         Console.WriteLine(new string('-', 60));
 
         var groups = rows
@@ -166,13 +167,13 @@ internal static class ClassificationMemoryCommand
         {
             Console.WriteLine(string.Create(
                 CultureInfo.InvariantCulture,
-                $"{group.Mode,-14} {group.FeatureCount,5} {group.Accuracy,10:F4} {group.StandardDeviation,7:F4} " +
+                $"{group.Mode,-16} {group.FeatureCount,5} {group.Accuracy,10:F4} {group.StandardDeviation,7:F4} " +
                 $"{FormatSize(group.MemoryBytes),10} {group.TrainMs,9}"));
         }
 
         Console.WriteLine();
 
-        foreach (string mode in new[] { "Linear-topK", "Linear-hash", "TM-dense", "TM-compressed" })
+        foreach (string mode in new[] { "Linear-topK", "Linear-hash", "TM-dense-state", "TM-serialized" })
         {
             Console.WriteLine(ThresholdLine(groups, mode, 0.80));
             Console.WriteLine(ThresholdLine(groups, mode, 0.85));
@@ -226,6 +227,17 @@ internal static class ClassificationMemoryCommand
         }
 
         return validation.Count == 0 ? 0 : (double)correct / validation.Count;
+    }
+
+    private static long DenseStateBytes(TsetlinMachineClassifier model)
+    {
+        int literals = 2 * model.Vocabulary.Count;
+        int chunks = (literals + 31) / 32;
+        return (long)model.Categories.Count
+            * TsetlinMachineOptions.Default.ClausesPerClass
+            * chunks
+            * 8
+            * sizeof(uint);
     }
 
     private static long SerializedSize(ITextClassifier model)

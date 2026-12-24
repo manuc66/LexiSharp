@@ -1,6 +1,5 @@
 using System.Buffers;
 using System.Numerics;
-using System.Runtime.InteropServices;
 using System.Text;
 
 using LexiSharp.Core;
@@ -28,7 +27,10 @@ namespace LexiSharp.Classification;
 /// drawn negative category, using the Type I / Type Ia / Type Ib / Type II feedback rules of the
 /// reference implementation (including the random literal-feedback stream drawn with probability
 /// <c>1 / Specificity</c>). The automaton states are bit-packed as in the reference: 8 bit planes
-/// per literal, initialised to 127 (excluded), with inclusion on transition to 128.
+/// per literal, initialised to 127 (excluded), with inclusion on transition to 128. Once training
+/// finishes, the dense automaton state is compacted to the sparse included-literal clauses used by
+/// inference and persistence (only the dense state is needed to learn); legacy dense persistence
+/// files remain readable and are compacted on load.
 /// </para>
 /// <para>
 /// Features come from <see cref="IFeatureSource{TItem}"/>; vocabulary size is bounded by
@@ -57,6 +59,7 @@ public sealed class TsetlinMachineClassifier : IExplainableTextClassifier
     private uint[] _state = Array.Empty<uint>();
     private uint[] _feedback = Array.Empty<uint>();
     private bool[] _clauseOutputs = Array.Empty<bool>();
+    private SparseClause[][] _categoryClauses = Array.Empty<SparseClause[]>();
     private bool _trained;
     private SplitMix64 _rng;
 
@@ -99,30 +102,18 @@ public sealed class TsetlinMachineClassifier : IExplainableTextClassifier
 
             var clauses = new List<TsetlinClause>();
 
-            for (int c = 0; c < _categoryIndex.Count; c++)
+            for (int c = 0; c < _categories.Length; c++)
             {
                 for (int j = 0; j < _options.ClausesPerClass; j++)
                 {
-                    var literals = new List<TsetlinLiteral>();
-                    int basePos = ClauseBase(c, j);
+                    int[] encoded = _categoryClauses[c][j].Literals;
+                    var literals = new List<TsetlinLiteral>(encoded.Length);
 
-                    for (int chunk = 0; chunk < _chunks; chunk++)
+                    foreach (int literal in encoded)
                     {
-                        uint bits = IncludedBits(basePos, chunk);
-
-                        while (bits != 0)
-                        {
-                            int offset = BitOperations.TrailingZeroCount(bits);
-                            int literal = (chunk << 5) + offset;
-                            bits &= bits - 1;
-
-                            if (literal >= _literalCount)
-                                continue;
-
-                            literals.Add(new TsetlinLiteral(
-                                _featuresById[literal % _featuresById.Length],
-                                Negated: literal >= _featuresById.Length));
-                        }
+                        bool negated = literal >= _featuresById.Length;
+                        int feature = negated ? literal - _featuresById.Length : literal;
+                        literals.Add(new TsetlinLiteral(_featuresById[feature], negated));
                     }
 
                     clauses.Add(new TsetlinClause(
@@ -274,6 +265,7 @@ public sealed class TsetlinMachineClassifier : IExplainableTextClassifier
         }
 
         _trained = true;
+        Compact();
     }
 
     /// <inheritdoc />
@@ -364,26 +356,13 @@ public sealed class TsetlinMachineClassifier : IExplainableTextClassifier
                 builder.Append("  clause ").Append(j).Append(j % 2 != 0 ? " (-): " : ": ");
                 var positive = new List<string>();
                 var negative = new List<string>();
-                int basePos = ClauseBase(c, j);
 
-                for (int chunk = 0; chunk < _chunks; chunk++)
+                foreach (int literal in _categoryClauses[c][j].Literals)
                 {
-                    uint bits = IncludedBits(basePos, chunk);
-
-                    while (bits != 0)
-                    {
-                        int offset = BitOperations.TrailingZeroCount(bits);
-                        int literal = (chunk << 5) + offset;
-                        bits &= bits - 1;
-
-                        if (literal >= _literalCount)
-                            continue;
-
-                        if (literal < _featuresById.Length)
-                            positive.Add(_featuresById[literal]);
-                        else
-                            negative.Add(_featuresById[literal - _featuresById.Length]);
-                    }
+                    if (literal < _featuresById.Length)
+                        positive.Add(_featuresById[literal]);
+                    else
+                        negative.Add(_featuresById[literal - _featuresById.Length]);
                 }
 
                 if (positive.Count == 0 && negative.Count == 0)
@@ -649,16 +628,73 @@ public sealed class TsetlinMachineClassifier : IExplainableTextClassifier
 
     private int ScoreCategory(int categoryIndex, uint[] xi)
     {
-        int clauses = _options.ClausesPerClass;
+        SparseClause[] clauses = _categoryClauses[categoryIndex];
         int score = 0;
 
-        for (int j = 0; j < clauses; j++)
+        for (int j = 0; j < clauses.Length; j++)
         {
-            if (ClauseOutput(ClauseBase(categoryIndex, j), xi, predict: true))
+            int[] literals = clauses[j].Literals;
+
+            if (literals.Length == 0)
+                continue;
+
+            bool matches = true;
+
+            foreach (int literal in literals)
+            {
+                if ((xi[literal >> 5] & (1u << (literal & 31))) == 0)
+                {
+                    matches = false;
+                    break;
+                }
+            }
+
+            if (matches)
                 score += j % 2 == 0 ? 1 : -1;
         }
 
         return Math.Clamp(score, -_options.VoteMargin, _options.VoteMargin);
+    }
+
+    private void Compact()
+    {
+        int clauses = _options.ClausesPerClass;
+        var compact = new SparseClause[_categories.Length][];
+
+        for (int c = 0; c < _categories.Length; c++)
+        {
+            var row = new SparseClause[clauses];
+
+            for (int j = 0; j < clauses; j++)
+            {
+                var literals = new List<int>();
+                int basePos = ClauseBase(c, j);
+
+                for (int chunk = 0; chunk < _chunks; chunk++)
+                {
+                    uint bits = IncludedBits(basePos, chunk);
+
+                    while (bits != 0)
+                    {
+                        int offset = BitOperations.TrailingZeroCount(bits);
+                        int literal = (chunk << 5) + offset;
+                        bits &= bits - 1;
+
+                        if (literal < _literalCount)
+                            literals.Add(literal);
+                    }
+                }
+
+                row[j] = new SparseClause(literals.ToArray());
+            }
+
+            compact[c] = row;
+        }
+
+        _categoryClauses = compact;
+        _state = Array.Empty<uint>();
+        _feedback = Array.Empty<uint>();
+        _clauseOutputs = Array.Empty<bool>();
     }
 
     private ClassificationResult[] Rank(uint[] xi, int limit, IReadOnlySet<string>? excludedCategories)
@@ -893,6 +929,7 @@ public sealed class TsetlinMachineClassifier : IExplainableTextClassifier
         _state = Array.Empty<uint>();
         _feedback = Array.Empty<uint>();
         _clauseOutputs = Array.Empty<bool>();
+        _categoryClauses = Array.Empty<SparseClause[]>();
         _trained = false;
     }
 
@@ -923,14 +960,29 @@ public sealed class TsetlinMachineClassifier : IExplainableTextClassifier
         if (!_trained)
             return;
 
-        writer.Write(_literalCount);
-        writer.Write(_state.Length);
-        writer.Write(MemoryMarshal.AsBytes(_state.AsSpan()));
+        WriteVarInt(writer, checked((uint)_literalCount));
+
+        for (int c = 0; c < _categories.Length; c++)
+        {
+            for (int j = 0; j < _options.ClausesPerClass; j++)
+            {
+                int[] literals = _categoryClauses[c][j].Literals;
+                WriteVarInt(writer, checked((uint)literals.Length));
+                int previous = 0;
+
+                foreach (int literal in literals)
+                {
+                    WriteVarInt(writer, checked((uint)(literal - previous)));
+                    previous = literal;
+                }
+            }
+        }
     }
 
     internal static TsetlinMachineClassifier ReadState(
         BinaryReader reader,
-        IFeatureSource<SearchDocument>? features)
+        IFeatureSource<SearchDocument>? features,
+        bool denseFormat = false)
     {
         var options = new TsetlinMachineOptions
         {
@@ -949,11 +1001,11 @@ public sealed class TsetlinMachineClassifier : IExplainableTextClassifier
             throw new InvalidDataException("The stored Tsetlin Machine options are not valid.");
 
         var model = new TsetlinMachineClassifier(features ?? new TextFeatureSource(), options);
-        model.ReadBody(reader);
+        model.ReadBody(reader, denseFormat);
         return model;
     }
 
-    private void ReadBody(BinaryReader reader)
+    private void ReadBody(BinaryReader reader, bool denseFormat)
     {
         _categories = ModelFormat.ReadStrings(reader);
         _categoryIndex = new Dictionary<string, int>(_categories.Length, StringComparer.Ordinal);
@@ -1019,25 +1071,110 @@ public sealed class TsetlinMachineClassifier : IExplainableTextClassifier
         if (_categories.Length == 0)
             throw new InvalidDataException("A trained model has no categories.");
 
-        int literalCount = reader.ReadInt32();
+        if (denseFormat)
+        {
+            int literalCount = reader.ReadInt32();
 
-        if (literalCount != _literalCount)
+            if (literalCount != _literalCount)
+                throw new InvalidDataException("The stored literal count does not match the vocabulary.");
+
+            int stateLength = ModelFormat.ReadCount(reader);
+            int expected = _categories.Length * _options.ClausesPerClass * _chunks * StateBits;
+
+            if (stateLength != expected)
+                throw new InvalidDataException("The stored clause state has the wrong length.");
+
+            byte[] bytes = reader.ReadBytes(checked(stateLength * sizeof(uint)));
+
+            if (bytes.Length != stateLength * sizeof(uint))
+                throw new EndOfStreamException("The stream ended inside the clause state.");
+
+            _state = new uint[stateLength];
+            Buffer.BlockCopy(bytes, 0, _state, 0, bytes.Length);
+            Compact();
+            return;
+        }
+
+        uint storedLiteralCount = ReadVarInt(reader);
+
+        if (storedLiteralCount != (uint)_literalCount)
             throw new InvalidDataException("The stored literal count does not match the vocabulary.");
 
-        int stateLength = ModelFormat.ReadCount(reader);
-        int expected = _categories.Length * _options.ClausesPerClass * _chunks * StateBits;
+        var clauses = new SparseClause[_categories.Length][];
 
-        if (stateLength != expected)
-            throw new InvalidDataException("The stored clause state has the wrong length.");
+        for (int c = 0; c < _categories.Length; c++)
+        {
+            var row = new SparseClause[_options.ClausesPerClass];
 
-        byte[] bytes = reader.ReadBytes(checked(stateLength * sizeof(uint)));
+            for (int j = 0; j < _options.ClausesPerClass; j++)
+            {
+                uint count = ReadVarInt(reader);
 
-        if (bytes.Length != stateLength * sizeof(uint))
-            throw new EndOfStreamException("The stream ended inside the clause state.");
+                if (count > (uint)_literalCount)
+                    throw new InvalidDataException("A clause has more literals than the vocabulary.");
 
-        _state = new uint[stateLength];
-        Buffer.BlockCopy(bytes, 0, _state, 0, bytes.Length);
+                var literals = new int[count];
+                int previous = 0;
+
+                for (int k = 0; k < literals.Length; k++)
+                {
+                    uint delta = ReadVarInt(reader);
+                    int literal = checked(previous + (int)delta);
+
+                    if (delta > int.MaxValue || literal < 0 || literal >= _literalCount)
+                        throw new InvalidDataException("A stored clause literal is out of range.");
+
+                    literals[k] = literal;
+                    previous = literal;
+                }
+
+                row[j] = new SparseClause(literals);
+            }
+
+            clauses[c] = row;
+        }
+
+        _categoryClauses = clauses;
+        _state = Array.Empty<uint>();
+        _feedback = Array.Empty<uint>();
+        _clauseOutputs = Array.Empty<bool>();
     }
+
+    private static void WriteVarInt(BinaryWriter writer, uint value)
+    {
+        while (value >= 0x80)
+        {
+            writer.Write((byte)((value & 0x7F) | 0x80));
+            value >>= 7;
+        }
+
+        writer.Write((byte)value);
+    }
+
+    private static uint ReadVarInt(BinaryReader reader)
+    {
+        uint value = 0;
+        int shift = 0;
+
+        for (int i = 0; i < 5; i++)
+        {
+            byte current = reader.ReadByte();
+
+            if (shift == 28 && current > 0x0F)
+                throw new InvalidDataException("A stored varint is too large.");
+
+            value |= (uint)(current & 0x7F) << shift;
+
+            if ((current & 0x80) == 0)
+                return value;
+
+            shift += 7;
+        }
+
+        throw new InvalidDataException("A stored varint is malformed.");
+    }
+
+    private sealed record SparseClause(int[] Literals);
 
     private sealed record RawDocument(string Category, string[] Features);
 
