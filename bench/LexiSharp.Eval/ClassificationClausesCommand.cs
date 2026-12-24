@@ -53,7 +53,12 @@ internal static class ClassificationClausesCommand
         foreach (int seed in options.Seeds)
         {
             var tm = new TsetlinMachineClassifier(
-                options: TsetlinMachineOptions.Default with { Seed = seed });
+                options: TsetlinMachineOptions.Default with
+                {
+                    Seed = seed,
+                    AllowNegatedLiterals = options.AllowNegatedLiterals,
+                    MaxNegatedLiteralsPerClause = options.MaxNegatedLiteralsPerClause,
+                });
             tm.Train(outer.Fit.Select(ToDocument));
 
             var linear = new LinearClassifier(
@@ -243,6 +248,14 @@ internal static class ClassificationClausesCommand
         for (int c = 0; c < categories.Length; c++)
             activeFlags[c] = new bool[clausesPerClass];
 
+        int totalClauses = categories.Length * clausesPerClass;
+        int bitWords = (validation.Count + 63) / 64;
+        var activationBits = new ulong[totalClauses][];
+        var activationCounts = new int[totalClauses];
+
+        for (int i = 0; i < activationBits.Length; i++)
+            activationBits[i] = new ulong[bitWords];
+
         var totalMatches = new long[categories.Length];
         var totalPositiveMatches = new long[categories.Length];
         var totalNegativeMatches = new long[categories.Length];
@@ -288,6 +301,9 @@ internal static class ClassificationClausesCommand
                         continue;
 
                     activeFlags[c][j] = true;
+                    int clauseKey = (c * clausesPerClass) + j;
+                    activationBits[clauseKey][d >> 6] |= 1UL << (d & 63);
+                    activationCounts[clauseKey]++;
                     totalMatches[c]++;
                     allMatches++;
 
@@ -396,6 +412,13 @@ internal static class ClassificationClausesCommand
                 $"{accuracy,6:F3}"));
         }
 
+        PrintCorrelations(
+            categories.Length,
+            clausesPerClass,
+            validation.Count,
+            activationBits,
+            activationCounts);
+
         // Compare Linear's strongest positive coefficients with the TM literals.
         var linearTopAll = new int[categories.Length];
         var linearTopPositive = new int[categories.Length];
@@ -435,6 +458,143 @@ internal static class ClassificationClausesCommand
             $"Linear top-10 positive features covered by TM clauses: any polarity={coverageAll:P1}, positive literal={coveragePositive:P1} " +
             $"({linearTopAll.Sum()}/{topTotal} and {linearTopPositive.Sum()}/{topTotal})"));
         Console.WriteLine();
+    }
+
+    private static void PrintCorrelations(
+        int categoryCount,
+        int clausesPerClass,
+        int documentCount,
+        ulong[][] activationBits,
+        int[] activationCounts)
+    {
+        var withinSame = new CorrelationStats();
+        var withinOpposite = new CorrelationStats();
+        var crossSame = new CorrelationStats();
+        var crossOpposite = new CorrelationStats();
+
+        for (int c = 0; c < categoryCount; c++)
+        {
+            for (int j = 0; j < clausesPerClass; j++)
+            {
+                int a = (c * clausesPerClass) + j;
+
+                if (activationCounts[a] == 0 || activationCounts[a] == documentCount)
+                    continue;
+
+                for (int k = j + 1; k < clausesPerClass; k++)
+                {
+                    int b = (c * clausesPerClass) + k;
+
+                    if (activationCounts[b] == 0 || activationCounts[b] == documentCount)
+                        continue;
+
+                    int both = CountBoth(activationBits[a], activationBits[b]);
+                    bool samePolarity = (j & 1) == (k & 1);
+                    (samePolarity ? withinSame : withinOpposite).Add(
+                        both,
+                        activationCounts[a],
+                        activationCounts[b],
+                        documentCount);
+                }
+            }
+        }
+
+        for (int c1 = 0; c1 < categoryCount; c1++)
+        {
+            for (int c2 = c1 + 1; c2 < categoryCount; c2++)
+            {
+                for (int j = 0; j < clausesPerClass; j++)
+                {
+                    int a = (c1 * clausesPerClass) + j;
+
+                    if (activationCounts[a] == 0 || activationCounts[a] == documentCount)
+                        continue;
+
+                    for (int k = 0; k < clausesPerClass; k++)
+                    {
+                        int b = (c2 * clausesPerClass) + k;
+
+                        if (activationCounts[b] == 0 || activationCounts[b] == documentCount)
+                            continue;
+
+                        int both = CountBoth(activationBits[a], activationBits[b]);
+                        bool samePolarity = (j & 1) == (k & 1);
+                        (samePolarity ? crossSame : crossOpposite).Add(
+                            both,
+                            activationCounts[a],
+                            activationCounts[b],
+                            documentCount);
+                    }
+                }
+            }
+        }
+
+        Console.WriteLine();
+        Console.WriteLine("activation correlation r over validation documents (binary vectors):");
+        Console.WriteLine($"{"pairs",-24} {"pairs",10} {"mean r",8} {"mean |r|",9} {"|r|>=0.5",9} {"|r|>=0.8",9} {"r<=-0.2",8}");
+        Console.WriteLine(new string('-', 82));
+        Console.WriteLine(withinSame.Format("within class same polarity"));
+        Console.WriteLine(withinOpposite.Format("within class opposite"));
+        Console.WriteLine(crossSame.Format("across classes same polarity"));
+        Console.WriteLine(crossOpposite.Format("across classes opposite"));
+        Console.WriteLine();
+    }
+
+    private static int CountBoth(ulong[] left, ulong[] right)
+    {
+        int count = 0;
+
+        for (int w = 0; w < left.Length; w++)
+            count += System.Numerics.BitOperations.PopCount(left[w] & right[w]);
+
+        return count;
+    }
+
+    private sealed class CorrelationStats
+    {
+        private long _pairs;
+        private double _sum;
+        private double _sumAbs;
+        private double _maxAbs;
+        private long _ge05;
+        private long _ge08;
+        private long _leNeg02;
+
+        internal void Add(int both, int left, int right, int documents)
+        {
+            double numerator = (both * (double)documents) - ((double)left * right);
+            double denominator = Math.Sqrt(
+                (double)left * (documents - left) * right * (documents - right));
+
+            if (denominator <= 0)
+                return;
+
+            double r = numerator / denominator;
+            _pairs++;
+            _sum += r;
+            _sumAbs += Math.Abs(r);
+            _maxAbs = Math.Max(_maxAbs, Math.Abs(r));
+
+            if (Math.Abs(r) >= 0.5)
+                _ge05++;
+
+            if (Math.Abs(r) >= 0.8)
+                _ge08++;
+
+            if (r <= -0.2)
+                _leNeg02++;
+        }
+
+        internal string Format(string name)
+        {
+            if (_pairs == 0)
+                return $"{name,-24} {0,10} {0,8:F3} {0,9:F3} {0,9:P1} {0,9:P1} {0,8:P1}";
+
+            return string.Create(
+                CultureInfo.InvariantCulture,
+                $"{name,-24} {_pairs,10} {_sum / _pairs,8:F3} {_sumAbs / _pairs,9:F3} " +
+                $"{(double)_ge05 / _pairs,9:P1} {(double)_ge08 / _pairs,9:P1} {(double)_leNeg02 / _pairs,8:P1}");
+        }
     }
 
     private static string Truncate(string value, int max) =>
@@ -488,6 +648,16 @@ internal static class ClassificationClausesCommand
                     i++;
                     break;
 
+                case "--no-negated-literals":
+                    options.AllowNegatedLiterals = false;
+                    break;
+
+                case "--max-negated-literals" when i + 1 < args.Length
+                    && CommandParsing.TryNonNegativeInt(args[i + 1], out int maxNegatedLiterals):
+                    options.MaxNegatedLiteralsPerClause = maxNegatedLiterals;
+                    i++;
+                    break;
+
                 case "--text" when i + 1 < args.Length
                     && CommandParsing.TryTextMode(args[i + 1], out ClassificationTextMode mode):
                     options.TextMode = mode;
@@ -538,6 +708,10 @@ internal static class ClassificationClausesCommand
         public double ValidationFraction { get; set; } = 0.15;
 
         public ClassificationTextMode TextMode { get; set; } = ClassificationTextMode.SubjectAndBody;
+
+        public bool AllowNegatedLiterals { get; set; } = true;
+
+        public int MaxNegatedLiteralsPerClause { get; set; } = int.MaxValue;
 
         public int[] Seeds { get; set; } = [7];
     }

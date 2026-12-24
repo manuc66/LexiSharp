@@ -298,6 +298,28 @@ public class TsetlinMachineClassifierTests
     }
 
     [Fact]
+    public void DisallowingNegatedLiterals_RemovesThemFromEveryClause()
+    {
+        TsetlinMachineClassifier classifier = Trained(
+            FastOptions() with { AllowNegatedLiterals = false });
+
+        Assert.NotEmpty(classifier.Clauses);
+        Assert.All(classifier.Clauses, clause =>
+            Assert.DoesNotContain(clause.Literals, literal => literal.Negated));
+    }
+
+    [Fact]
+    public void MaxNegatedLiteralsPerClause_CapsEveryClause()
+    {
+        TsetlinMachineClassifier classifier = Trained(
+            FastOptions() with { MaxNegatedLiteralsPerClause = 1 });
+
+        Assert.NotEmpty(classifier.Clauses);
+        Assert.All(classifier.Clauses, clause =>
+            Assert.InRange(clause.Literals.Count(literal => literal.Negated), 0, 1));
+    }
+
+    [Fact]
     public void InvalidOptions_Throw()
     {
         Assert.Throws<ArgumentException>(() => new TsetlinMachineClassifier(
@@ -308,6 +330,8 @@ public class TsetlinMachineClassifierTests
             options: new TsetlinMachineOptions { Epochs = 0 }));
         Assert.Throws<ArgumentException>(() => new TsetlinMachineClassifier(
             options: new TsetlinMachineOptions { Temperature = 0 }));
+        Assert.Throws<ArgumentException>(() => new TsetlinMachineClassifier(
+            options: new TsetlinMachineOptions { MaxNegatedLiteralsPerClause = -1 }));
     }
 
     [Fact]

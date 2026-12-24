@@ -82,8 +82,9 @@ internal static class TsetlinClassificationCommand
                 CultureInfo.InvariantCulture,
                 $"TM config: clauses={options.ClausesPerClass}, epochs={options.Epochs}, margin={options.VoteMargin}, " +
                 $"specificity={options.Specificity}, L={options.MaxClauseLiterals}, " +
-                $"max-features={options.MaxFeatures}, max-ngram={options.MaxNgram}, stopwords={options.RemoveStopWords}, " +
-                $"per-class={options.PerClass}, seeds={string.Join(',', options.Seeds)}")
+                $"max-features={options.MaxFeatures}, negated-literals={options.AllowNegatedLiterals}, " +
+                $"max-negated-lits={options.MaxNegatedLiteralsPerClause}, max-ngram={options.MaxNgram}, " +
+                $"stopwords={options.RemoveStopWords}, per-class={options.PerClass}, seeds={string.Join(',', options.Seeds)}")
             : string.Create(
                 CultureInfo.InvariantCulture,
                 $"FPTM config: clauses={options.ClausesPerClass}, epochs={options.Epochs}, margin={options.VoteMargin}, " +
@@ -153,6 +154,8 @@ internal static class TsetlinClassificationCommand
                     MaxClauseLiterals = options.MaxClauseLiterals,
                     MaxFeatures = options.MaxFeatures,
                     Seed = seed,
+                    AllowNegatedLiterals = options.AllowNegatedLiterals,
+                    MaxNegatedLiteralsPerClause = options.MaxNegatedLiteralsPerClause,
                 });
                 model = tm;
                 var tmWatch = Stopwatch.StartNew();
@@ -460,6 +463,16 @@ internal static class TsetlinClassificationCommand
                     i++;
                     break;
 
+                case "--no-negated-literals":
+                    options.AllowNegatedLiterals = false;
+                    break;
+
+                case "--max-negated-literals" when i + 1 < args.Length
+                    && CommandParsing.TryNonNegativeInt(args[i + 1], out int maxNegatedLiterals):
+                    options.MaxNegatedLiteralsPerClause = maxNegatedLiterals;
+                    i++;
+                    break;
+
                 case "--max-features" when i + 1 < args.Length
                     && CommandParsing.TryPositiveInt(args[i + 1], out int features):
                     options.MaxFeatures = features;
@@ -583,6 +596,10 @@ internal static class TsetlinClassificationCommand
         public bool MarginSpecified { get; set; }
 
         public int MaxFeatures { get; set; } = 512;
+
+        public bool AllowNegatedLiterals { get; set; } = true;
+
+        public int MaxNegatedLiteralsPerClause { get; set; } = int.MaxValue;
 
         public int FeedbackCandidateLimit { get; set; }
 

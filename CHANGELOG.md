@@ -51,6 +51,16 @@
   256 clauses / T=50 / LF=1 read 0.6358 ± 0.0214 over three validation seeds against
   0.6596 ± 0.0137 for 128 / T=14 / LF=1; a minimum document-frequency filter was neutral up to
   5 and degraded at 10–20.
+- **Controlled negation ablation and Linear+TM pair (`classification-clauses`,
+  `classification-pair`, `TsetlinMachineOptions.AllowNegatedLiterals` /
+  `MaxNegatedLiteralsPerClause`).** Disabling negated literals drops TM validation accuracy
+  from 0.6779 (3 seeds) to 0.5724; capping them at 1/2/4 per clause gives 0.5441/0.5413/0.5669,
+  so negative literals carry essential exclusion evidence rather than merely parasitic noise.
+  Activation correlations over validation are near zero across classes (mean r 0.006–0.009;
+  <=0.5% of pairs with |r|>=0.5), while within-class same-polarity clauses have mean r 0.086
+  and 4.2% above 0.5: the literal overlap is not behavioural duplication. Over five seeds the
+  pure Linear+TM pair reads 0.8954 vs Linear 0.8928 (TM right on ~25–31% of Linear errors,
+  but inner-selected blend nets only +0.0026; McNemar p >= 0.26; pair oracle 0.9221).
 - **Clause diagnostics benchmark (`classification-clauses`).** Reports non-empty/empty clauses,
   literal counts and polarity, exact duplication and class literal-set overlap, activation and
   positive/negative matches per document on validation, per-category recall, and coverage of

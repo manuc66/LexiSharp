@@ -40,6 +40,20 @@ public sealed record TsetlinMachineOptions
     /// <summary>Whether to shuffle training examples each epoch. Default: <c>true</c>.</summary>
     public bool Shuffle { get; init; } = true;
 
+    /// <summary>
+    /// Whether negated literals (the feature-is-absent literal) may ever enter a clause during
+    /// training. Default: <c>true</c>. Setting it to <c>false</c> leaves the negation automata
+    /// fixed excluded, so clauses contain only feature-present literals.
+    /// </summary>
+    public bool AllowNegatedLiterals { get; init; } = true;
+
+    /// <summary>
+    /// Maximum number of negated literals a single clause may include during training.
+    /// <see cref="int.MaxValue"/> (default) imposes no cap; <c>0</c> excludes negated literals.
+    /// Must be non-negative. A negated literal already included counts toward the cap.
+    /// </summary>
+    public int MaxNegatedLiteralsPerClause { get; init; } = int.MaxValue;
+
     internal bool IsValid =>
         ClausesPerClass >= 2
         && ClausesPerClass % 2 == 0
@@ -50,5 +64,6 @@ public sealed record TsetlinMachineOptions
         && MaxFeatures >= 1
         && double.IsFinite(Temperature)
         && Temperature > 0
+        && MaxNegatedLiteralsPerClause >= 0
         && Seed >= 0;
 }

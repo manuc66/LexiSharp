@@ -154,6 +154,12 @@ dotnet run --project bench/LexiSharp.Eval -c Release -- classification-memory \
 # validation, and coverage of Linear top positive features; official test never evaluated:
 dotnet run --project bench/LexiSharp.Eval -c Release -- classification-clauses \
   --per-class 0 --seeds 7
+# controlled negation ablation flags on classification-tsetlin (TM engine):
+# --no-negated-literals, --max-negated-literals K
+
+# Pure Linear + TM pair: inner-selected probability blend, outer validation once per seed:
+dotnet run --project bench/LexiSharp.Eval -c Release -- classification-pair \
+  --per-class 0 --seeds 7,11,42,99,123
 ```
 
 - Datasets live under `bench/LexiSharp.Eval/data/<name>/` (gitignored).

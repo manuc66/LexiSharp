@@ -196,7 +196,14 @@ come from relative vote depth. Recall ranges from 0.400 (`talk.politics.misc`) a
 top-10 positive Linear features per category appear in any TM clause for that category (49.5%
 as positive literals; 104/200 and 99/200). The clauses are therefore sparse and logically
 readable, but far from compact discriminative rules: they overlap heavily across classes,
-rely mostly on absence literals, and miss about half of Linear's strongest positive terms.
+rely mostly on absence literals, and miss about half of Linear's strongest positive terms. The
+representation overlap does not translate into behavioral redundancy: binary activation
+correlations over the validation documents are mostly near zero across classes (mean r = 0.006
+same polarity, 0.009 opposite; at most 0.5% of pairs have |r| >= 0.5). Within a class,
+same-polarity clause pairs have mean r = 0.086 and 4.2% with |r| >= 0.5 (2.7% >= 0.8);
+opposite-polarity pairs are slightly negative (mean -0.014) with only 0.2% above |r| 0.5.
+Shared literals thus lead to different document behavior, not wholesale duplicate or cancelling
+clauses.
 
 ### Parameter sensitivity
 
@@ -214,6 +221,38 @@ The defaults sit at or near the local optimum. `C=512` looks slightly better at 
 five seeds it reads 0.7000 ± 0.0081 vs 0.6913 ± 0.0216 for the default `C=256`, but the paired
 direction is mixed (better on 3 seeds, worse on 1, tied on 1), so the default stays `C=256`
 until a paired test supports a change.
+
+### Ablating negated literals
+
+`TsetlinMachineOptions.AllowNegatedLiterals` and `MaxNegatedLiteralsPerClause` control whether
+negated literals can enter a clause during learning; `classification-tsetlin
+--no-negated-literals` / `--max-negated-literals K` exposes them. On validation (seeds 7, 11,
+42; the same-seed default reads 0.6779, five-seed default 0.6913):
+
+| Setting | Accuracy (3 seeds) | Clauses seed 7 | Avg literals | Negated literals |
+|---|---:|---|---:|---:|
+| Default | **0.6779** | 5,103 non-empty | 6.85 | 29,155 (83.4%) |
+| No negated literals | 0.5724 | 5,086 non-empty | 2.44 | 0 |
+| Max 1 negated/clause | 0.5441 | — | — | — |
+| Max 2 negated/clause | 0.5413 | — | — | — |
+| Max 4 negated/clause | 0.5669 | 5,114 non-empty | 5.80 | 17,827 (60.0%) |
+
+Removing or capping negation collapses accuracy by **10–14 points**: negated literals are not
+parasitic noise, they carry essential exclusion evidence. The hypothesis that their dominance
+alone explains the TM's moderate accuracy is not supported; at the same time the policy keeps
+the standard default (`AllowNegatedLiterals=true`, no cap).
+
+### Pure Linear + TM pair
+
+`classification-pair` measures only Linear and the TM: blend mode/weight is selected on an
+inner holdout of the fit split, and the outer validation holdout is read once per seed (official
+test never evaluated). Over five seeds: Linear **0.8928**, TM **0.6913**, pair **0.8954**,
+oracle (one of the two is right) **0.9221**. The TM is right on 24.9–30.9% of Linear's errors
+(45–55 documents per seed), but the inner-selected probability blend fixes only 5–24 of them
+while breaking 2–16 Linear-correct predictions (net +2 to +8 documents, +0.0026 mean); exact
+McNemar Pair vs Linear p = 0.2649/0.8238/0.2682/0.4531/0.8388, never significant. The pair's
+disagreement count is 476–558 documents per seed. Complementarity exists in the oracle, but a
+simple Linear+TM blend does not harvest it.
 
 A stacking experiment (`classification-stacking`) combines Naive Bayes, Linear and the TM with
 a multinomial logistic meta-model over their probabilities. Base predictions on the fit split
@@ -965,7 +1004,8 @@ most of the single tree's gap but does not close it. The command and the pinned 
 ### When the label is the point: the linear model
 
 `LinearClassifier` is multinomial logistic regression over the same `IFeatureSource`, trained with
-AdaGrad and a deterministic shuffle. It has no path, but it sees every feature at once and its
+stochastic AdaGrad and a deterministic shuffle: per-example gradients of softmax cross-entropy
+with an L2 penalty on weights (not biases), as described in the LinearClassifier XML remarks. It has no path, but it sees every feature at once and its
 coefficients are readable through `TopFeatures`. On 20 Newsgroups it reads **0.8085** accuracy /
 **0.8027** macro-F1 against Naive Bayes's **0.7573 / 0.7289**, the forest's **0.6621 / 0.6584**
 and the tree's **0.4457 / 0.4945**. The three are not competitors: the tree explains, the forest

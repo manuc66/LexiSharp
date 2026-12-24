@@ -59,6 +59,9 @@ public sealed class TsetlinMachineClassifier : IExplainableTextClassifier
     private uint[] _state = Array.Empty<uint>();
     private uint[] _feedback = Array.Empty<uint>();
     private bool[] _clauseOutputs = Array.Empty<bool>();
+    private uint[] _allowedLiteralMasks = Array.Empty<uint>();
+    private uint[] _negatedLiteralMasks = Array.Empty<uint>();
+    private int[] _negatedIncluded = Array.Empty<int>();
     private SparseClause[][] _categoryClauses = Array.Empty<SparseClause[]>();
     private bool _trained;
     private SplitMix64 _rng;
@@ -405,6 +408,32 @@ public sealed class TsetlinMachineClassifier : IExplainableTextClassifier
     {
         int clauses = _options.ClausesPerClass;
         _state = new uint[_categories.Length * clauses * _chunks * StateBits];
+        _allowedLiteralMasks = new uint[_chunks];
+        _negatedLiteralMasks = new uint[_chunks];
+        bool allowNegated = _options.AllowNegatedLiterals
+            && _options.MaxNegatedLiteralsPerClause > 0;
+
+        for (int chunk = 0; chunk < _chunks; chunk++)
+        {
+            uint mask = chunk == _chunks - 1 ? _lastMask : uint.MaxValue;
+            uint negated = 0;
+
+            for (int bit = 0; bit < 32; bit++)
+            {
+                int literal = (chunk << 5) + bit;
+
+                if (literal >= _literalCount)
+                    break;
+
+                if (literal >= _featuresById.Length)
+                    negated |= 1u << bit;
+            }
+
+            _negatedLiteralMasks[chunk] = negated & mask;
+            _allowedLiteralMasks[chunk] = (allowNegated ? mask : mask & ~negated) & mask;
+        }
+
+        _negatedIncluded = new int[_categories.Length * clauses];
 
         for (int c = 0; c < _categories.Length; c++)
         {
@@ -462,6 +491,55 @@ public sealed class TsetlinMachineClassifier : IExplainableTextClassifier
 
     private void Increment(int basePos, int chunk, uint active)
     {
+        int cap = _options.AllowNegatedLiterals
+            ? _options.MaxNegatedLiteralsPerClause
+            : 0;
+        int clauseKey = basePos / (_chunks * StateBits);
+
+        if (cap != int.MaxValue && cap > 0 && _negatedIncluded.Length > clauseKey)
+        {
+            uint negatedActive = active & _negatedLiteralMasks[chunk];
+
+            if (negatedActive != 0)
+            {
+                int statePos = basePos + chunk * StateBits;
+                uint lowerAll = uint.MaxValue;
+
+                for (int b = 0; b < StateBits - 1; b++)
+                    lowerAll &= _state[statePos + b];
+
+                uint entering = negatedActive & (~_state[statePos + StateBits - 1]) & lowerAll;
+
+                if (entering != 0)
+                {
+                    int room = _options.MaxNegatedLiteralsPerClause - _negatedIncluded[clauseKey];
+
+                    if (room < 0)
+                        room = 0;
+
+                    int enteringCount = BitOperations.PopCount(entering);
+
+                    if (enteringCount > room)
+                    {
+                        uint kept = 0;
+                        uint remaining = entering;
+
+                        for (int k = 0; k < room && remaining != 0; k++)
+                        {
+                            uint bit = remaining & (~remaining + 1);
+                            kept |= bit;
+                            remaining ^= bit;
+                        }
+
+                        active = (active & ~entering) | kept;
+                        entering = kept;
+                    }
+
+                    _negatedIncluded[clauseKey] += BitOperations.PopCount(entering);
+                }
+            }
+        }
+
         uint carry = active;
 
         for (int b = 0; b < StateBits; b++)
@@ -481,6 +559,26 @@ public sealed class TsetlinMachineClassifier : IExplainableTextClassifier
 
     private void Decrement(int basePos, int chunk, uint active)
     {
+        if (_options.MaxNegatedLiteralsPerClause != int.MaxValue)
+        {
+            int clauseKey = basePos / (_chunks * StateBits);
+            uint negatedActive = active & _negatedLiteralMasks[chunk];
+
+            if (negatedActive != 0 && _negatedIncluded.Length > clauseKey)
+            {
+                int statePos = basePos + chunk * StateBits;
+                uint lowerZero = 0;
+
+                for (int b = 0; b < StateBits - 1; b++)
+                    lowerZero |= _state[statePos + b];
+
+                uint exiting = negatedActive
+                    & _state[statePos + StateBits - 1]
+                    & (~lowerZero);
+                _negatedIncluded[clauseKey] -= BitOperations.PopCount(exiting);
+            }
+        }
+
         uint carry = active;
 
         for (int b = 0; b < StateBits; b++)
@@ -568,10 +666,9 @@ public sealed class TsetlinMachineClassifier : IExplainableTextClassifier
 
                 for (int chunk = 0; chunk < _chunks; chunk++)
                 {
-                    uint active = (~xi[chunk]) & (~IncludedBits(basePos, chunk));
-
-                    if (chunk == _chunks - 1)
-                        active &= _lastMask;
+                    uint active = (~xi[chunk])
+                        & (~IncludedBits(basePos, chunk))
+                        & _allowedLiteralMasks[chunk];
 
                     if (active != 0)
                         Increment(basePos, chunk, active);
@@ -586,38 +683,23 @@ public sealed class TsetlinMachineClassifier : IExplainableTextClassifier
             {
                 for (int chunk = 0; chunk < _chunks; chunk++)
                 {
-                    if (chunk == _chunks - 1)
-                    {
-                        uint trueActive = xi[chunk] & _lastMask;
+                    uint allowed = _allowedLiteralMasks[chunk];
+                    uint trueActive = xi[chunk] & allowed;
 
-                        if (trueActive != 0)
-                            Increment(basePos, chunk, trueActive);
+                    if (trueActive != 0)
+                        Increment(basePos, chunk, trueActive);
 
-                        uint falseActive = (~xi[chunk]) & _feedback[chunk] & _lastMask;
+                    uint falseActive = (~xi[chunk]) & _feedback[chunk] & allowed;
 
-                        if (falseActive != 0)
-                            Decrement(basePos, chunk, falseActive);
-                    }
-                    else
-                    {
-                        if (xi[chunk] != 0)
-                            Increment(basePos, chunk, xi[chunk]);
-
-                        uint falseActive = (~xi[chunk]) & _feedback[chunk];
-
-                        if (falseActive != 0)
-                            Decrement(basePos, chunk, falseActive);
-                    }
+                    if (falseActive != 0)
+                        Decrement(basePos, chunk, falseActive);
                 }
             }
             else
             {
                 for (int chunk = 0; chunk < _chunks; chunk++)
                 {
-                    uint active = _feedback[chunk];
-
-                    if (chunk == _chunks - 1)
-                        active &= _lastMask;
+                    uint active = _feedback[chunk] & _allowedLiteralMasks[chunk];
 
                     if (active != 0)
                         Decrement(basePos, chunk, active);
@@ -695,6 +777,9 @@ public sealed class TsetlinMachineClassifier : IExplainableTextClassifier
         _state = Array.Empty<uint>();
         _feedback = Array.Empty<uint>();
         _clauseOutputs = Array.Empty<bool>();
+        _allowedLiteralMasks = Array.Empty<uint>();
+        _negatedLiteralMasks = Array.Empty<uint>();
+        _negatedIncluded = Array.Empty<int>();
     }
 
     private ClassificationResult[] Rank(uint[] xi, int limit, IReadOnlySet<string>? excludedCategories)
@@ -929,6 +1014,9 @@ public sealed class TsetlinMachineClassifier : IExplainableTextClassifier
         _state = Array.Empty<uint>();
         _feedback = Array.Empty<uint>();
         _clauseOutputs = Array.Empty<bool>();
+        _allowedLiteralMasks = Array.Empty<uint>();
+        _negatedLiteralMasks = Array.Empty<uint>();
+        _negatedIncluded = Array.Empty<int>();
         _categoryClauses = Array.Empty<SparseClause[]>();
         _trained = false;
     }
