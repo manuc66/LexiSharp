@@ -56,6 +56,13 @@
   `potion-base-8M`) reads 0.6847 alone and changes the stacker to 0.9028 ± 0.0016 (mean -0.0011
   vs the lexical stacker; McNemar p = 0.3203/0.0396/0.1619/0.0925/0.1619) even though the
   four-model oracle rises to 0.9610; static word vectors do not help here.
+- **Accuracy/memory benchmark (`classification-memory`).** Compares the linear classifier with a
+  top-k chi-square vocabulary or deterministic feature hashing against the Tsetlin Machine with
+  dense automaton state and a sparse compressed inference representation (only included literals,
+  varint-encoded) at 512–4096 features on validation. The compressed TM reproduces dense
+  predictions exactly and is ~96×–459× smaller (53–89 KiB vs 5–40 MiB), but the TM never reaches
+  0.80 accuracy (0.668–0.688). Linear reaches 0.80 at 1024 top-k features (~195 KiB) and 0.85 at
+  2048 (~389 KiB); hashing reaches 0.80 only at 4096 (~776 KiB) and never 0.85.
 - **`LexiSharp.StaticEmbeddings`, Model2Vec static embeddings in pure managed code.**
   `StaticEmbeddingModel` reads a Model2Vec checkpoint (`model.safetensors` with `F32`, `F16` or
   `I8` embeddings, optional `weights` and `mapping`; `config.json`; `tokenizer.json` or a

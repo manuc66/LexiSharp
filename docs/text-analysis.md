@@ -147,6 +147,30 @@ parity with the reference. A probability-average ensemble of the five seeds read
 `classification-tsetlin` benchmark selects the implementation with `--engine fptm` (default) or
 `--engine tm`; `--test` remains locked until a configuration is frozen on validation.
 
+### Memory versus accuracy
+
+`classification-memory` measures the validation accuracy/memory trade-off at equal feature
+budgets (512, 1024, 2048, 4096) over three seeds. It tests the linear classifier with a top-k
+chi-square vocabulary and with deterministic feature hashing, plus the Tsetlin Machine with its
+dense automaton state and with a sparse compressed inference representation that stores only
+the included literals of each clause (varint-encoded, after training). The compressed
+representation reproduces the dense predictions exactly on every seed and budget.
+
+| Features | Linear top-k acc (size) | Linear hash acc (size) | TM acc | TM dense | TM compressed |
+|---:|---:|---:|---:|---:|---:|
+| 512 | 0.7670 ± 0.0024 (97.8 KiB) | 0.5889 ± 0.0024 (97.1 KiB) | 0.6779 ± 0.0157 | 5.01 MiB | 53.3 KiB |
+| 1024 | **0.8197 ± 0.0010 (194.9 KiB)** | 0.7122 ± 0.0035 (193.6 KiB) | 0.6818 ± 0.0204 | 10.01 MiB | 62.9 KiB |
+| 2048 | **0.8507 ± 0.0030 (388.9 KiB)** | 0.7937 ± 0.0057 (387.6 KiB) | 0.6883 ± 0.0118 | 20.03 MiB | 74.4 KiB |
+| 4096 | 0.8751 ± 0.0031 (777.1 KiB) | 0.8252 ± 0.0057 (775.6 KiB) | 0.6682 ± 0.0016 | 40.06 MiB | 89.3 KiB |
+
+The Tsetlin Machine never reaches 0.80, even at 40 MiB dense or 4096 features; its compressed
+model is **96× to 459× smaller** than the dense state (about 6–7 included literals per non-empty
+clause), but compression buys deployment memory, not accuracy. Linear reaches 0.80 at 1024
+features (~195 KiB) and 0.85 at 2048 features (~389 KiB) with top-k selection; hashing only
+reaches 0.80 at 4096 features (~776 KiB) and never 0.85. For a 0.80/0.85 target this corpus
+therefore needs between ~0.2 MiB and ~0.4 MiB of linear-model state; the Tsetlin model needs
+less memory at deployment but cannot reach those accuracies.
+
 A stacking experiment (`classification-stacking`) combines Naive Bayes, Linear and the TM with
 a multinomial logistic meta-model over their probabilities. Base predictions on the fit split
 are produced out-of-fold (3 folds), meta hyperparameters (raw vs log probabilities, L2) are

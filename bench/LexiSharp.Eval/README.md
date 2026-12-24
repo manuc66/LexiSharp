@@ -143,6 +143,12 @@ dotnet run --project bench/LexiSharp.Eval -c Release -- classification-stacking 
   --per-class 0 --seeds 7,11,42,99,123
 dotnet run --project bench/LexiSharp.Eval -c Release -- classification-stacking \
   --per-class 0 --seeds 7,11,42,99,123 --embedding-model /path/to/potion-base-8M
+
+# Accuracy/memory curve on validation: linear with top-k chi-square vocabulary or
+# deterministic feature hashing, and the Tsetlin Machine dense state plus a sparse
+# (included literals only) compressed inference representation; official test never evaluated:
+dotnet run --project bench/LexiSharp.Eval -c Release -- classification-memory \
+  --per-class 0 --feature-counts 512,1024,2048,4096 --seeds 7,11,42
 ```
 
 - Datasets live under `bench/LexiSharp.Eval/data/<name>/` (gitignored).
