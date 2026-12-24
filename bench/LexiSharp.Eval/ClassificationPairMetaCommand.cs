@@ -73,18 +73,35 @@ internal static class ClassificationPairMetaCommand
             groupAggregates[g] = new GroupAggregate();
         var fixesByCategory = new Dictionary<string, int>(StringComparer.Ordinal);
         var breaksByCategory = new Dictionary<string, int>(StringComparer.Ordinal);
+        var categoryDocuments = new int[categories.Length];
+        var categoryLinearCorrect = new int[categories.Length];
+        var categoryMetaCorrect = new int[categories.Length];
         int significantWins = 0;
+        bool verificationFailed = false;
+
+        var fitIds = new HashSet<string>(outer.Fit.Select(document => document.Id), StringComparer.Ordinal);
+        int fitValidationIdCollisions = outer.Validation.Count(document => fitIds.Contains(document.Id));
+
+        if (fitValidationIdCollisions != 0)
+            verificationFailed = true;
 
         foreach (int seed in options.Seeds)
         {
             var watch = Stopwatch.StartNew();
-            (double[][] linearOof, double[][] tmOof) = ComputeOutOfFold(
+            (double[][] linearOof, double[][] tmOof, OofAudit oofAudit) = ComputeOutOfFold(
                 outer.Fit,
                 options.Folds,
                 seed,
                 categoryIndex,
                 categories.Length);
             long oofMs = watch.ElapsedMilliseconds;
+
+            if (oofAudit.IndexOverlap != 0
+                || oofAudit.IdCollisions != 0
+                || oofAudit.MissingPredictions != 0)
+            {
+                verificationFailed = true;
+            }
 
             MetaConfig config = TuneMeta(
                 outer.Fit,
@@ -120,6 +137,36 @@ internal static class ClassificationPairMetaCommand
 
             bool[] linearMask = CorrectMask(linearScores, outer.Validation, categoryIndex);
             bool[] tmMask = CorrectMask(tmScores, outer.Validation, categoryIndex);
+            bool[] alwaysTmMask = DisagreementRuleMask(
+                linearScores,
+                tmScores,
+                outer.Validation,
+                categoryIndex,
+                DisagreementRule.AlwaysTm);
+            bool[] higherConfidenceMask = DisagreementRuleMask(
+                linearScores,
+                tmScores,
+                outer.Validation,
+                categoryIndex,
+                DisagreementRule.HigherConfidence);
+            bool[] higherMarginMask = DisagreementRuleMask(
+                linearScores,
+                tmScores,
+                outer.Validation,
+                categoryIndex,
+                DisagreementRule.HigherMargin);
+            ReplayAudit replay = VerifyReplay(
+                linear,
+                tm,
+                linearScores,
+                tmScores,
+                outer.Validation,
+                categoryIndex,
+                categories.Length);
+
+            if (!replay.LinearExact || !replay.TmExact)
+                verificationFailed = true;
+
             (int better, int worse, double pValue) = McNemar(linearMask, metaMask);
 
             if (better > worse && pValue < 0.05)
@@ -153,6 +200,14 @@ internal static class ClassificationPairMetaCommand
                     groupMetaCorrect[group]++;
 
                 string actual = outer.Validation[i].Category;
+                int actualIndex = categoryIndex[actual];
+                categoryDocuments[actualIndex]++;
+
+                if (lr)
+                    categoryLinearCorrect[actualIndex]++;
+
+                if (metaMask[i])
+                    categoryMetaCorrect[actualIndex]++;
 
                 if (group == 2)
                 {
@@ -175,6 +230,20 @@ internal static class ClassificationPairMetaCommand
                 $"seed {seed}: Linear {linearCorrect / count:F4} | TM {tmCorrect / count:F4} | " +
                 $"Meta({featureDetail}, L2={config.L2:G}) {metaCorrect / count:F4} | Oracle {oracleCorrect / count:F4}; " +
                 $"McNemar Meta vs Linear better={better} worse={worse} p={pValue:0.0000}; oof {oofMs} ms, total {watch.ElapsedMilliseconds} ms"));
+            Console.WriteLine(string.Create(
+                CultureInfo.InvariantCulture,
+                $"  simple rules: disagree->TM {CountTrue(alwaysTmMask) / count:F4}, higher-conf {CountTrue(higherConfidenceMask) / count:F4}, " +
+                $"higher-margin {CountTrue(higherMarginMask) / count:F4}; " +
+                $"delta Meta-Linear={metaCorrect - linearCorrect:+0;-0;0} docs"));
+            Console.WriteLine(string.Create(
+                CultureInfo.InvariantCulture,
+                $"  OOF audit: folds={oofAudit.Folds} docs={oofAudit.Documents} indexOverlap={oofAudit.IndexOverlap} " +
+                $"idCollisions={oofAudit.IdCollisions} missingPredictions={oofAudit.MissingPredictions} " +
+                $"foldSizes={string.Join(',', oofAudit.FoldSizes)}; fit/validation ID overlap={fitValidationIdCollisions}"));
+            Console.WriteLine(string.Create(
+                CultureInfo.InvariantCulture,
+                $"  replay after save/load: Linear exact={replay.LinearExact} ({replay.LinearMismatches} mismatches), " +
+                $"TM exact={replay.TmExact} ({replay.TmMismatches} mismatches); serialized Linear={replay.LinearBytes} B TM={replay.TmBytes} B"));
 
             string[] groupNames = ["both-right", "Linear-only", "TM-only", "both-wrong"];
             for (int g = 0; g < 4; g++)
@@ -189,15 +258,41 @@ internal static class ClassificationPairMetaCommand
             rows.Add(new PairMetaRow("Linear", linearCorrect / count, string.Empty));
             rows.Add(new PairMetaRow("TM", tmCorrect / count, string.Empty));
             rows.Add(new PairMetaRow("Meta", metaCorrect / count, $"{featureDetail}, L2={config.L2:G}"));
+            rows.Add(new PairMetaRow("DisagreeTM", CountTrue(alwaysTmMask) / count, "disagree->TM"));
+            rows.Add(new PairMetaRow("HigherConf", CountTrue(higherConfidenceMask) / count, "disagree->higher top1"));
+            rows.Add(new PairMetaRow("HigherMargin", CountTrue(higherMarginMask) / count, "disagree->larger margin"));
             rows.Add(new PairMetaRow("Oracle", oracleCorrect / count, string.Empty));
         }
 
         Console.WriteLine();
         PrintSummary(rows, groupAggregates, fixesByCategory, breaksByCategory, options.Seeds.Length);
+        Console.WriteLine();
+        Console.WriteLine("Per-category Linear vs Meta accuracy (cumulative across seeds, sorted by Meta-Linear delta):");
+        Console.WriteLine($"{"category",-24} {"docs",6} {"Linear",7} {"Meta",7} {"deltaDocs",9} {"deltaPt",9}");
+        Console.WriteLine(new string('-', 70));
+
+        foreach (var item in Enumerable.Range(0, categories.Length)
+                     .Select(index => (
+                         Category: categories[index],
+                         Docs: categoryDocuments[index],
+                         Linear: categoryLinearCorrect[index],
+                         Meta: categoryMetaCorrect[index]))
+                     .OrderBy(item => item.Meta - item.Linear)
+                     .ThenBy(item => item.Category, StringComparer.Ordinal))
+        {
+            double linearRate = item.Docs == 0 ? 0 : (double)item.Linear / item.Docs;
+            double metaRate = item.Docs == 0 ? 0 : (double)item.Meta / item.Docs;
+            Console.WriteLine(string.Create(
+                CultureInfo.InvariantCulture,
+                $"{item.Category,-24} {item.Docs,6} {linearRate,7:F4} {metaRate,7:F4} " +
+                $"{item.Meta - item.Linear,+9} {(metaRate - linearRate) * 100,+9:F2}"));
+        }
+
         Console.WriteLine(string.Create(
             CultureInfo.InvariantCulture,
             $"Exact McNemar Meta vs Linear significant wins: {significantWins}/{options.Seeds.Length} seed(s); no official test evaluation."));
-        return 0;
+        Console.WriteLine($"Verification failed: {verificationFailed}");
+        return verificationFailed ? 2 : 0;
     }
 
     private static void PrintSummary(
@@ -210,7 +305,7 @@ internal static class ClassificationPairMetaCommand
         Console.WriteLine($"{"mode",-8} {"mean acc",10} {"detail",18}");
         Console.WriteLine(new string('-', 40));
 
-        foreach (string name in new[] { "Linear", "TM", "Meta", "Oracle" })
+        foreach (string name in new[] { "Linear", "TM", "Meta", "DisagreeTM", "HigherConf", "HigherMargin", "Oracle" })
         {
             List<PairMetaRow> group = rows.Where(row => row.Name == name).ToList();
             double accuracy = group.Average(row => row.Accuracy);
@@ -245,7 +340,7 @@ internal static class ClassificationPairMetaCommand
             .Take(5)
             .Select(pair => $"{pair.Key}={pair.Value}"));
 
-    private static (double[][] Linear, double[][] Tm) ComputeOutOfFold(
+    private static (double[][] Linear, double[][] Tm, OofAudit Audit) ComputeOutOfFold(
         IReadOnlyList<ClassificationDocument> fit,
         int folds,
         int seed,
@@ -255,12 +350,17 @@ internal static class ClassificationPairMetaCommand
         int[] foldOf = StratifiedFolds(fit, folds);
         var linearResult = new double[fit.Count][];
         var tmResult = new double[fit.Count][];
+        int indexOverlap = 0;
+        int idCollisions = 0;
+        var foldSizes = new int[folds];
 
         for (int fold = 0; fold < folds; fold++)
         {
             var foldTrain = new List<SearchDocument>();
             var foldEval = new List<ClassificationDocument>();
             var foldEvalIndices = new List<int>();
+            var trainIndices = new HashSet<int>();
+            var trainIds = new HashSet<string>(StringComparer.Ordinal);
 
             for (int i = 0; i < fit.Count; i++)
             {
@@ -272,14 +372,26 @@ internal static class ClassificationPairMetaCommand
                 else
                 {
                     foldTrain.Add(ToDocument(fit[i]));
+                    trainIndices.Add(i);
+                    trainIds.Add(fit[i].Id);
                 }
+            }
+
+            foldSizes[fold] = foldEval.Count;
+
+            foreach (int index in foldEvalIndices)
+            {
+                if (trainIndices.Contains(index))
+                    indexOverlap++;
+
+                if (trainIds.Contains(fit[index].Id))
+                    idCollisions++;
             }
 
             if (foldEval.Count == 0)
                 continue;
 
-            var linear = new LinearClassifier(
-                options: new LinearClassifierOptions { Seed = seed });
+            var linear = new LinearClassifier(options: new LinearClassifierOptions { Seed = seed });
             linear.Train(foldTrain);
             double[][] linearScores = PredictAll(linear, foldEval, categoryIndex, categoryCount);
 
@@ -296,7 +408,16 @@ internal static class ClassificationPairMetaCommand
             }
         }
 
-        return (linearResult, tmResult);
+        int missing = 0;
+
+        for (int i = 0; i < fit.Count; i++)
+        {
+            if (linearResult[i] is null || tmResult[i] is null)
+                missing++;
+        }
+
+        var audit = new OofAudit(folds, fit.Count, indexOverlap, idCollisions, missing, foldSizes);
+        return (linearResult, tmResult, audit);
     }
 
     private static MetaConfig TuneMeta(
@@ -734,6 +855,156 @@ internal static class ClassificationPairMetaCommand
 
         public int[] Seeds { get; set; } = DefaultSeeds;
     }
+
+    private enum DisagreementRule
+    {
+        AlwaysTm,
+        HigherConfidence,
+        HigherMargin,
+    }
+
+    private static bool[] DisagreementRuleMask(
+        double[][] linearScores,
+        double[][] tmScores,
+        IReadOnlyList<ClassificationDocument> documents,
+        Dictionary<string, int> categoryIndex,
+        DisagreementRule rule)
+    {
+        var mask = new bool[documents.Count];
+
+        for (int i = 0; i < documents.Count; i++)
+        {
+            int linearBest = ArgMax(linearScores[i]);
+            int tmBest = ArgMax(tmScores[i]);
+            int chosen;
+
+            if (linearBest == tmBest)
+            {
+                chosen = linearBest;
+            }
+            else
+            {
+                chosen = rule switch
+                {
+                    DisagreementRule.AlwaysTm => tmBest,
+                    DisagreementRule.HigherConfidence => linearScores[i][linearBest] >= tmScores[i][tmBest]
+                        ? linearBest
+                        : tmBest,
+                    DisagreementRule.HigherMargin => TopMargin(linearScores[i]) >= TopMargin(tmScores[i])
+                        ? linearBest
+                        : tmBest,
+                    _ => linearBest,
+                };
+            }
+
+            mask[i] = chosen == categoryIndex[documents[i].Category];
+        }
+
+        return mask;
+    }
+
+    private static double TopMargin(double[] scores)
+    {
+        double top1 = double.NegativeInfinity;
+        double top2 = double.NegativeInfinity;
+
+        foreach (double score in scores)
+        {
+            if (score > top1)
+            {
+                top2 = top1;
+                top1 = score;
+            }
+            else if (score > top2)
+            {
+                top2 = score;
+            }
+        }
+
+        return top1 - top2;
+    }
+
+    private static ReplayAudit VerifyReplay(
+        LinearClassifier linear,
+        TsetlinMachineClassifier tm,
+        double[][] expectedLinear,
+        double[][] expectedTm,
+        IReadOnlyList<ClassificationDocument> documents,
+        Dictionary<string, int> categoryIndex,
+        int categoryCount)
+    {
+        using var linearStream = new MemoryStream();
+        ClassificationModelSerializer.Save(linear, linearStream);
+        linearStream.Position = 0;
+        var loadedLinear = ClassificationModelSerializer.LoadLinear(linearStream);
+        double[][] replayLinear = PredictAll(loadedLinear, documents, categoryIndex, categoryCount);
+
+        using var tmStream = new MemoryStream();
+        ClassificationModelSerializer.Save(tm, tmStream);
+        tmStream.Position = 0;
+        var loadedTm = ClassificationModelSerializer.LoadTsetlinMachine(tmStream);
+        double[][] replayTm = PredictAll(loadedTm, documents, categoryIndex, categoryCount);
+
+        return new ReplayAudit(
+            Matches(expectedLinear, replayLinear),
+            CountMismatches(expectedLinear, replayLinear),
+            linearStream.Length,
+            Matches(expectedTm, replayTm),
+            CountMismatches(expectedTm, replayTm),
+            tmStream.Length);
+    }
+
+    private static bool Matches(double[][] left, double[][] right)
+    {
+        if (left.Length != right.Length)
+            return false;
+
+        for (int i = 0; i < left.Length; i++)
+        {
+            if (left[i].Length != right[i].Length)
+                return false;
+
+            for (int c = 0; c < left[i].Length; c++)
+            {
+                if (left[i][c] != right[i][c])
+                    return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static int CountMismatches(double[][] left, double[][] right)
+    {
+        int mismatches = 0;
+
+        for (int i = 0; i < Math.Min(left.Length, right.Length); i++)
+        {
+            for (int c = 0; c < Math.Min(left[i].Length, right[i].Length); c++)
+            {
+                if (left[i][c] != right[i][c])
+                    mismatches++;
+            }
+        }
+
+        return mismatches;
+    }
+
+    private sealed record OofAudit(
+        int Folds,
+        int Documents,
+        int IndexOverlap,
+        int IdCollisions,
+        int MissingPredictions,
+        int[] FoldSizes);
+
+    private sealed record ReplayAudit(
+        bool LinearExact,
+        int LinearMismatches,
+        long LinearBytes,
+        bool TmExact,
+        int TmMismatches,
+        long TmBytes);
 
     private sealed record MetaConfig(bool IncludeRawProbabilities, double L2);
 

@@ -282,6 +282,32 @@ does not capture. The rich meta-model is another negative result: the complement
 but the next useful step is calibration/conditional gating (per-category or confidence-aware),
 not a larger global logistic layer.
 
+The same command now also prints the verification controls the meta-model needs. The simple
+disagreement rules are far below the meta-model and Linear: on five seeds, choosing TM whenever
+the two models disagree reads **0.6913**, choosing the higher-confidence model reads **0.8378**
+and the higher-margin model **0.8374**. The rich meta's 0.8919 does not show that its extra
+features learn a useful complementarity rule; it mostly stays near Linear. Per-category deltas
+aggregated over five seeds show that the small global loss hides opposite category effects:
+worst are `comp.sys.ibm.pc.hardware` -13 docs (-2.92 pt) and `comp.graphics` -7 (-1.59 pt);
+best are `talk.religion.misc` +15 (+5.26 pt), `talk.politics.misc` +5 (+1.43 pt) and
+`comp.os.ms-windows.misc` +4 (+0.91 pt).
+
+OOF integrity is checked on every seed: the 9,603 fit documents partition into folds
+3,207/3,202/3,194, with **zero index overlap**, **zero document-ID collisions** between train
+and evaluation, **zero missing predictions**, and zero fit/validation ID overlap. Each fold
+constructs fresh `LinearClassifier` and `TsetlinMachineClassifier` instances and passes only
+that fold's training documents to `Train`, so vocabulary, chi-square selection and vector
+scaler are fitted per fold and never see the held-out fold or the outer validation documents.
+Serialization replay is also exact on all 1,697 outer-validation documents on every seed: after
+`Save` then `Load`, Linear and Tsetlin Machine predictions and probabilities have **zero
+mismatches** (serialized sizes: Linear 9,366,023 B, TM 58–59 KB). `classification-pair-meta`
+returns a non-zero exit code if any audit fails.
+
+A preliminary run of `classification-conditional-gate` on the 300-document fast split
+(seed 7) gave CatGate raw 0.8200 vs Linear 0.8233; calibrated CatGate 0.8333 (p = 0.6291);
+confidence/margin gates left accuracy at 0.8233. This is not a result to carry forward yet;
+the full 5-seed validation run is deferred until the audits above are accepted.
+
 A stacking experiment (`classification-stacking`) combines Naive Bayes, Linear and the TM with
 a multinomial logistic meta-model over their probabilities. Base predictions on the fit split
 are produced out-of-fold (3 folds), meta hyperparameters (raw vs log probabilities, L2) are

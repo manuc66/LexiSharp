@@ -51,6 +51,15 @@
   256 clauses / T=50 / LF=1 read 0.6358 ± 0.0214 over three validation seeds against
   0.6596 ± 0.0137 for 128 / T=14 / LF=1; a minimum document-frequency filter was neutral up to
   5 and degraded at 10–20.
+- **Verification controls for Linear+TM (`classification-pair-meta`).** Adds simple disagreement
+  rules (choose TM / higher confidence / higher margin), per-category Meta-vs-Linear deltas, an
+  OOF audit (fold partition, train/eval ID collisions, missing predictions, fit/validation ID
+  overlap) and an exact save/load prediction replay check; exits non-zero if an audit fails.
+  Five-seed results: simple disagreement rules read 0.6913 (TM) / 0.8378 (higher confidence) /
+  0.8374 (higher margin) vs Meta 0.8919 and Linear 0.8928; per-category deltas range from -2.92
+  pt (`comp.sys.ibm.pc.hardware`) to +5.26 pt (`talk.religion.misc`); OOF audits have zero
+  overlap/collisions/missing predictions on every seed; save/load replay has zero probability
+  mismatches for both models.
 - **Rich Linear+TM meta-model and error matrix (`classification-pair-meta`).** Trains a
   regularized logistic meta-model on 3-fold OOF Linear/TM log-probabilities, raw probabilities,
   margins, entropy, confidence and disagreement, tuned on a stratified split of OOF, and prints
