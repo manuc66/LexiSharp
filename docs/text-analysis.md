@@ -346,7 +346,11 @@ Three results are kept separate: (1) **Linear vs TM** — Linear is clearly stro
 (0.8928 vs 0.6913 validation, ~9.4 MB vs ~58 KB serialized); (2) **sparse TM compression** —
 a successful technical contribution (dense 5–40 MiB to 57–118 KiB sparse, exact predictions
 verified); (3) **Linear + TM gate** — no demonstrated gain and insufficient generalization
-(oracle +2.7 to +3.2 pt, measured gate ~0).
+(oracle +2.7 to +3.2 pt, measured gate ~0). The 9.4 MB / 58 KB serialized ratio alone does not
+prove TM is the best small-budget compromise: Linear was not pruned or quantized to ~58 KB.
+The memory/accuracy curve is the controlled comparison: Linear top-k at 512 features is
+97.8 KiB for 0.7670 ± 0.0024, while TM at 512 features is ~57 KiB for 0.6779 ± 0.0157; the
+ratio shows compression, not a small-budget accuracy win.
 
 The fast `--per-class 100` split (1,700 fit / 300 validation, 15 documents per category)
 disagrees sharply with the full split and is not used for conclusions: over seeds 7 and 11
