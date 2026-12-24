@@ -58,7 +58,9 @@
   potential on outer disagreements is +45 to +55 documents (`c`), while always-TM net is
   -298 to -390 (`c-b`). The OOF-selected gate has OOF CV precision 0.496-0.567 but outer
   precision 0.319-0.456 at 7.8-13.8% coverage; net outer gains -3/-5/+7/+4/-4 docs, mean accuracy
-  0.8926 vs Linear 0.8928 (McNemar p >= 0.37, 0/5 significant). Stop rule fails: keep Linear.
+  0.8926 vs Linear 0.8928 (McNemar p >= 0.37, 0/5 significant). Stop rule fails: no gain
+  demonstrated with these features; keep Linear. The validation split is now a development set;
+  the official test stays reserved for one final frozen-configuration read.
 - **Verification controls for Linear+TM (`classification-pair-meta`).** Adds simple disagreement
   rules (choose TM / higher confidence / higher margin), per-category Meta-vs-Linear deltas, an
   OOF audit (fold partition, train/eval ID collisions, missing predictions, fit/validation ID
@@ -75,8 +77,9 @@
   (seed 7 0.8963 vs 0.8951, p = 0.9007; none significant). The matrix shows why: meta catches
   48.6% of the 249 TM-only cases (TM confidence 0.873 vs Linear 0.611) while breaking 8.4% of the
   1,958 Linear-only cases; the TM is also overconfident in the 661 both-wrong cases (0.724
-  mean confidence, 6.6% meta correct). Complementarity is real but a global logistic layer on
-  these features does not harvest it; per-category/confidence-aware gating is the next step.
+  mean confidence, 6.6% meta correct). No gain is demonstrated with these features; later
+  gating experiments also failed to harvest the oracle complementarity, so Linear remains the
+  reference and TM stays an experimental standalone model.
 - **Controlled negation ablation and Linear+TM pair (`classification-clauses`,
   `classification-pair`, `TsetlinMachineOptions.AllowNegatedLiterals` /
   `MaxNegatedLiteralsPerClause`).** Disabling negated literals drops TM validation accuracy

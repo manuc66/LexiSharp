@@ -300,7 +300,13 @@ internal static class ClassificationDisagreementGateCommand
             CultureInfo.InvariantCulture,
             $"Gate gain vs Linear: {meanGain:+0.0000;-0.0000;0.0000} ± {sdGain:F4} (t95 CI [{meanGain - ciGain:+0.0000;-0.0000;0.0000}, {meanGain + ciGain:+0.0000;-0.0000;0.0000}]); " +
             $"net docs {meanNet:+0.0;-0.0;0.0} ± {sdNet:F1} (CI [{meanNet - ciNet:+0.0;-0.0;0.0}, {meanNet + ciNet:+0.0;-0.0;0.0}])"));
+        double pairedMaskGain = MeanMaskGain(gateMasks, linearMasks);
         (double ciLow, double ciHigh) = BootstrapMeanGain(gateMasks, linearMasks, replicates: 2000);
+        Console.WriteLine(string.Create(
+            CultureInfo.InvariantCulture,
+            $"Bootstrap check: {gateMasks.Count} seed(s) x {gateMasks[0].Length} documents paired by document index; " +
+            $"mask mean gain={pairedMaskGain:+0.0000;-0.0000;0.0000} vs seed mean={meanGain:+0.0000;-0.0000;0.0000} " +
+            $"(delta={Math.Abs(pairedMaskGain - meanGain):E2})"));
         bool passStoppingRule = meanGain >= 0.003 && ciLow > 0;
         Console.WriteLine(string.Create(
             CultureInfo.InvariantCulture,
@@ -328,6 +334,31 @@ internal static class ClassificationDisagreementGateCommand
         }
     }
 
+    private static double MeanMaskGain(List<bool[]> gateMasks, List<bool[]> linearMasks)
+    {
+        if (gateMasks.Count == 0 || gateMasks.Count != linearMasks.Count)
+            return 0;
+
+        int documents = gateMasks[0].Length;
+        double total = 0;
+
+        for (int s = 0; s < gateMasks.Count; s++)
+        {
+            if (gateMasks[s].Length != documents || linearMasks[s].Length != documents)
+                throw new InvalidOperationException("Gate and Linear masks are not paired on the same documents.");
+
+            for (int d = 0; d < documents; d++)
+            {
+                if (gateMasks[s][d] && !linearMasks[s][d])
+                    total += 1.0;
+                else if (!gateMasks[s][d] && linearMasks[s][d])
+                    total -= 1.0;
+            }
+        }
+
+        return total / (documents * gateMasks.Count);
+    }
+
     private static (double Low, double High) BootstrapMeanGain(
         List<bool[]> gateMasks,
         List<bool[]> linearMasks,
@@ -339,6 +370,15 @@ internal static class ClassificationDisagreementGateCommand
             return (0, 0);
 
         int documents = gateMasks[0].Length;
+
+        if (gateMasks.Count != linearMasks.Count)
+            throw new InvalidOperationException("Gate and Linear masks are not paired by seed.");
+
+        for (int s = 0; s < seedCount; s++)
+        {
+            if (gateMasks[s].Length != documents || linearMasks[s].Length != documents)
+                throw new InvalidOperationException("Gate and Linear masks are not paired on the same documents.");
+        }
         var random = new Random(12345);
         var samples = new double[replicates];
 

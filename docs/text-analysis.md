@@ -278,9 +278,9 @@ confidence is not a reliable gate. On seed 7 the TM fixes are concentrated in
 `comp.os.ms-windows.misc` (12), `talk.religion.misc` (7) and `sci.electronics` (6), while its
 breaks are concentrated in `comp.graphics` (37), `talk.politics.misc` (37) and `comp.windows.x`
 (32): conditional reliability differs by category, which a global probability/logit meta-model
-does not capture. The rich meta-model is another negative result: the complementarity is real,
-but the next useful step is calibration/conditional gating (per-category or confidence-aware),
-not a larger global logistic layer.
+does not capture. The rich meta-model is another negative result: **no gain is demonstrated
+with these features** against Linear. This is not a claim that no exploitability exists: the
+oracle keeps a +2.7 to +3.2 pt potential, and calibration/conditional gating were tested next.
 
 The same command now also prints the verification controls the meta-model needs. The simple
 disagreement rule accuracies are **overall accuracies over all validation documents**, not
@@ -331,7 +331,14 @@ reference) at 7.8–13.8% coverage. Per seed outer corrections/regressions are 2
 pre-written stopping rule (mean gain >= +0.003 with a 95% grouped-bootstrap interval above
 zero), the gate **fails: stop and keep Linear alone** for this pair. OOF temperatures show the
 TM is strongly overconfident (T ≈ 3.6–3.9) and Linear already close to calibrated (T ≈ 1.07);
-calibration of features does not rescue outer transfer.
+calibration of features does not rescue outer transfer. The bootstrap resamples document
+indices, keeping the five seed predictions for the same document together, and checks that the
+mask-derived mean gain equals the seed-mean gain on exactly the same documents. Because this
+validation split has now guided several decisions (rich meta, gate features, stop), it is a
+**development set**; the official test remains reserved for a single evaluation of a frozen
+configuration. The documented conclusion is narrower than "TM cannot complement Linear":
+with this representation, training procedure and gate, the selection signal did not
+generalize; the gate track is closed and Linear remains the reference.
 
 A stacking experiment (`classification-stacking`) combines Naive Bayes, Linear and the TM with
 a multinomial logistic meta-model over their probabilities. Base predictions on the fit split
