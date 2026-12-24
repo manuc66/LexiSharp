@@ -199,6 +199,13 @@ internal static class ClassificationDisagreementGateCommand
             if (better > worse && pValue < 0.05)
                 significantWins++;
 
+            int actualNet = CountTrue(gateMask) - CountTrue(linearMask);
+            int declaredNet = outerCorrections - outerRegressions;
+            bool pairedNetConsistent = actualNet == declaredNet;
+
+            if (!pairedNetConsistent)
+                verificationFailed = true;
+
             gateMasks.Add(gateMask);
             linearMasks.Add(linearMask);
 
@@ -243,7 +250,8 @@ internal static class ClassificationDisagreementGateCommand
             Console.WriteLine(string.Create(
                 CultureInfo.InvariantCulture,
                 $"  OOF audit: docs={audit.Documents}, indexOverlap={audit.IndexOverlap}, idCollisions={audit.IdCollisions}, " +
-                $"missing={audit.MissingPredictions}, foldSizes={string.Join(',', audit.FoldSizes)}"));
+                $"missing={audit.MissingPredictions}, foldSizes={string.Join(',', audit.FoldSizes)}; " +
+                $"gate pairing: mask net={actualNet}, declared net={declaredNet}, consistent={pairedNetConsistent}"));
 
             rows.Add(new DisagreementGateRow("Linear", linearAccuracy, string.Empty));
             rows.Add(new DisagreementGateRow("TM", tmAccuracy, string.Empty));

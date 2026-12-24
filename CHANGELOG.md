@@ -60,7 +60,10 @@
   precision 0.319-0.456 at 7.8-13.8% coverage; net outer gains -3/-5/+7/+4/-4 docs, mean accuracy
   0.8926 vs Linear 0.8928 (McNemar p >= 0.37, 0/5 significant). Stop rule fails: no gain
   demonstrated with these features; keep Linear. The validation split is now a development set;
-  the official test stays reserved for one final frozen-configuration read.
+  the official test stays reserved for one final frozen-configuration read. The `--per-class
+  100` fast split gives -0.0483 (-29 docs over 2 seeds x 300), explained by much weaker base
+  models, a 46.5% discordant outer rate and a large OOF-to-outer selection shift; the pairing
+  audit (`mask net == corrections - regressions`) is consistent, so it is not a gate bug.
 - **Verification controls for Linear+TM (`classification-pair-meta`).** Adds simple disagreement
   rules (choose TM / higher confidence / higher margin), per-category Meta-vs-Linear deltas, an
   OOF audit (fold partition, train/eval ID collisions, missing predictions, fit/validation ID

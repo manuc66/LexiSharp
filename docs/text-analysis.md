@@ -340,6 +340,17 @@ configuration. The documented conclusion is narrower than "TM cannot complement 
 with this representation, training procedure and gate, the selection signal did not
 generalize; the gate track is closed and Linear remains the reference.
 
+The fast `--per-class 100` split (1,700 fit / 300 validation, 15 documents per category)
+disagrees sharply with the full split and is not used for conclusions: over seeds 7 and 11
+the gate gain is -0.0483 = **-29 net documents over 600** (-14 and -15 per seed). The pair
+audit confirms this is not a pairing bug: mask net equals declared `corrections - regressions`
+(-14/-15), and the target is computed on the same documents. It is a small-split/transfer
+effect: base models are much weaker (Linear 0.8050, TM 0.5567 vs 0.8928/0.6913 on full),
+discordant docs are 46.5% of outer validation (vs 31.1% full), and the gate threshold fitted
+on OOF CV selects only 8–10% of OOF discordants but 34–43% of outer discordants, with
+precision 0.16–0.17. On the full split the OOF/outer coverage shift is small (6–11% to
+7.8–13.8%) and the gate result is the near-zero reported above.
+
 A stacking experiment (`classification-stacking`) combines Naive Bayes, Linear and the TM with
 a multinomial logistic meta-model over their probabilities. Base predictions on the fit split
 are produced out-of-fold (3 folds), meta hyperparameters (raw vs log probabilities, L2) are
