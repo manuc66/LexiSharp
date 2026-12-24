@@ -254,6 +254,34 @@ McNemar Pair vs Linear p = 0.2649/0.8238/0.2682/0.4531/0.8388, never significant
 disagreement count is 476–558 documents per seed. Complementarity exists in the oracle, but a
 simple Linear+TM blend does not harvest it.
 
+`classification-pair-meta` tests whether a richer regularized logistic meta-model can: its
+features are the 20 Linear and 20 TM log-probabilities, optional raw probabilities, top-1/top-2
+margins, confidence, entropy and disagreement; base predictions on the fit split are 3-fold
+out-of-fold, the meta L2/raw-probability choice is selected on a stratified split of those OOF
+predictions, and the outer validation is read once per seed. Over five seeds the meta reads
+**0.8919** against **0.8928** for Linear alone (mean change -0.0008; seed 7: 0.8963 vs 0.8951,
+McNemar p = 0.9007; seed 99: 0.8810 vs 0.8898, p = 0.1876; none significant).
+
+The 4-way error matrix explains why. Aggregated over five seeds:
+
+| Group | Documents | Mean Linear confidence | Mean TM confidence | Meta correct |
+|---|---:|---:|---:|---:|
+| Both right | 5,617 | 0.953 | 0.964 | 99.9% |
+| Linear-only | 1,958 | 0.864 | 0.694 | 91.6% |
+| TM-only | 249 | 0.611 | 0.873 | 48.6% |
+| Both wrong | 661 | 0.582 | 0.724 | 6.6% |
+
+The meta-model catches only 48.6% of the TM-only group where the TM is right and more confident,
+while it breaks 8.4% of the Linear-only group; the two effects nearly cancel. The TM is also
+overconfident in the both-wrong group (0.724 mean confidence, 6.6% meta success), so its
+confidence is not a reliable gate. On seed 7 the TM fixes are concentrated in
+`comp.os.ms-windows.misc` (12), `talk.religion.misc` (7) and `sci.electronics` (6), while its
+breaks are concentrated in `comp.graphics` (37), `talk.politics.misc` (37) and `comp.windows.x`
+(32): conditional reliability differs by category, which a global probability/logit meta-model
+does not capture. The rich meta-model is another negative result: the complementarity is real,
+but the next useful step is calibration/conditional gating (per-category or confidence-aware),
+not a larger global logistic layer.
+
 A stacking experiment (`classification-stacking`) combines Naive Bayes, Linear and the TM with
 a multinomial logistic meta-model over their probabilities. Base predictions on the fit split
 are produced out-of-fold (3 folds), meta hyperparameters (raw vs log probabilities, L2) are

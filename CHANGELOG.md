@@ -51,6 +51,15 @@
   256 clauses / T=50 / LF=1 read 0.6358 ± 0.0214 over three validation seeds against
   0.6596 ± 0.0137 for 128 / T=14 / LF=1; a minimum document-frequency filter was neutral up to
   5 and degraded at 10–20.
+- **Rich Linear+TM meta-model and error matrix (`classification-pair-meta`).** Trains a
+  regularized logistic meta-model on 3-fold OOF Linear/TM log-probabilities, raw probabilities,
+  margins, entropy, confidence and disagreement, tuned on a stratified split of OOF, and prints
+  the 4-way error matrix. Over five validation seeds it reads 0.8919 vs 0.8928 for Linear alone
+  (seed 7 0.8963 vs 0.8951, p = 0.9007; none significant). The matrix shows why: meta catches
+  48.6% of the 249 TM-only cases (TM confidence 0.873 vs Linear 0.611) while breaking 8.4% of the
+  1,958 Linear-only cases; the TM is also overconfident in the 661 both-wrong cases (0.724
+  mean confidence, 6.6% meta correct). Complementarity is real but a global logistic layer on
+  these features does not harvest it; per-category/confidence-aware gating is the next step.
 - **Controlled negation ablation and Linear+TM pair (`classification-clauses`,
   `classification-pair`, `TsetlinMachineOptions.AllowNegatedLiterals` /
   `MaxNegatedLiteralsPerClause`).** Disabling negated literals drops TM validation accuracy
