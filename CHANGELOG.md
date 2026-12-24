@@ -51,6 +51,18 @@
   256 clauses / T=50 / LF=1 read 0.6358 ± 0.0214 over three validation seeds against
   0.6596 ± 0.0137 for 128 / T=14 / LF=1; a minimum document-frequency filter was neutral up to
   5 and degraded at 10–20.
+- **Clause diagnostics benchmark (`classification-clauses`).** Reports non-empty/empty clauses,
+  literal counts and polarity, exact duplication and class literal-set overlap, activation and
+  positive/negative matches per document on validation, per-category recall, and coverage of
+  Linear's top-10 positive features. On default TM seed 7: 5,103/5,120 non-empty clauses, 6.85
+  literals/clause, 83.4% negated literal references, 0 contradictions, 31 within-class duplicates,
+  167 cross-class shared signatures, literal-set Jaccard 0.654 between classes, 199 never-active
+  clauses, and 52.0% coverage of Linear top-10 positive features (49.5% as positive literals).
+  A one-at-a-time sensitivity probe around `C=256, T=50, s=32` (0.6959 seed 7) found the defaults
+  near the local optimum; `C=512` read 0.7000 ± 0.0081 over five seeds vs 0.6913 ± 0.0216, with a
+  mixed paired direction, so the default is unchanged. Also made explicit in the linear-model docs
+  that `Learn`/`Unlearn` is an additive logit correction ledger, distinct from batch training and
+  from probability recalibration.
 - **Experimental stacking benchmark (`classification-stacking`).** Combines Naive Bayes, the
   linear classifier and the canonical Tsetlin Machine through a multinomial logistic meta-model.
   Base probabilities on the fit split are generated out-of-fold; meta hyperparameters (raw vs log

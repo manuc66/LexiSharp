@@ -178,6 +178,43 @@ training it compacts the bit-packed automaton state to the included literals of 
 kind 10 with delta-varint literals; dense kind-9 files from earlier builds remain readable and
 are compacted on load. The dense state is only needed while training.
 
+### What the Tsetlin clauses learn
+
+`classification-clauses` inspects the learned clauses and their activation on validation
+(seed 7, default TM). Of 5,120 clauses, 5,103 are non-empty (17 empty, 0.3%); a non-empty
+clause carries **6.85 literals on average** (max 16), but **83.4% of the literal references
+are negated** (5,802 positive vs 29,155 negated). There are no contradictory clauses, only 31
+exact duplicate clauses within a class and 167 clause signatures shared across classes; the
+mean Jaccard overlap of literal sets between categories is **0.654**. On the 1,697 validation
+documents, 4,904 of 5,103 non-empty clauses activate at least once (199 never activate), and a
+document matches on average 175.5 clauses summed across all 20 categories.
+
+Per category, positive votes are rare (0.78–4.99 matches per document) against many negative
+votes (2.53–16.84), so every category's vote is dominated by negated literals and distinctions
+come from relative vote depth. Recall ranges from 0.400 (`talk.politics.misc`) and 0.420
+(`comp.graphics`) to 0.910 (`sci.crypt`) and 0.889 (`rec.sport.hockey`). Only **52.0%** of the
+top-10 positive Linear features per category appear in any TM clause for that category (49.5%
+as positive literals; 104/200 and 99/200). The clauses are therefore sparse and logically
+readable, but far from compact discriminative rules: they overlap heavily across classes,
+rely mostly on absence literals, and miss about half of Linear's strongest positive terms.
+
+### Parameter sensitivity
+
+On the same validation holdout, seed 7, varying one TM parameter at a time from the default
+(`C=256, T=50, s=32`, accuracy 0.6959):
+
+| Clauses | Accuracy | | Margin T | Accuracy | | Specificity s | Accuracy |
+|---:|---:|---|---:|---:|---|---:|---:|
+| 64 | 0.6376 | | 20 | 0.6836 | | 8 | 0.6688 |
+| 128 | 0.6777 | | 35 | 0.6853 | | 16 | 0.6747 |
+| 256 | 0.6959 | | 50 | 0.6959 | | 32 | 0.6959 |
+| 512 | 0.6995 | | 80 | 0.6788 | | 64 | 0.6594 |
+
+The defaults sit at or near the local optimum. `C=512` looks slightly better at seed 7; over
+five seeds it reads 0.7000 ± 0.0081 vs 0.6913 ± 0.0216 for the default `C=256`, but the paired
+direction is mixed (better on 3 seeds, worse on 1, tied on 1), so the default stays `C=256`
+until a paired test supports a change.
+
 A stacking experiment (`classification-stacking`) combines Naive Bayes, Linear and the TM with
 a multinomial logistic meta-model over their probabilities. Base predictions on the fit split
 are produced out-of-fold (3 folds), meta hyperparameters (raw vs log probabilities, L2) are
@@ -949,6 +986,14 @@ linear.Train(documents);
 linear.PredictBest("i cannot connect to the internet");
 linear.TopFeatures("Support", count: 5);
 ```
+
+Three operations are deliberately separate. **Training** (`Train`) fits the coefficients by
+minimizing multinomial softmax cross-entropy with the L2 penalty using stochastic AdaGrad
+(per-example gradients, deterministic epoch shuffle). **Online correction** (`Learn`/`Unlearn`,
+`Reinforce`/`Unreinforce`, `ForgetReinforcement`) is an additive adjustment of logits kept in a
+separate ledger; it is not incremental optimization and never rewrites the trained weights.
+**Probability recalibration** (`TemperatureCalibrator` / `CalibratedClassifier`) fits a
+temperature on held-out data and leaves the weights and the ranking unchanged.
 
 `Learn(text, category)` folds one labelled document into a correction ledger and returns a token;
 `Unlearn(token)` removes exactly that contribution, without retraining the coefficients. It also

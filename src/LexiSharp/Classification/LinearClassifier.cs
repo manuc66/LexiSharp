@@ -24,6 +24,15 @@ public sealed record LinearFeatureWeight(string Feature, double Weight);
 /// <see cref="TopFeatures(string, int)"/>.
 /// </para>
 /// <para>
+/// The objective is multinomial softmax cross-entropy with an L2 weight penalty, optimized by
+/// stochastic AdaGrad; the softmax probabilities are therefore a direct competition among the
+/// categories, not calibrated confidences. <see cref="Learn(TItem)"/> is <i>not</i> incremental
+/// training: it adds a token-tracked correction to a separate logit ledger and leaves the trained
+/// coefficients untouched (see <see cref="Unlearn(long)"/>, <see cref="Reinforce(TItem, string, double)"/>
+/// and <see cref="ForgetReinforcement"/>). Probability recalibration is a third, separate
+/// operation (<see cref="CalibratedClassifier"/>).
+/// </para>
+/// <para>
 /// The price is the path: there is no <c>Explain</c> chain of questions. Use
 /// <see cref="DecisionTreeClassifier{TItem}"/> when the questions are the point and this when the
 /// label is. The model is batch-trained; <see cref="Train"/> replaces the weights and the

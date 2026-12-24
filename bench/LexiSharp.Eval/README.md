@@ -149,6 +149,11 @@ dotnet run --project bench/LexiSharp.Eval -c Release -- classification-stacking 
 # (included literals only) compressed inference representation; official test never evaluated:
 dotnet run --project bench/LexiSharp.Eval -c Release -- classification-memory \
   --per-class 0 --feature-counts 512,1024,2048,4096 --seeds 7,11,42
+
+# Clause diagnostics: literal distribution, duplicates/class overlap, activation and votes on
+# validation, and coverage of Linear top positive features; official test never evaluated:
+dotnet run --project bench/LexiSharp.Eval -c Release -- classification-clauses \
+  --per-class 0 --seeds 7
 ```
 
 - Datasets live under `bench/LexiSharp.Eval/data/<name>/` (gitignored).

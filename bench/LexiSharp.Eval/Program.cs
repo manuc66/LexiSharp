@@ -127,6 +127,7 @@ public static class Program
         "classification-collaboration" => await CollaborationClassificationCommand.RunAsync(args[1..]),
         "classification-stacking" => await ClassificationStackingCommand.RunAsync(args[1..]),
         "classification-memory" => await ClassificationMemoryCommand.RunAsync(args[1..]),
+        "classification-clauses" => await ClassificationClausesCommand.RunAsync(args[1..]),
         // The classification lane is a separate verb rather than a flag on the retrieval run: it
         // reads a different corpus format, reports different metrics, and has no query set.
         "classification" => await ClassificationCommand.RunAsync(args[1..]),
