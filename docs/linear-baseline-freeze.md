@@ -3,6 +3,26 @@
 Frozen implementation: commit `41ee7ca` (2026-12-25). This record is tagged
 `linear-baseline-freeze-2026-12-25`. The test split has not been read for this baseline.
 
+## Tag history and immutability
+
+The tag was created on `57e5a92` (initial record) and moved **once**, on 2026-12-25, to
+`c779771` before any test read, to include the verified reproduction, the five-seed mean, the
+deduplication rule and the audit wording. The move changes documentation only:
+`git diff --name-only 41ee7ca c779771` is exactly `CHANGELOG.md`, `docs/linear-baseline-freeze.md`
+and `docs/text-analysis.md` (no source, test, benchmark or CLI file). The tag is now fixed at
+`c779771` and will not move again; the note below is a post-tag documentation addendum on main.
+
+## Reporting the single official test read
+
+When the frozen Linear baseline is evaluated on the official test split, record in the report:
+the **number of correct documents out of 7,525** and the accuracy, the **date**, the
+implementation commit `41ee7ca`, and the freeze-record tag target `c779771`. The model is
+retrained from scratch on all **11,300** deduplicated train documents with `Seed = 7` and the
+frozen defaults above. The official test split is chronologically distinct from the training
+documents, so a gap from the 0.8951 validation reference mixes at least two effects — the larger
+training set (11,300 vs 9,603) and the temporal/distribution shift — and must not be read as a
+pure generalization gap or a reason to tune after seeing it.
+
 ## Data and split
 
 - Dataset: 20 Newsgroups (`20news-bydate`), subject + body (`ClassificationTextMode.SubjectAndBody`),

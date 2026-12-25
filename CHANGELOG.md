@@ -11,7 +11,11 @@
   against train), and the final rule: retrain from scratch on all 11,300 deduplicated train
   documents and read the 7,525-document test split once. Also clarifies that the memory curve
   matches feature counts, not byte sizes (512 features: Linear 97.8 KiB vs TM 57.2 KiB), and
-  does not establish a winner at an exact 57 KiB budget.
+  does not establish a winner at an exact 57 KiB budget. Tag history is recorded: moved once from
+  `57e5a92` to `c779771` before any test read, documentation-only diff from `41ee7ca`
+  (`CHANGELOG.md`, `docs/linear-baseline-freeze.md`, `docs/text-analysis.md`), then fixed. Test
+  reports must record correct/7,525, date, `41ee7ca` and tag target `c779771`; a gap vs 0.8951
+  mixes full-train retraining (11,300 vs 9,603) and chronological shift.
 
 - **Sparse inference form for `TsetlinMachineClassifier`.** After training, the bit-packed
   automaton state is compacted to the included literals of each clause and the dense arrays are
