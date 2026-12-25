@@ -13,9 +13,12 @@
   matches feature counts, not byte sizes (512 features: Linear 97.8 KiB vs TM 57.2 KiB), and
   does not establish a winner at an exact 57 KiB budget. Tag history is recorded: moved once from
   `57e5a92` to `c779771` before any test read, documentation-only diff from `41ee7ca`
-  (`CHANGELOG.md`, `docs/linear-baseline-freeze.md`, `docs/text-analysis.md`), then fixed. Test
-  reports must record correct/7,525, date, `41ee7ca` and tag target `c779771`; a gap vs 0.8951
-  mixes full-train retraining (11,300 vs 9,603) and chronological shift.
+  (`CHANGELOG.md`, `docs/linear-baseline-freeze.md`, `docs/text-analysis.md`), then fixed. **The
+  single official test read was performed on 2026-12-25** on the frozen record (`c779771`,
+  implementation `41ee7ca`): retrained on all 11,300 deduplicated train documents (seed 7,
+  frozen defaults), **6,084 / 7,525 correct, accuracy 0.8085** on the 7,525 deduplicated test
+  documents. No post-test adjustment; the gap vs 0.8951 mixes larger-train retraining and the
+  chronological test shift.
 
 - **Sparse inference form for `TsetlinMachineClassifier`.** After training, the bit-packed
   automaton state is compacted to the included literals of each clause and the dense arrays are

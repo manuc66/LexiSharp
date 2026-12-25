@@ -80,3 +80,18 @@ double testAccuracy = (double)correct / corpus.Test.Count;
 The test split is read only at this final evaluation. No hyperparameter, feature policy, seed,
 threshold or post-processing may be changed after seeing that number; a different model is a new
 freeze with a new record and tag.
+
+## Official test result (single read)
+
+Read once on **2026-12-25**, from the frozen record (`c779771`, implementation `41ee7ca`) with
+`LinearClassifierOptions.Default` (seed 7, 20 epochs, lr 0.1, L2 1e-4, no IDF/standardization),
+retrained from scratch on all **11,300** deduplicated train documents and evaluated on all
+**7,525** deduplicated test documents:
+
+- **Correct: 6,084 / 7,525**
+- **Accuracy: 0.8085 (80.85 %)**
+- Train / seed / implementation / record: 11,300 / 7 / `41ee7ca` / `c779771`
+- **No test document was used to choose features, parameters or post-processing**, and the test
+  was predicted once. This result is recorded as-is: the gap from the 0.8951 validation reference
+  mixes the larger final train set (11,300 vs 9,603) and the chronological test split; no
+  adjustment was made after seeing it.
