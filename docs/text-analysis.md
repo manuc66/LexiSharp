@@ -303,8 +303,11 @@ OOF integrity is checked on every seed: the 9,603 fit documents partition into f
 3,207/3,202/3,194, with **zero index overlap**, **zero document-ID collisions** between train
 and evaluation, **zero missing predictions**, and zero fit/validation ID overlap. Each fold
 constructs fresh `LinearClassifier` and `TsetlinMachineClassifier` instances and passes only
-that fold's training documents to `Train`, so vocabulary, chi-square selection and vector
-scaler are fitted per fold and never see the held-out fold or the outer validation documents.
+that fold's training documents to `Train`, so each fold fits its own vocabulary
+(`MinDocumentFrequency = 2` for Linear, chi-square selection for TM) and any optional IDF or
+numeric standardization inside `Train`; with the frozen Linear defaults `IdfWeighting` and
+`StandardizeNumericFeatures` are off, so no IDF or scaler is learned. None of these artifacts
+ever sees the held-out fold or the outer validation documents.
 Serialization replay is also exact on all 1,697 outer-validation documents on every seed: after
 `Save` then `Load`, Linear and Tsetlin Machine predictions and probabilities have **zero
 mismatches** (serialized sizes: Linear 9,366,023 B, TM 58–59 KB). `classification-pair-meta`

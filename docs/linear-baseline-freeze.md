@@ -6,11 +6,21 @@ Frozen implementation: commit `41ee7ca` (2026-12-25). This record is tagged
 ## Data and split
 
 - Dataset: 20 Newsgroups (`20news-bydate`), subject + body (`ClassificationTextMode.SubjectAndBody`),
-  loaded with `TwentyNewsgroups.LoadOrDownloadAsync`, which removes exact train/test duplicates.
-  That gives 11,300 deduplicated train documents and 7,525 deduplicated test documents.
+  loaded with `TwentyNewsgroups.LoadOrDownloadAsync`.
+- Deduplication rule: `ReadSplit` reads category directories in ordinal order and files in ordinal
+  order; `ParseMessage` strips headers (keeping only `Subject` and body, normalized LF) and empty
+  texts are skipped. Raw counts 11,314 train / 7,532 test become **11,300 / 7,525** by hashing the
+  extracted UTF-8 text with SHA-256 and keeping the first occurrence in **one shared set**: train
+  duplicates are removed first, then any test document whose text hash was already seen in train
+  (or earlier in test) is removed. The 7,525 test documents are therefore disjoint in exact text
+  from the 11,300 train documents.
 - Validation reference: deterministic 15% holdout of the deduplicated train split
   (`ClassificationEvaluation.HoldOut`, seed 7) = 9,603 fit / 1,697 validation; validation accuracy
-  reference = **0.8951**.
+  reference = **0.8951** (1,519 / 1,697 correct), reproduced from the frozen implementation with
+  explicit `LinearClassifierOptions.Default`.
+- Seed note: 0.8951 is the default seed 7. Varying only `Seed` over
+  `7,11,42,99,123` gives **0.8928 ± 0.0031** (0.8951, 0.8910, 0.8969, 0.8898, 0.8910); seed 7 is
+  part of the frozen defaults, not selected on the test split.
 - Final official evaluation: **retrain from scratch on all 11,300 deduplicated train documents**
   (not the 9,603 fit subset), then read the 7,525-document test split once.
 
@@ -26,6 +36,12 @@ Frozen implementation: commit `41ee7ca` (2026-12-25). This record is tagged
 - objective: multinomial softmax cross-entropy + L2 on weights (not biases), stochastic AdaGrad
   (per-example gradients, epsilon 1e-8, deterministic shuffle with seed 7);
 - probabilities are uncalibrated softmax outputs; no temperature, no correction ledger.
+
+## Reproduction from the freeze
+
+Run from the frozen implementation commit/tag with the explicit default options: deduplicated
+corpus = 11,300 train / 7,525 test; validation holdout seed 7 = 9,603 fit / 1,697 validation;
+`LinearClassifier(options: LinearClassifierOptions.Default)` gives **1,519 / 1,697 = 0.8951**.
 
 ## Reproducer for the single final test read
 

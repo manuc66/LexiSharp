@@ -6,7 +6,9 @@
   `linear-baseline-freeze-2026-12-25`): pins implementation commit `41ee7ca`, `LinearClassifier`
   defaults and preprocessing (Epochs 20, lr 0.1, L2 1e-4, min document frequency 2, seed 7,
   binary presence features, no IDF), the validation reference 0.8951 (9,603 fit / 1,697
-  validation), and the final rule: retrain from scratch on all 11,300 deduplicated train
+  validation, reproduced at 1,519 / 1,697; five-seed shuffle mean 0.8928 ± 0.0031), exact
+  shared-set SHA-256 text deduplication (11,314/7,532 raw → 11,300/7,525, test deduplicated
+  against train), and the final rule: retrain from scratch on all 11,300 deduplicated train
   documents and read the 7,525-document test split once. Also clarifies that the memory curve
   matches feature counts, not byte sizes (512 features: Linear 97.8 KiB vs TM 57.2 KiB), and
   does not establish a winner at an exact 57 KiB budget.
