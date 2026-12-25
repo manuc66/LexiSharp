@@ -2,6 +2,15 @@
 
 ### Added
 
+- **Frozen Linear baseline record** (`docs/linear-baseline-freeze.md`, tag
+  `linear-baseline-freeze-2026-12-25`): pins implementation commit `41ee7ca`, `LinearClassifier`
+  defaults and preprocessing (Epochs 20, lr 0.1, L2 1e-4, min document frequency 2, seed 7,
+  binary presence features, no IDF), the validation reference 0.8951 (9,603 fit / 1,697
+  validation), and the final rule: retrain from scratch on all 11,300 deduplicated train
+  documents and read the 7,525-document test split once. Also clarifies that the memory curve
+  matches feature counts, not byte sizes (512 features: Linear 97.8 KiB vs TM 57.2 KiB), and
+  does not establish a winner at an exact 57 KiB budget.
+
 - **Sparse inference form for `TsetlinMachineClassifier`.** After training, the bit-packed
   automaton state is compacted to the included literals of each clause and the dense arrays are
   released; predictions are unchanged (verified on 512–4096 validation runs). Persistence writes

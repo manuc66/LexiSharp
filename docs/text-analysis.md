@@ -152,11 +152,14 @@ All benchmark commands default to the full validation split (`--per-class 0`); `
 ### Memory versus accuracy
 
 `classification-memory` measures the validation accuracy/memory trade-off at equal feature
-budgets (512, 1024, 2048, 4096) over three seeds. It tests the linear classifier with a top-k
+counts (512, 1024, 2048, 4096) over three seeds. It tests the linear classifier with a top-k
 chi-square vocabulary and with deterministic feature hashing, plus the Tsetlin Machine with its
 dense automaton state and with a sparse compressed inference representation that stores only
 the included literals of each clause (varint-encoded, after training). The compressed
-representation reproduces the dense predictions exactly on every seed and budget.
+representation reproduces the dense predictions exactly on every seed and feature count.
+These rows match feature counts, **not serialized byte sizes**: at 512 features Linear is
+97.8 KiB while TM is 57.2 KiB (seed-7 library format), so the curve does not say who wins at an
+exact 57 KiB budget; Linear was not pruned or quantized to that size.
 
 | Features | Linear top-k acc (size) | Linear hash acc (size) | TM acc | TM dense | TM compressed |
 |---:|---:|---:|---:|---:|---:|
@@ -1113,6 +1116,10 @@ most of the single tree's gap but does not close it. The command and the pinned 
 [Evaluation](evaluation.md#classification-on-20-newsgroups).
 
 ### When the label is the point: the linear model
+
+The frozen reference record is [linear-baseline-freeze.md](linear-baseline-freeze.md)
+(tag `linear-baseline-freeze-2026-12-25`): frozen defaults, final full-train retraining rule and
+the single official test-read protocol.
 
 `LinearClassifier` is multinomial logistic regression over the same `IFeatureSource`, trained with
 stochastic AdaGrad and a deterministic shuffle: per-example gradients of softmax cross-entropy
