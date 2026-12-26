@@ -2,6 +2,17 @@
 
 ### Added
 
+- **Page overlap between two rankings (`RankingOverlap`).** `JaccardAtK` and `JaccardDistanceAtK`
+  compare the top-k document-id sets of two rankings (order ignored; both empty = 1, one empty = 0);
+  `RankBiasedOverlap` weights shared prefixes at each rank with persistence (default 0.9) to see
+  order changes. They read `IReadOnlyList<string>`, require no judgments, and sit beside
+  `BenchmarkComparer` in `LexiSharp.Benchmarking`; guide in `docs/evaluation.md`. Tests:
+  `tests/LexiSharp.Tests/RankingOverlapTests.cs`.
+- **Language-support matrix and RAG truncation guidance.** `docs/indexing.md` now states what the
+  analyzer ships per language (English/French stemmers and stop words, UAX29-measured script rules,
+  no dictionary segmentation, unprobed Thai/Lao/Khmer, FR/EN-only heuristic detection) and how to
+  handle provider truncation, tail-preserving chunks for logs, metadata filters and multiple
+  chunkings without pretending LexiSharp owns a semantic splitter.
 - **Sliding-window retrieval metrics (`RollingNdcgAtK`, `RollingMrrAtK`).** Incremental per-query
   nDCG@k and MRR over either the last N observations or a caller-timed duration, with O(1) update,
   eviction and read (the bounded window stores only score and instant), explicit non-decreasing

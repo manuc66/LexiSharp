@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 
+using LexiSharp.Benchmarking;
 using LexiSharp.Core;
 using LexiSharp.Hybrid;
 using LexiSharp.Indexing;
@@ -202,7 +203,10 @@ internal static class FusionOptimizerCommand
         fittedWeights[BaselineName] = "—";
 
         results.Add(ToConfigResult(RrfName, rrfOutcomes));
-        overlapDistances[RrfName] = MeanJaccardDistance(baselinePages, rrfOutcomes.Select(o => o.Retrieved).ToArray());
+        overlapDistances[RrfName] = MeanJaccardDistance(
+            baselinePages,
+            rrfOutcomes.Select(o => o.Retrieved).ToArray(),
+            MetricDepth.Cutoff);
         fittedWeights[RrfName] = "—";
 
         foreach (FusionConfig config in configs)
@@ -250,7 +254,7 @@ internal static class FusionOptimizerCommand
             }
 
             var cvList = cvOutcomes.ToList();
-            totalOverlap = MeanJaccardDistance(baselinePages, cvPages);
+            totalOverlap = MeanJaccardDistance(baselinePages, cvPages, MetricDepth.Cutoff);
             results.Add(ToConfigResult(config.Name, cvList));
             overlapDistances[config.Name] = totalOverlap;
             fittedWeights[config.Name] = string.Join(
@@ -508,23 +512,17 @@ internal static class FusionOptimizerCommand
         return result;
     }
 
-    private static double MeanJaccardDistance(string[][] left, string[][] right)
+    private static double MeanJaccardDistance(string[][] left, string[][] right, int k)
     {
+        if (left.Length == 0)
+            return 0;
+
         double total = 0;
 
         for (int q = 0; q < left.Length; q++)
-        {
-            if (left[q].Length == 0 && right[q].Length == 0)
-                continue;
+            total += RankingOverlap.JaccardDistanceAtK(left[q], right[q], k);
 
-            var leftSet = new HashSet<string>(left[q], StringComparer.Ordinal);
-            var rightSet = new HashSet<string>(right[q], StringComparer.Ordinal);
-            int shared = leftSet.Count(rightSet.Contains);
-            int union = leftSet.Count + rightSet.Count - shared;
-            total += union == 0 ? 0 : 1.0 - (double)shared / union;
-        }
-
-        return left.Length == 0 ? 0 : total / left.Length;
+        return total / left.Length;
     }
 
     private static double[] ParseWeights(string value)

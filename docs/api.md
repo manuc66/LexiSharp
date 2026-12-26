@@ -227,6 +227,7 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `BenchmarkQueryResult` | record | — | The outcome of benchmarking one query: its own metrics, the ids the engine returned, and where the first judged document landed. |
 | `CorpusBenchmark` | class | — | Runs a retrieval benchmark: builds one shared in-memory index over a corpus, evaluates every requested BenchmarkConfig against the same query set, and reports… |
 | `PanelEvaluationResult` | record | — | The outcome of evaluating a live engine against a RetrievalEvaluator's panel: the retrieval metrics averaged over the judged queries, plus the wall-clock time… |
+| `RankingOverlap` | class | — | Page-level overlap between two ranked lists of document ids: set overlap at a cut-off (JaccardAtK) and order-weighted prefix overlap (RankBiasedOverlap). |
 | `RetrievalEvaluator` | class | — | Evaluates a liveITextSearchEngine against a fixed panel of labeled queries, on demand — the runtime complement to CorpusBenchmark, which builds a fresh index… |
 | `TieAwareSummary` | record | — | What a configuration's per-query tie measurements add up to: how often the score failed to separate the documents, and how much of the reported nDCG the… |
 | `TrecRun` | class | — | A run in TREC format — the interchange format trec_eval, PyTerrier, Anserini and every published IR harness speak — read, written, and turned into rankings the… |

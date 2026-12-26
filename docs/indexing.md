@@ -301,6 +301,33 @@ Both are opt-in for the same reason `PorterStemmer` is: a default stemmer would 
 terms for every corpus that never asked for one, and an index can only be reloaded with the
 stemmer that produced it.
 
+### Language support: built in, opt-in, and honest limits
+
+LexiSharp's analyzer is a **Unicode word scanner**, not a language-specific dictionary segmenter.
+That is enough for Latin-script retrieval and for reproducing the reference English analysis, and
+it is not the same thing as supporting every language. The table is the answer to « do you support
+language X? »: it says what is shipped rather than answering yes or no.
+
+| Language / script | What is shipped | What to know |
+|---|---|---|
+| **English** | Default `Tokenizer` (Unicode words, lowercase, diacritics folded), `PorterStemmer`, `StopWords.English` (default when removal is on), `StopWords.EnglishFunction` (the 33-word reference list), `StopWords.Terrier` (the 733-word Terrier 5.11 list for Terrier comparisons), opt-in possessive strip | The `uax29` configuration plus the published arithmetic reproduces the reference English term count **exactly** (zero-token multiset difference against Lucene 10.5.2 on NFCorpus and SciFact). Stemming is opt-in and corpus-dependent: Porter improves NFCorpus/SciFact and loses on ArguAna (see above). `WordSegmentation.UnicodeWordBoundaries` keeps `.`/`:`/`,` joining conditions that a flat joiner cannot express. |
+| **French** | `FrenchStemmer` (Snowball algorithm, pinned on 21,653 words), `StopWords.French` (154 words), same Unicode scanner/folding | Stemming folds 21,653 words onto 9,926 stems, but **no French retrieval corpus is in this repository's harness**; enable it by measurement, not by assumption. |
+| **Other Latin-script languages** | Unicode letter/digit scanning, case mapping and diacritic folding (default `FoldDiacritics = true`), `FoldTurkishDottedI` for the Turkish dotted capital I, `IStemmer`/`StopWords.Create` for your own language | No stemmer or stop-word list is shipped beyond English/French. Folding accented spellings raises the folded term's document frequency; measure whether that helps your language. |
+| **Chinese / Japanese / Korean** | Unicode-script rules measured against Lucene's `WordBreak` data: Han ideographs and Hiragana as one code point per term, Katakana runs, emoji/combining-mark handling | **No dictionary word segmentation** (no Chinese/Japanese morphological tokenizer). `KeepSingleCharTerms` defaults to `false`, so ideographs/emoji single code points disappear unless you turn it on. Kana/emoji/marks matched the reference on 84 probe strings; a production search in these languages should bring its own segmenter behind `ITokenizer`. |
+| **Thai / Lao / Khmer** | Same Unicode scanner (no space-separated default assumptions) | Complex-context word boundaries are **not yet probed** against the reference and no dictionary segmenter ships. Treat as unsupported until measured; bring a segmenter as `ITokenizer`. |
+| **Any language** | `LanguageAwareTokenizer` can pick one of two tokenizers per document; `SynonymTokenizer`; `SynonymMap`; `IStemmer`; `NGram` options; `SymbolTerms`/`WordJoiners` | `LanguageAwareTokenizer.FrenchEnglish` is the only built-in language detector and it is a cheap n-gram heuristic, not a language identifier. Short queries and Latin-script neighbours (French/Italian/Spanish, Japanese/Chinese) are where detection is least reliable; prefer an explicit language/script choice or a custom detector when a wrong pick would tokenize the query differently from the index. |
+
+Two ordering facts worth keeping when building a multilingual index:
+
+- **Segmentation precedes normalization** so every emitted `TokenSpan` still addresses the source
+  text; `TextHighlighter` highlights the range and reports normalized terms. A normalization step
+  that changes token length does not move the span. Strip possessives **before** testing the stop
+  list (`it's` must be removed as `it's`, not survive and then become `it`); both switches are in
+  `TokenizerOptions`.
+- **One index has one tokenizer configuration** (or the `LanguageAwareTokenizer` decorator). An
+  index written with one analyzer can only reload with that analyzer; a query tokenized with
+  different rules than the document is a different vocabulary, not a ranking comparison.
+
 ### Sentences
 
 `SentenceSplitter` reports where each sentence sits in a text, as a `SentenceSpan` with
@@ -456,6 +483,60 @@ and packing works on the hits either way
 The context a chunk loses at its boundaries has two mitigations, composable: contextual
 enrichment at index time (above), and expanding hits back to their parent at packing time
 ([Retrieve small, pack big](pipelines.md#retrieve-small-pack-big)).
+
+### Truncation, logs and what to embed in a RAG pipeline
+
+The embedding model is a consumer's: LexiSharp's `IEmbeddingProvider` takes text and returns a
+vector, and cannot know the model's token limit or its truncation rule. Two consequences are worth
+handling at the boundary where LexiSharp cannot:
+
+- **Check the provider's truncation and choose which end you keep.** Many sentence-embedding
+  exports silently keep the first N tokens and discard the tail. That is right for an abstract or
+  a product page and wrong for a stack trace or a log line, where the error signature sits at the
+  **end**; an over-limit document that loses its tail is indexed as a confident vector for the
+  wrong text. Extract the error signature before embedding, summarise a long document first, or
+  cut the tail on purpose with your own `ITextChunker`.
+- **Do not embed serialised JSON or metadata envelopes.** Keys, IDs, punctuation and numeric flags
+  become tokens in the vector; put a document's title/body in the embedded text and keep metadata
+  in `Fields`/`Category` so it is a filterable predicate rather than vector noise. Filter with
+  `SearchOptions.Filters` (the in-memory vector engine applies predicates before paying the cosine
+  scan; PostgreSQL pushes them into SQL), then rank semantically on the surviving candidates.
+
+A tail-preserving chunker is a small implementation behind the existing seam. A single chunk keeps
+provenance as a verbatim slice; long logs can return several slices by adapting the same body:
+
+```csharp
+using LexiSharp.Core;
+
+public sealed class TailTextChunker(int maxCharacters) : ITextChunker
+{
+    public string Name => $"tail({maxCharacters})";
+
+    public IReadOnlyList<TextChunk> Chunk(string documentId, string text)
+    {
+        if (maxCharacters <= 0)
+            throw new ArgumentOutOfRangeException(nameof(maxCharacters));
+        if (string.IsNullOrWhiteSpace(text))
+            return Array.Empty<TextChunk>();
+
+        int start = Math.Max(0, text.Length - maxCharacters);
+        return new[] { new TextChunk(documentId, 0, text[start..], start, text.Length - start) };
+    }
+}
+```
+
+This is a seam example, not a shipped semantic chunker: it keeps one tail and does not split it
+into windows.
+
+LexiSharp owns the mechanical pieces around that boundary — `ITextChunker` and
+`DocumentChunking` with `source`/`chunk_*` provenance, `ContextPacker` under a character or
+caller-supplied token budget, `QueryWindowCompressor` to keep only query-relevant windows, and
+`ParentExpandingContextPacker` to replace a hit by its parent when the full context matters. It
+does not choose a semantic splitter, combine several chunkings of the same document, or merge
+overlapping chunks back together: those are the caller's policy. If two chunkings are worth
+comparing, index them as two engines (or stamp distinct document ids) and fuse or compare their
+pages with `HybridTextSearchEngine`/`BenchmarkComparer` rather than silently overwriting one
+view's ids.
 
 ## Index persistence (`LexiSharp.MessagePack`)
 
