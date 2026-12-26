@@ -113,7 +113,7 @@ public static class PriorWeightTuner
 
                 foreach (double candidate in grid)
                 {
-                    if (candidate == current)
+                    if (candidate == current) // NOSONAR:S1244 (skip the grid point already assigned)
                         continue;
                     weights[source] = candidate;
                     double loss = MeanLogLoss(prepared, weights, temperature);
@@ -143,7 +143,7 @@ public static class PriorWeightTuner
             foreach (ClassificationResult result in sample.Distribution)
             {
                 double probability = Math.Max(result.Probability, ProbabilityFloor);
-                scores[result.Category] = temperature == 1.0
+                scores[result.Category] = temperature == 1.0 // NOSONAR:S1244 (exact fast path for the default temperature)
                     ? Math.Log(probability)
                     : Math.Log(probability) / temperature;
             }

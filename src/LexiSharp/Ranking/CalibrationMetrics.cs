@@ -54,7 +54,7 @@ public static class CalibrationMetrics
             if (double.IsNaN(p) || double.IsInfinity(p) || p < 0 || p > 1)
                 throw new ArgumentOutOfRangeException(nameof(predictions), p, "prediction must be in [0, 1].");
 
-            int outcome = outcomes[i] == 1 ? 1 : 0;
+            int outcome = outcomes[i] == 1 ? 1 : 0; // NOSONAR:S1244 (validated binary outcome)
             if (outcomes[i] is not 0 and not 1 && outcomes[i] is not 0.0 and not 1.0)
                 throw new ArgumentOutOfRangeException(nameof(outcomes), outcomes[i], "outcome must be 0 or 1.");
 
@@ -73,7 +73,7 @@ public static class CalibrationMetrics
         for (int i = 0; i < predictions.Count; i++)
         {
             double p = predictions[i];
-            int outcome = outcomes[i] == 1 ? 1 : 0;
+            int outcome = outcomes[i] == 1 ? 1 : 0; // NOSONAR:S1244 (validated binary outcome)
             brier += (p - outcome) * (p - outcome);
         }
         brier /= predictions.Count;
@@ -113,7 +113,7 @@ public static class CalibrationMetrics
         int bins,
         int resamples)
     {
-        var rng = new Random(20261122);
+        var rng = new Random(20261122); // NOSONAR:S2245 (fixed seed: the interval is reproducible)
         var eces = new double[resamples];
         var sampledBins = new BinStat[bins];
 
@@ -125,7 +125,7 @@ public static class CalibrationMetrics
             {
                 int idx = rng.Next(predictions.Count);
                 double p = predictions[idx];
-                int outcome = outcomes[idx] == 1 ? 1 : 0;
+                int outcome = outcomes[idx] == 1 ? 1 : 0; // NOSONAR:S1244 (validated binary outcome)
                 int bin = Math.Min(bins - 1, (int)(p * bins));
                 ref var stat = ref sampledBins[bin];
                 stat.Count++;

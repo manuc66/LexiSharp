@@ -128,7 +128,8 @@ public static class Bm25Tuner
         }
 
         // Baseline = defaults (k1=1.2, b=0.75) if present in the grid, else the first point.
-        TuningPoint baseline = points.FirstOrDefault(p => p.K1 == 1.2 && p.B == 0.75) ?? points[0];
+        TuningPoint baseline = points.FirstOrDefault(
+            p => Math.Abs(p.K1 - 1.2) < 1e-9 && Math.Abs(p.B - 0.75) < 1e-9) ?? points[0];
 
         double[] deltas = new double[best.PerQueryNdcg.Length];
         for (int i = 0; i < deltas.Length; i++)
@@ -258,7 +259,7 @@ public static class Bm25Tuner
 
     private static (double Lower, double Upper) BootstrapInterval(double[] values, int resamples)
     {
-        var rng = new Random(20261122);
+        var rng = new Random(20261122); // NOSONAR:S2245 (fixed seed: the interval is reproducible)
         var means = new double[resamples];
         for (int b = 0; b < resamples; b++)
         {

@@ -617,7 +617,7 @@ public static class AdaptiveEvaluator
         }
 
         var keys = blocks.Keys.Order().ToList();
-        var random = new Random(options.Seed);
+        var random = new Random(options.Seed); // NOSONAR:S2245 (fixed seed: the bootstrap is reproducible)
         var values = new double[options.BootstrapResamples];
 
         for (int resample = 0; resample < values.Length; resample++)

@@ -30,7 +30,10 @@ internal sealed class SafeTensorsFile
             throw new InvalidDataException($"'{path}' has an invalid safetensors header length.");
 
         int headerSize = (int)headerLength;
-        int dataStart = 8 + headerSize;
+        long dataStart64 = 8L + headerSize;
+        if (dataStart64 > int.MaxValue)
+            throw new InvalidDataException($"'{path}' has an invalid safetensors header length.");
+        int dataStart = (int)dataStart64;
         int dataLength = bytes.Length - dataStart;
 
         JsonDocument document;

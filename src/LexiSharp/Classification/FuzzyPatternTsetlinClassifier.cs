@@ -659,10 +659,11 @@ public sealed class FuzzyPatternTsetlinClassifier : IExplainableTextClassifier
                 && vector[id]
                 && seen.Add(id))
             {
+                bool original = vector[id];
                 int withFeature = ScoreCategory(categoryIndex, vector);
                 vector[id] = false;
                 int withoutFeature = ScoreCategory(categoryIndex, vector);
-                vector[id] = true;
+                vector[id] = original;
 
                 int frequency = _documentFrequency[id];
                 double inverseDocumentFrequency = frequency > 0

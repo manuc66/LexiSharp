@@ -30,20 +30,8 @@ public static class EmbeddingProviderSyncExtensions
         ArgumentNullException.ThrowIfNull(provider);
         ArgumentNullException.ThrowIfNull(texts);
 
-        if (provider is IBatchEmbeddingProvider batch)
-        {
-            return batch.GetTextEmbeddingsAsync(texts, use, CancellationToken.None)
-                .GetAwaiter()
-                .GetResult();
-        }
-
-        var results = new ReadOnlyMemory<float>[texts.Count];
-
-        for (int i = 0; i < texts.Count; i++)
-            results[i] = provider.GetTextEmbeddingAsync(texts[i], use, CancellationToken.None)
-                .GetAwaiter()
-                .GetResult();
-
-        return results;
+        return provider.GetTextEmbeddingsAsync(texts, use, CancellationToken.None)
+            .GetAwaiter()
+            .GetResult();
     }
 }

@@ -36,7 +36,7 @@ public static class SignificanceTests
         while (idx < diffs.Count)
         {
             int j = idx;
-            while (j + 1 < diffs.Count && diffs[j + 1].Value == diffs[idx].Value)
+            while (j + 1 < diffs.Count && diffs[j + 1].Value == diffs[idx].Value) // NOSONAR:S1244 (average exact ties)
             {
                 j++;
             }
@@ -110,7 +110,7 @@ public static class SignificanceTests
             centered[i] = diffs[i] - observed;
         }
 
-        var rng = new Random(12345);
+        var rng = new Random(12345); // NOSONAR:S2245 (fixed seed: the bootstrap is reproducible)
         int extreme = 0;
         for (int r = 0; r < resamples; r++)
         {

@@ -540,7 +540,7 @@ public sealed class NaiveBayesClassifier
 
             if (best is null ||
                 score > bestScore ||
-                (score == bestScore && string.CompareOrdinal(pair.Key, best) < 0))
+                (score == bestScore && string.CompareOrdinal(pair.Key, best) < 0)) // NOSONAR:S1244 (tie-break on an exact score tie)
             {
                 best = pair.Key;
                 bestScore = score;
@@ -1390,7 +1390,7 @@ public sealed class NaiveBayesClassifier
 
             while (j >= 0 &&
                    (logProbabilities[j] < probability ||
-                    (logProbabilities[j] == probability &&
+                    (logProbabilities[j] == probability && // NOSONAR:S1244 (tie-break on an exact score tie)
                      string.CompareOrdinal(categories[j], category) > 0)))
             {
                 logProbabilities[j + 1] = logProbabilities[j];

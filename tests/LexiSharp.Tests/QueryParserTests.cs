@@ -52,6 +52,22 @@ public class QueryParserTests
     }
 
     [Fact]
+    public void Parse_MultipleFreeSegmentsAndMultiplePhrases_KeepEveryPart()
+    {
+        var parsed = QueryParser.Parse(
+            "alpha \"machine learning\" beta \"deep learning\" gamma",
+            Tokenizer.Default);
+
+        Assert.Equal(new[] { "alpha", "beta", "gamma" }, parsed.FreeTerms);
+        Assert.Equal(2, parsed.Phrases.Count);
+        Assert.Equal(new[] { "machine", "learning" }, parsed.Phrases[0]);
+        Assert.Equal(new[] { "deep", "learning" }, parsed.Phrases[1]);
+        Assert.Equal(
+            new[] { "alpha", "beta", "gamma", "machine", "learning", "deep", "learning" },
+            parsed.AllTerms);
+    }
+
+    [Fact]
     public void Parse_MultiplePhrases_AreAllCaptured()
     {
         var parsed = QueryParser.Parse("\"machine learning\" vs \"deep learning\"", Tokenizer.Default);

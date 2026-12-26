@@ -184,7 +184,7 @@ public sealed class RegexEntityPattern : IEntityPattern
         ArgumentException.ThrowIfNullOrEmpty(pattern);
 
         Type = type;
-        _regex = new Regex(pattern, options | RegexOptions.Compiled);
+        _regex = new Regex(pattern, options | RegexOptions.Compiled, TimeSpan.FromSeconds(2));
     }
 
     /// <summary>The entity type produced.</summary>

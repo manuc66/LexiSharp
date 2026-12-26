@@ -609,16 +609,18 @@ public static class QueryParser
         else if (freeStart < query.Length)
             AddFree(query[freeStart..]);
 
-        IReadOnlyList<string> freeResult = multipleFree is not null
+        // The local functions below mutate the four slots; the analyzer's flow analysis does not
+        // track captured-local writes and treats these branches as unreachable.
+        IReadOnlyList<string> freeResult = multipleFree is not null // NOSONAR:S2583 (captured by AddFree)
             ? multipleFree
             : singleFree ?? Array.Empty<string>();
         IReadOnlyList<IReadOnlyList<string>> phraseResult;
 
-        if (multiplePhrases is not null)
+        if (multiplePhrases is not null) // NOSONAR:S2583 (captured by AddPhrase)
         {
             phraseResult = multiplePhrases;
         }
-        else if (singlePhrase is not null)
+        else if (singlePhrase is not null) // NOSONAR:S2583 (captured by AddPhrase)
         {
             phraseResult = new IReadOnlyList<string>[] { singlePhrase };
         }
@@ -630,7 +632,7 @@ public static class QueryParser
         IReadOnlyList<string> allTerms;
         int allCount = freeCount + phraseCount;
 
-        if (allCount == 0)
+        if (allCount == 0) // NOSONAR:S2583 (counts captured by AddFree/AddPhrase)
         {
             allTerms = Array.Empty<string>();
         }

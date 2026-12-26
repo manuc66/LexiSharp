@@ -678,7 +678,7 @@ public sealed class PreferenceLearner : IPreferencePolicy
 
     private static void Shuffle(int[] values, int seed)
     {
-        var random = new Random(seed);
+        var random = new Random(seed); // NOSONAR:S2245 (fixed seed: the shuffle is reproducible)
 
         for (int i = values.Length - 1; i > 0; i--)
         {
