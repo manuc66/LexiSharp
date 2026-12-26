@@ -1358,8 +1358,10 @@ dotnet run --project bench/LexiSharp.Cli -c Release -- benchmark ./notes \
 ```
 
 - `--queries` accepts a JSON object `{ "id": "query text", ... }` or a TSV `id⇥text`.
-- `--qrels` is a TSV `qid⇥docid[⇥grade]` (grades are read as binary relevance); a query
-  without any judgment is loaded but excluded from the metric averages.
+- `--qrels` is a TSV `qid⇥docid[⇥grade]`, or the standard four-column TREC qrels format
+  `qid iteration docid grade` (whitespace-separated; the iteration column is ignored, as in
+  `trec_eval`, and a negative judgment counts as non-relevant); a query without any judgment is
+  loaded but excluded from the metric averages.
 - `--configs` selects the comparison: `bm25`, `bm25-tuned` (fits `(k1, b)` on the labeled
   queries), `tfidf`, `ql` (query likelihood), `hybrid` (RRF over BM25 + TF-IDF),
   `bm25+`/`bm25l` (the variants at a fixed `delta`) and `bm25+-tuned`/`bm25l-tuned` (fitted
@@ -1391,8 +1393,10 @@ Python; `TrecRunEvaluator.Evaluate` returns the same `BenchmarkConfigResult` sha
 configuration, so the table, `--json` and `--tie-detail` work the same way. The rank column is
 ignored and the reader rule is applied — score descending, exact score tie broken by document id
 descending, `trec_eval`'s `comp_sim_docno` — because a run file is the shared object being
-measured, not an engine's internal order. `--ndcg-gain linear` selects the convention published
-baselines use; timing fields read as `—` because a recorded run carries no latency.
+measured, not an engine's internal order. `--qrels` accepts both this repository's TSV form and
+the standard four-column TREC qrels (`qid iteration docid grade`; iteration ignored, negative
+judgments non-relevant, as shipped by TREC-COVID). `--ndcg-gain linear` selects the convention
+published baselines use; timing fields read as `—` because a recorded run carries no latency.
 
 The BEIR harness scores an external run directly against its dataset, without exporting queries or
 qrels and without building an index:
@@ -1407,6 +1411,23 @@ It reports nDCG/MAP/MRR/R@10 with the same reader tie-break and tie-aware nDCG, 
 convention). In the other direction, `lexisharp benchmark ... --configs bm25 --run out.trec` writes
 the CLI's run for the single selected configuration, so the same file can be handed to
 `trec_eval`, PyTerrier or any TREC reader.
+
+#### Cross-check: TREC-COVID round 5 official run
+
+The NIST archive's official BM25 baseline run (`bm25_bl_run5`, 49 984 lines over 50 topics) was
+scored against the shipped Round-5 qrels (`qrels-covid_d5_j4.5-5.txt`, 23 151 judgments) and
+compared with the NIST result sheet (`bm25_bl_run5.pdf`):
+
+| Measure | NIST official | `score-run` |
+|---|---:|---:|
+| Mean nDCG@20 (`--top-k 20 --ndcg-gain linear`) | 0.4867 | **0.4867** |
+| MAP (`--top-k 1000 --ndcg-gain linear`) | 0.1586 | **0.1586** |
+
+The qrels file was read as shipped — four whitespace-separated columns with a `4.5`/`5` iteration
+and two `-1` judgments — without conversion; `queries.tsv` carries the 50 topic ids from the
+Round-5 topics. The match confirms the TREC reader, the `trec_eval` tie-break, the linear nDCG
+gain and the MAP denominator against NIST on real pooled judgments, not only against our own
+fixtures.
 
 #### Cross-check: PyTerrier/Terrier BM25 runs scored here
 

@@ -35,7 +35,8 @@ public static class Program
         + "  same metrics, reader tie-break (score descending, document id descending) and tie-aware\n"
         + "  nDCG the benchmark uses. The run file's rank column is ignored.\n"
         + "  --queries <file>     Labeled queries: a JSON object {\"id\": \"text\", ...} or a TSV 'id\\ttext'\n"
-        + "  --qrels <file>       Relevance judgments: TSV 'qid\\tdocid[\\tgrade]', one per line ('#' comments)\n"
+        + "  --qrels <file>       Relevance judgments: TSV 'qid\\tdocid[\\tgrade]' or TREC 'qid iter docid grade'\n"
+        + "                       (iteration ignored; negative grades count as non-relevant; '#' comments)\n"
         + "  --top-k <n>          Retrieval depth for every metric (default: 10)\n"
         + "  --limit <n>          Cap the number of queries evaluated (default: all)\n"
         + "  --ndcg-gain <mode>   nDCG gain convention for graded judgments: exponential (default) or linear\n"
@@ -47,7 +48,8 @@ public static class Program
     private const string Usage =
         "Usage: lexisharp benchmark <corpus-dir> --queries <file> --qrels <file> [options]\n"
         + "  --queries <file>    Labeled queries: a JSON object {\"id\": \"text\", ...} or a TSV 'id\\ttext'\n"
-        + "  --qrels <file>       Relevance judgments: TSV 'qid\\tdocid[\\tgrade]', one per line ('#' comments)\n"
+        + "  --qrels <file>       Relevance judgments: TSV 'qid\\tdocid[\\tgrade]' or TREC 'qid iter docid grade'\n"
+        + "                       (iteration ignored; negative grades count as non-relevant; '#' comments)\n"
         + "  --top-k <n>          Retrieval depth for every metric (default: 10)\n"
         + "  --limit <n>          Cap the number of queries evaluated (default: all)\n"
         + "  --configs <list>     Comma-separated: bm25, bm25-tuned, tfidf, ql, hybrid, bm25-semantic, bm25f, bm25f-title, bm25f-tuned, bm25-proximity, bm25-proximity-full, bm25-proximity-boost, bm25+, bm25+-tuned, bm25l, bm25l-tuned, static, hybrid-static (default: bm25,tfidf,ql,hybrid,bm25-tuned)\n"
@@ -1234,9 +1236,42 @@ public static class Program
             if (string.IsNullOrWhiteSpace(line) || line.StartsWith('#'))
                 continue;
 
-            string[] columns = line.Split('\t');
+            (string queryId, string documentId, double grade) = ParseQrelLine(line);
 
-            if (columns.Length < 2 || columns[0].Length == 0 || columns[1].Length == 0)
+            if (!qrels.TryGetValue(queryId, out var byDocument))
+            {
+                byDocument = new Dictionary<string, double>(StringComparer.Ordinal);
+                qrels[queryId] = byDocument;
+            }
+
+            byDocument[documentId] = Math.Max(byDocument.GetValueOrDefault(documentId), grade);
+        }
+
+        return qrels.ToDictionary(
+            pair => pair.Key,
+            pair => (IReadOnlyDictionary<string, double>)pair.Value,
+            StringComparer.Ordinal);
+    }
+
+    /// <summary>
+    /// Reads one line of either the CLI's TSV qrels format (<c>qid&lt;TAB&gt;docid[&lt;TAB&gt;grade]</c>)
+    /// or the standard four-column TREC qrels format (<c>qid iteration docid grade</c>, whitespace
+    /// separated). The iteration column is bookkeeping and ignored, as in <c>trec_eval</c>; a negative
+    /// judgment (TREC-COVID ships a few <c>-1</c> rows) is non-relevant, not an error.
+    /// </summary>
+    private static (string QueryId, string DocumentId, double Grade) ParseQrelLine(string line)
+    {
+        // Tabs win when present: a TSV docid may contain spaces, so splitting a TSV line on
+        // whitespace would silently turn one column into several. Standard TREC qrels use spaces
+        // (sometimes runs of them) and no tabs; four tab-separated columns are accepted too.
+        bool tabSeparated = line.Contains('\t');
+        string[] columns = tabSeparated
+            ? line.Split('\t')
+            : line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+
+        if (tabSeparated && columns.Length is 2 or 3)
+        {
+            if (columns[0].Length == 0 || columns[1].Length == 0)
                 throw new FormatException($"Expected 'qid\\tdocid[\\tgrade]' but got: {line}");
 
             // The grade column is optional: absent or unparsable means "relevant", the binary
@@ -1244,28 +1279,50 @@ public static class Program
             // judgment and must not fall back to the default grade of one.
             double grade = 1;
 
-            if (columns.Length >= 3
+            if (columns.Length == 3
                 && double.TryParse(columns[2], NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed))
             {
-                if (!double.IsFinite(parsed) || parsed < 0)
-                    throw new FormatException($"Qrel grade must be non-negative and finite: {columns[2]}");
-
-                grade = parsed;
+                grade = NormalizeGrade(parsed, columns[2]);
             }
 
-            if (!qrels.TryGetValue(columns[0], out var byDocument))
-            {
-                byDocument = new Dictionary<string, double>(StringComparer.Ordinal);
-                qrels[columns[0]] = byDocument;
-            }
-
-            byDocument[columns[1]] = Math.Max(byDocument.GetValueOrDefault(columns[1]), grade);
+            return (columns[0], columns[1], grade);
         }
 
-        return qrels.ToDictionary(
-            pair => pair.Key,
-            pair => (IReadOnlyDictionary<string, double>)pair.Value,
-            StringComparer.Ordinal);
+        if (columns.Length == 4)
+        {
+            if (columns[0].Length == 0 || columns[2].Length == 0)
+                throw new FormatException($"Expected 'qid iteration docid grade' but got: {line}");
+
+            if (!double.TryParse(columns[3], NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed))
+                throw new FormatException($"Qrel grade must be a finite number: {columns[3]}");
+
+            return (columns[0], columns[2], NormalizeGrade(parsed, columns[3]));
+        }
+
+        if (!tabSeparated && columns.Length == 3)
+        {
+            double grade = double.TryParse(columns[2], NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed)
+                ? NormalizeGrade(parsed, columns[2])
+                : 1;
+
+            return (columns[0], columns[1], grade);
+        }
+
+        if (!tabSeparated && columns.Length == 2)
+            return (columns[0], columns[1], 1);
+
+        throw new FormatException(
+            $"Expected 'qid\\tdocid[\\tgrade]' or TREC 'qid iteration docid grade' but got: {line}");
+    }
+
+    private static double NormalizeGrade(double parsed, string text)
+    {
+        if (!double.IsFinite(parsed))
+            throw new FormatException($"Qrel grade must be finite: {text}");
+
+        // trec_eval treats a non-positive judgment as not relevant. TREC-COVID's qrels carry two
+        // -1 rows; normalizing to zero keeps them explicit judgments without refusing the file.
+        return parsed < 0 ? 0 : parsed;
     }
 
     private static IReadOnlyList<BenchmarkConfig> ResolveConfigs(
