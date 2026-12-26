@@ -59,6 +59,13 @@ public static class Program
             return;
         }
 
+        // The public immutable SparseBlockMaxSearchEngine on a real sparse vector set. See SparseBlockMaxLane.
+        if (args.Length > 0 && args[0] == "sparse-block-max")
+        {
+            SparseBlockLane.RunPublic(args[1..]);
+            return;
+        }
+
         // Prefix expansion against an ordered vocabulary and against the whole-vocabulary walk.
         // See VocabularyLane.
         if (args.Length > 0 && args[0] == "prefix-expansion")

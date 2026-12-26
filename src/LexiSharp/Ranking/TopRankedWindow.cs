@@ -176,6 +176,12 @@ internal sealed class TopRankedWindow : IDisposable
     /// <summary>Number of entries currently retained (at most the window size).</summary>
     public int Count => _count;
 
+    /// <summary>
+    /// Score of the worst retained entry once the window is full, or <c>0</c> while it still has room.
+    /// A block-max traversal compares its candidate upper bounds against this threshold to skip.
+    /// </summary>
+    internal double WorstScore => _count >= _limit ? _entries[0].Score : 0;
+
 
     /// <summary>
     /// Offers a candidate to the window. Returns without keeping it when the window is full and the

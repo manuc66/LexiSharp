@@ -168,6 +168,13 @@ persistence, `MessagePackSparseIndexPersistence` serializes the stored weights d
 `PostgresSparseSearchEngine` is the same model over `pgvector sparsevec`. In every backend, only
 **queries** keep needing the provider after the corpus is loaded.
 
+For a read-mostly snapshot, `SparseBlockMaxSearchEngine` builds an immutable block-max layout from
+`IEnumerable<SparseIndexEntry>` and the same query provider (`SparseBlockMaxOptions`: block size 8,
+deterministic clustered or insertion order, exact `Float32` or opt-in `Uint8` document weights).
+It gates filters and exclusions before folding a posting and exposes the same search options; the
+trade-off is measured in `docs/benchmarks.md`: short queries (NFCorpus) benefit from small blocks,
+while long common-term queries (SciFact) stay faster on the inverted `SparseTextSearchEngine`.
+
 ## Semantic lexical expansion (`LexiSharp.Expansion`)
 
 A query (or a document) rarely uses the *exact* vocabulary of what it is about. The

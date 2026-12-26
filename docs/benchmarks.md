@@ -1505,6 +1505,65 @@ the 16-bit score budget, whereas NFCorpus's 25-term queries (scores ~4,000) stay
 and match (0.3601 vs 0.3594). This is why the external nDCG check is quoted on NFCorpus and the
 SciFact figures above are the C# lane's own.
 
+## Public block-max engine (`sparse-block-max`): the shipped class on real vectors
+
+The lanes above measure prototypes and ceilings. `sparse-block-max` builds the public
+`SparseBlockMaxSearchEngine` through its real constructor and compares it on the same vector set
+with the exhaustive `SparseTextSearchEngine` in the same process:
+
+```bash
+dotnet run --project bench/LexiSharp.Benchmarks -c Release -- sparse-block-max \
+  --vectors bench/LexiSharp.Eval/data/sparse-vectors --corpus nfcorpus \
+  --sizes 8,32,128 --orders insertion,cluster --precision float,uint8
+```
+
+The engine is an immutable snapshot built from `SparseIndexEntry` vectors. It stores term-major
+postings plus a sparse per-term CSR of block ids, block maxima and the posting range of each block;
+it never allocates a dense `term × block` table. A query computes each block's upper bound from the
+CSR entries of its terms, visits blocks in descending bound order (256 buckets), and folds only the
+matching query-term postings inside visited blocks, stopping when the current `Offset + Limit`
+window threshold dominates the next bound. Metadata filters and exclusions are gated before a
+posting is folded. `Float32` is the exact default; `Uint8` quantizes document weights to `0..255`
+relative to the corpus maximum and returns scores in that quantized scale.
+
+**Measured on this host under concurrent build load — indicative, not a quiet benchmark host.**
+NFCorpus (3,633 documents, 323 judged queries): the reference `SparseTextSearchEngine` had build
+0.35 s, p50 0.138 ms. Public rows (p50 ms, ordered top-10 mismatches against the reference,
+max score difference for Float32):
+
+| Order | Window | Float32 p50 | Uint8 p50 | Ordered mismatches |
+|---|---|---:|---:|---:|
+| insertion | 8 | 0.152 | 0.135 | 0 F32 / 77 U8 |
+| insertion | 32 | 0.166 | 0.157 | 0 F32 / 77 U8 |
+| insertion | 128 | 0.185 | 0.159 | 0 F32 / 77 U8 |
+| cluster | 8 | 0.146 | 0.160 | 0 F32 / 77 U8 |
+| cluster | 32 | 0.103 | 0.145 | 0 F32 / 77 U8 |
+| cluster | 128 | 0.165 | 0.129 | 0 F32 / 77 U8 |
+
+Every Float32 row matched the reference page exactly (`maxΔscore 0`); every Uint8 row had mean
+top-10 set overlap 99.0 %. Cluster builds took roughly 0.7–2.0 s under load against 0.2–0.4 s for
+insertion (quiet runs measured ~0.6–0.8 s vs ~0.13–0.25 s), because the sparse k-means centroid
+arrays and order assignment are paid once.
+
+SciFact (5,183 documents, 300 judged queries): reference build 0.66 s, p50 0.487 ms. Cluster b=8/32/
+128 read **1.087 / 0.873 / 0.426 ms** Float32 and **1.029 / 0.908 / 0.784 ms** Uint8, with 0
+Float32 mismatches and 55 Uint8 ordered mismatches at 99.0 % overlap. Insertion b=8 was 1.741 ms
+float / 1.706 ms uint8; b=128 was 0.753 / 0.471 ms.
+
+**What this says, and what it does not.** The public class preserves the lane's gains against an
+exhaustive *forward* scan (NFCorpus's ~0.10–0.15 ms is roughly an order of magnitude below the
+exhaustive forward lane's 1.48 ms), and adds no measurable class overhead that changes that
+picture. It is
+**not** uniformly faster than the shipped `SparseTextSearchEngine`: that engine already folds only
+query-term postings through an inverted index, and on SciFact's long, common-term queries it stays
+faster than block-max at small windows because block-bound entry setup (tens of thousands of
+term-block entries per query at b=8) outweighs the skipped postings. Larger blocks cut that setup
+and bring SciFact b=128 close to the reference, while NFCorpus short queries see the block-max win
+at b=8. Choose by query length and corpus: `SparseTextSearchEngine` for long broad queries,
+`SparseBlockMaxSearchEngine` when the small-window traversal is wanted (and for its immutable
+snapshot/quantized options). Limitations: one shared host, no SIMD scoring, no concurrent writes
+(the engine is immutable), and Uint8 scores are in quantized units, not the original weight scale.
+
 ## Cursor lane (`cursor`): a tail query's p50, p99 and allocation
 
 The accumulating pass walks the posting lists term at a time and folds them into a buffer as long as

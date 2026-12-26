@@ -560,6 +560,10 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `JournalOptions` | record | — | What a store's write-ahead journal does: whether it exists, when it flushes, and how much it may let accumulate. |
 | `SegmentSourceMode` | enum | — | How a store opens the segments already in its directory. |
 | `SegmentedTextIndex` | class | `ICandidateIndex`, `IDisposable`, `IReadOnlyTextIndex`, `ITextIndex`, `IVocabularyIndex` | A search index that can be written to and read back from disk: immutable segments, a live overlay, and tombstones that survive until a merge reclaims them. |
+| `SparseBlockMaxOptions` | record | — | Configuration for SparseBlockMaxSearchEngine. |
+| `SparseBlockMaxSearchEngine` | class | `IQuerySyntaxSupport`, `ITextSearchEngine` | Immutable in-memory sparse search engine with block-max pruning over an ordered snapshot. |
+| `SparseBlockOrder` | enum | — | Document order used by SparseBlockMaxSearchEngine to group postings into block-maximum windows. |
+| `SparseBlockPrecision` | enum | — | Weight representation stored in a SparseBlockMaxSearchEngine snapshot. |
 | `SparseIndexEntry` | record | — | A document together with its stored sparse vector — the atomic unit of Export and Import, and what a persistence backend serializes to reload a corpus without… |
 | `SparseTextSearchEngine` | class | `IQuerySyntaxSupport`, `ITextSearchEngine` | In-memory sparse search engine: indexes documents as their sparse learned embeddings (SPLADE, uniCOIL, ...) and answers queries by dot-product scoring. |
 | `VectorIndexEntry` | record | — | A document together with its stored dense embedding — the atomic unit of Export / Import, letting a corpus be reloaded without re-embedding it. |

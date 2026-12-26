@@ -2,6 +2,20 @@
 
 ### Added
 
+- **`SparseBlockMaxSearchEngine`: immutable public block-max sparse engine.** Builds once from
+  `IEnumerable<SparseIndexEntry>` and an `ISparseEmbeddingProvider`; writes (`Index`/`Add`/
+  `Remove`/`Clear`) throw `NotSupportedException`. `SparseBlockMaxOptions` selects `BlockSize`
+  (default 8), document order (`Insertion`/`Cluster`, default deterministic sparse k-means
+  `Cluster`) and precision (`Float32` exact default, `Uint8` opt-in document quantization in the
+  `0..255` scale). The layout is a sparse per-term CSR of block ids, block maxima and posting
+  ranges over term-major postings — no dense `term × block` table — with filter/exclusion gating
+  before posting folding, `Offset`/`Limit`/`MinimumScore`/`TieBreak`, `SearchInto`, `SearchAsync`,
+  a concurrent query-embedding cache and `SearchTrace` (`SparseBlockMax`). Float32 pages match
+  `SparseTextSearchEngine` exactly on the measured corpora (`SparseBlockMaxSearchEngineTests`);
+  through the public class NFCorpus b=8 reads ~0.10–0.15 ms p50 against ~0.14 ms for the inverted
+  engine on a shared host, while SciFact's long queries stay faster on `SparseTextSearchEngine`
+  (the public b=8 win there is against forward scanning, not inverted scoring; b=128 narrows the
+  gap). Benchmark lane `sparse-block-max`, limits and figures in `docs/benchmarks.md`.
 - **Page overlap between two rankings (`RankingOverlap`).** `JaccardAtK` and `JaccardDistanceAtK`
   compare the top-k document-id sets of two rankings (order ignored; both empty = 1, one empty = 0);
   `RankBiasedOverlap` weights shared prefixes at each rank with persistence (default 0.9) to see
