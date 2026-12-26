@@ -607,6 +607,35 @@ internal sealed class SegmentTextIndex : IReadOnlyTextIndex, IAccumulatingIndex,
     /// caller cannot safely hold, and a second walk taken while the first is live would disturb the
     /// thread's scratch buffer.
     /// </remarks>
+    /// <summary>
+    /// Whether this segment holds at least one posting for <paramref name="term"/> whose chain-wide
+    /// ordinal is not in <paramref name="dead"/>.
+    /// </summary>
+    /// <remarks>
+    /// Used when a flush collects its vocabulary: a term carried only by tombstoned documents must not
+    /// be written into the compacted segment, or it would survive every later merge with an empty
+    /// posting list and keep the vocabulary from ever shrinking after a deletion.
+    /// </remarks>
+    internal bool HasLivePosting(ReadOnlySpan<char> term, int baseOrdinal, HashSet<int> dead)
+    {
+        if (!_reader.TryFindTerm(term, out _, out var postings))
+            return false;
+
+        if (dead.Count == 0)
+            return true;
+
+        while (postings.MoveNext())
+        {
+            while (postings.TryReadEntry(out int local, out _))
+            {
+                if (!dead.Contains(local + baseOrdinal))
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
     internal void AppendGlobalPostings(
         ReadOnlySpan<char> term,
         int offset,

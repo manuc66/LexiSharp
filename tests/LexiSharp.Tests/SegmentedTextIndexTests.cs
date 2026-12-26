@@ -155,6 +155,39 @@ public class SegmentedTextIndexTests
     }
 
     [Fact]
+    public void ACommitDropsTermsOnlyTheRemovedDocumentCarried()
+    {
+        // A term carried only by a tombstoned segment record must not be written into the next
+        // compacted segment with an empty posting list: it would stay in Vocabulary and VocabularySize
+        // after the commit, and forever after, while DocumentFrequency reads zero and the rebuilt
+        // in-memory index holds no such term.
+        using var temp = TempDirectory.Create();
+        string directory = Path.Combine(temp.Path, "store");
+
+        using var store = new SegmentedTextIndex(directory, journal: JournalOptions.Disabled);
+        store.Add(new SearchDocument("kept", "alpha"));
+        store.Add(new SearchDocument("removed", "unique gone"));
+
+        using var first = store.Commit();
+        Assert.Contains("unique", ((IVocabularyIndex)first).Vocabulary);
+
+        Assert.True(first.Remove("removed"));
+
+        using var second = first.Commit();
+
+        var memory = new InMemoryTextIndex();
+        memory.Index([new SearchDocument("kept", "alpha")]);
+
+        Assert.Equal(memory.Count, second.Count);
+        Assert.Equal(memory.VocabularySize, second.VocabularySize);
+        Assert.Equal(0, second.DocumentFrequency("unique"));
+        Assert.DoesNotContain("unique", ((IVocabularyIndex)second).Vocabulary);
+        Assert.Equal(
+            ((IVocabularyIndex)memory).Vocabulary.OrderBy(term => term, StringComparer.Ordinal),
+            ((IVocabularyIndex)second).Vocabulary.OrderBy(term => term, StringComparer.Ordinal));
+    }
+
+    [Fact]
     public void ACommitMakesTheWritesDurable()
     {
         string directory = NewDirectory();

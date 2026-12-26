@@ -218,7 +218,7 @@ internal sealed class SegmentChain : IReadOnlyTextIndex, IAccumulatingIndex, ICa
     /// When <paramref name="terms"/> is non-null, each distinct term is added to it;
     /// otherwise only the count is tracked. Returns the number of distinct terms found.
     /// </summary>
-    private int MergeDistinctTerms(List<string>? terms, out int count)
+    private int MergeDistinctTerms(List<string>? terms, out int count, bool liveOnly = false)
     {
         terms ??= [];
         count = 0;
@@ -254,8 +254,12 @@ internal sealed class SegmentChain : IReadOnlyTextIndex, IAccumulatingIndex, ICa
 
                 if (last is null || string.CompareOrdinal(smallest, last) != 0)
                 {
-                    terms.Add(smallest);
-                    count++;
+                    if (!liveOnly || HasLiveSegmentPosting(smallest))
+                    {
+                        terms.Add(smallest);
+                        count++;
+                    }
+
                     last = smallest;
                 }
 
@@ -296,6 +300,49 @@ internal sealed class SegmentChain : IReadOnlyTextIndex, IAccumulatingIndex, ICa
             foreach (var cursor in cursors)
                 cursor?.Dispose();
         }
+    }
+
+    /// <summary>
+    /// Whether any segment carries a posting for <paramref name="term"/> whose chain-wide ordinal is
+    /// not tombstoned. The quick df bound avoids walking postings for every term denser than the whole
+    /// tombstone set; only the rarer terms need the live-ordinal check.
+    /// </summary>
+    private bool HasLiveSegmentPosting(string term)
+    {
+        if (_dead.Count == 0)
+            return true;
+
+        for (int i = 0; i < _segments.Length; i++)
+        {
+            var segment = _segments[i];
+
+            if (segment.DocumentFrequency(term) == 0)
+                continue;
+
+            if (segment.DocumentFrequency(term) > _dead.Count
+                || segment.HasLivePosting(term.AsSpan(), _bases[i], _dead))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// The distinct terms of the live corpus only: a term carried solely by tombstoned documents is
+    /// dropped. This is the vocabulary a flush writes into the compacted segment; the chain's own
+    /// frozen <see cref="VocabularySize"/> and vocabulary keep counting dead terms until that merge,
+    /// as every other statistic does.
+    /// </summary>
+    internal string[] CollectLiveDistinctTerms()
+    {
+        if (!HasSegmentTerms())
+            return _overlay.CollectSortedTerms();
+
+        var terms = new List<string>();
+        MergeDistinctTerms(terms, out _, liveOnly: true);
+        return [.. terms];
     }
 
     /// <summary>

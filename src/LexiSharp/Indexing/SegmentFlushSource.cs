@@ -99,7 +99,7 @@ internal sealed class SegmentFlushSource : ITextIndex, ISpanAccumulatingIndex, I
             _lengths = null;
             _byLocal = null;
             _count = space;
-            _terms = chain.CollectDistinctTerms();
+            _terms = chain.CollectLiveDistinctTerms();
             return;
         }
 
@@ -140,7 +140,7 @@ internal sealed class SegmentFlushSource : ITextIndex, ISpanAccumulatingIndex, I
         // three of the six a term's resolution allocates.
         _identity = identity;
         _count = local;
-        _terms = chain.CollectDistinctTerms();
+        _terms = chain.CollectLiveDistinctTerms();
     }
 
     public int Count => _count;
@@ -383,8 +383,9 @@ internal sealed class SegmentFlushSource : ITextIndex, ISpanAccumulatingIndex, I
 
         if (compacted.Count == 0)
         {
-            // Every document carrying the term is gone. The term still belongs in the dictionary —
-            // dropping it would change the vocabulary — so it is written with an empty posting list.
+            // Defensive view: the flush vocabulary is live-only, so the writer should not resolve a
+            // term with no live postings. Keep an empty view here rather than letting the writer build
+            // offsets from an empty list.
             postings = new PostingView([], [], _lengths!);
 
             return true;
