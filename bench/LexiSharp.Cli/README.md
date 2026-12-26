@@ -77,8 +77,9 @@ lexisharp score-run external.trec --queries queries.json --qrels qrels.tsv --top
 `--queries` takes a JSON object `{"id": "text"}` or a TSV `id<TAB>text`; `--qrels` takes a TSV of
 `qid<TAB>docid[<TAB>grade]`. `--configs` also accepts `static` (dense retrieval with a static
 Model2Vec provider) and `hybrid-static` (BM25 + that provider by reciprocal rank fusion); both take
-the checkpoint directory through `--model <dir>`. `lexisharp benchmark --help` lists every option
-and every configuration name.
+the checkpoint directory through `--model <dir>`. `benchmark --configs bm25 --run out.trec` writes
+the selected configuration's ranking as a TREC run file, readable by `trec_eval`, PyTerrier or
+`lexisharp score-run`. `lexisharp benchmark --help` lists every option and every configuration name.
 
 ## Source and documentation
 

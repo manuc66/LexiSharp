@@ -1,4 +1,5 @@
 using System.Globalization;
+using LexiSharp.Benchmarking;
 using LexiSharp.Core;
 using LexiSharp.Expansion;
 using LexiSharp.Hybrid;
@@ -269,6 +270,7 @@ public static class Program
                 options.ReferenceBm25, options.QueryFrequency, options.ScoreRounding,
                 options.SaturationConstant, options.SinglePrecision, options.Dense, options.DensePackage,
                 options.DenseSeq, options.Tuned, reranker, options.RerankCandidates, options.RunPath,
+                options.ScoreRunPath,
                 options.Jobs, options.IndexCache, options.ParseQuerySyntax, options.QuerySyntaxReference,
                 options.Segment, options.TuneBm25F, options.TuneSearchOptions, options.Bm25Va,
                 options.TuneBm25Va, options.AnalyzePath, options.AnalyzeBaseline, options.AnalyzeCandidate,
@@ -311,6 +313,7 @@ public static class Program
         public bool SaturationConstant = true;
         public bool SinglePrecision;
         public string? RunPath;
+        public string? ScoreRunPath;
         public int Jobs = DefaultJobs();
         public string? IndexCache;
 
@@ -596,6 +599,9 @@ public static class Program
                     return true;
                 case "--run" when i + 1 < args.Length:
                     RunPath = args[++i];
+                    return true;
+                case "--score-run" when i + 1 < args.Length:
+                    ScoreRunPath = args[++i];
                     return true;
                 case "--jobs" when i + 1 < args.Length:
                     Jobs = ParsePositive(args[++i], "--jobs");
@@ -883,9 +889,44 @@ public static class Program
 
         public int? Validate() =>
             ValidateMetricDepth()
+            ?? ValidateScoreRunMode()
             ?? ValidateAnalysisOptions()
             ?? ValidateDiagnosisOptions()
             ?? ValidateBackendOptions();
+
+        private int? ValidateScoreRunMode()
+        {
+            if (ScoreRunPath is null)
+                return null;
+
+            if (DatasetArg == "all")
+            {
+                Console.Error.WriteLine(
+                    "--score-run scores one corpus at a time: a run's query ids belong to one corpus's " +
+                    "qrels, so name a single --dataset.");
+                return 2;
+            }
+
+            var inert = new List<string>();
+            CollectInertReportFlags(inert);
+            CollectInertLaneFlags(inert);
+            CollectInertTuningFlags(inert);
+            if (Dense || DensePackage) inert.Add("--dense");
+            if (Rerank || RerankPackage) inert.Add("--rerank");
+            if (StaticModelDir is not null) inert.Add("--static-model");
+            if (DiagnoseDocument is not null) inert.Add("--diagnose-doc");
+            if (AnalysisDiff is not null) inert.Add("--analysis-diff");
+            if (Segment) inert.Add("--segment");
+
+            if (inert.Count == 0)
+                return null;
+
+            Console.Error.WriteLine(
+                "--score-run scores a TREC run instead of building an index, so " +
+                string.Join(", ", inert) + " would not be used. Drop " +
+                (inert.Count == 1 ? "it" : "them") + ", or drop --score-run.");
+            return 2;
+        }
 
         private int? ValidateMetricDepth()
         {
@@ -1399,7 +1440,7 @@ public static class Program
         string analysisDescription, NdcgGain gain, bool excludeQueryDocument, bool fingerprintOnly,
         Bm25Parameters? referenceBm25, bool queryFrequency, bool scoreRounding, bool saturationConstant,
         bool singlePrecision, bool dense, bool densePackage, int denseSeq, bool tuned,
-        IReranker? reranker, int rerankCandidates, string? runPath, int jobs, string? indexCache,
+        IReranker? reranker, int rerankCandidates, string? runPath, string? scoreRunPath, int jobs, string? indexCache,
         bool parseQuerySyntax, bool referenceIndexStatistics, bool segment, bool tuneBm25F,
         bool tuneSearchOptions, bool bm25Va, bool tuneBm25Va,
         string? analyzePath, string analyzeBaseline, string? analyzeCandidate,
@@ -1422,6 +1463,12 @@ public static class Program
         int testQueries = corpus.TestRelevance.Count;
 
         Console.WriteLine($"Corpus: {corpus.Documents.Count} documents, {corpus.Queries.Count} queries, {testQueries} test queries with relevance; evaluating {(limit is null ? testQueries : Math.Min(testQueries, limit.Value))}.");
+
+        if (scoreRunPath is not null)
+        {
+            ScoreExternalRun(corpus, scoreRunPath, limit, excludeQueryDocument, gain);
+            return;
+        }
 
         // The fingerprint comes first, and independently of every score below: it says whether this
         // run indexed the same thing as the reference, which is the question a percentage gap
@@ -2166,10 +2213,19 @@ public static class Program
                 result.MrrAt10.ToString("0.000", CultureInfo.InvariantCulture).PadLeft(widths[3]),
                 result.RecallAt10.ToString("0.000", CultureInfo.InvariantCulture).PadLeft(widths[4]),
                 result.Queries.ToString(CultureInfo.InvariantCulture).PadLeft(widths[5]),
-                result.Elapsed.TotalSeconds.ToString("0.0s", CultureInfo.InvariantCulture).PadLeft(widths[6]),
+                // A scored TREC run carries no clock: zero is "not measured", not "free".
+                result.Elapsed == TimeSpan.Zero
+                    ? "—".PadLeft(widths[6])
+                    : result.Elapsed.TotalSeconds.ToString("0.0s", CultureInfo.InvariantCulture).PadLeft(widths[6]),
             };
 
             Console.WriteLine(string.Join(" | ", cells));
+        }
+
+        if (results.All(result => result.Elapsed == TimeSpan.Zero))
+        {
+            Console.WriteLine("Wall is — for a recorded run: scoring a TREC file retrieves nothing, so it times nothing.");
+            return;
         }
 
         // The column is a whole-configuration clock at the requested parallelism, and reading it as a
@@ -2178,6 +2234,76 @@ public static class Program
         Console.WriteLine(
             $"Wall is the whole configuration's clock at --jobs {jobs}, not a per-query latency: "
             + "divide by Queries for throughput, and run --jobs 1 for latency.");
+    }
+
+    /// <summary>
+    /// Scores an external TREC run against the selected BEIR dataset's queries and qrels, without
+    /// building an index: the run is the object measured.
+    /// </summary>
+    private static void ScoreExternalRun(
+        BeirCorpus corpus,
+        string runPath,
+        int? limit,
+        bool excludeQueryDocument,
+        NdcgGain gain)
+    {
+        TrecRun run = TrecRun.Read(runPath);
+        List<EvaluatedQuery> evaluated = Evaluation.BuildQueries(corpus, limit, excludeQueryDocument);
+        var queries = evaluated
+            .Select(query => new BenchmarkQuery(query.Query.Id, query.Query.Text, query.Graded))
+            .ToList();
+        var datasetQueryIds = queries.Select(query => query.Id).ToHashSet(StringComparer.Ordinal);
+        int matching = run.QueryIds.Count(datasetQueryIds.Contains);
+
+        if (matching == 0)
+        {
+            throw new ArgumentException(
+                $"The run file '{runPath}' has no query id in common with {corpus.Name} " +
+                $"({queries.Count} judged queries). Check --dataset and the run's qid column.");
+        }
+
+        // --exclude-query-doc is a retrieval convention ArguAna needs; applied to a recorded run it
+        // removes the query's own document from the ranking before measuring, exactly as the
+        // in-process run would have left it out.
+        Dictionary<string, IReadOnlySet<string>> excluded = evaluated
+            .Where(query => query.Excluded is { Count: > 0 })
+            .ToDictionary(query => query.Query.Id, query => query.Excluded!, StringComparer.Ordinal);
+        TrecRun effectiveRun = excluded.Count == 0
+            ? run
+            : new TrecRun(run.Entries.Where(entry =>
+                !(excluded.TryGetValue(entry.QueryId, out IReadOnlySet<string>? excludedIds)
+                    && excludedIds.Contains(entry.DocumentId))));
+
+        Console.WriteLine(
+            $"External run: {runPath} — {run.Entries.Count:N0} entries, {run.QueryIds.Count:N0} queries, " +
+            $"{matching} matching this corpus.");
+
+        BenchmarkConfigResult result = TrecRunEvaluator.Evaluate(
+            effectiveRun, queries, MetricDepth.Cutoff, gain, Path.GetFileName(runPath));
+
+        PrintTable(
+            [
+                new ConfigResult(
+                    result.Name,
+                    result.JudgedQueries,
+                    result.Metrics.NdcgAtK,
+                    result.Metrics.MapAtK,
+                    result.Metrics.MrrAtK,
+                    result.Metrics.RecallAtK,
+                    TimeSpan.Zero),
+            ],
+            jobs: 1);
+
+        if (result.TieAware is { } tie)
+        {
+            Console.WriteLine(
+                $"Tie-aware nDCG@{MetricDepth.Cutoff}: point {tie.MeanNdcgOverMeasured.ToString("0.0000", CultureInfo.InvariantCulture)}, " +
+                $"expected {tie.MeanExpectedNdcg.ToString("0.0000", CultureInfo.InvariantCulture)}, " +
+                $"width {tie.MeanWidth.ToString("0.0000", CultureInfo.InvariantCulture)}, " +
+                $"measured {tie.Measured}/{tie.Queries} — determined {tie.Determined}, " +
+                $"tied-in-page {tie.TiedWithinPage}, tied-at-cut {tie.TiedAtCut}, " +
+                $"cut-unknown {tie.CutUnobserved}, no-discrimination {tie.NoDiscrimination}.");
+        }
     }
 
     /// <summary>
@@ -2670,6 +2796,14 @@ public static class Program
                                 number can be read back one query at a time instead of only in
                                 aggregate. Uses the retrieval stack's defaults (k1=0.9, b=0.4) when
                                 --reference-bm25 is not given.
+              --score-run <file>
+                                Score an external TREC run (PyTerrier, Anserini, trec_eval, ...) against
+                                this dataset's queries and qrels instead of building an index and
+                                printing the table. Metrics are at @10, with the reader tie-break
+                                (score descending, document id descending), the --ndcg-gain convention
+                                and the same tie-aware nDCG as the benchmark. --exclude-query-doc removes
+                                the query's own document from the run before measuring. Name a single
+                                --dataset; --limit caps the queries evaluated.
               --verify-reference [<file>]
                                 Replay every configuration in reference/pinned.json and report which
                                 ones drifted. Exits 1 on any drift, so it can gate a build. The file

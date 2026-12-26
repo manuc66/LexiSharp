@@ -53,6 +53,7 @@ public static class Program
         + "  --configs <list>     Comma-separated: bm25, bm25-tuned, tfidf, ql, hybrid, bm25-semantic, bm25f, bm25f-title, bm25f-tuned, bm25-proximity, bm25-proximity-full, bm25-proximity-boost, bm25+, bm25+-tuned, bm25l, bm25l-tuned, static, hybrid-static (default: bm25,tfidf,ql,hybrid,bm25-tuned)\n"
         + "  --model <dir>        Model2Vec checkpoint directory; required by the static and hybrid-static configs\n"
         + "  --metric <name>      Objective the *-tuned configs maximize: precision, recall, f1, ndcg (default: f1)\n"
+        + "  --run <path>         Write the TREC run file for the single configuration selected by --configs\n"
         + "  --json <path>        Write the results as JSON to this file\n"
         + "  --tie-detail         List every query whose ordering the scores did not decide\n"
         + "  --help, -h           Show this help\n"
@@ -162,7 +163,7 @@ public static class Program
             foreach (var candidate in new[]
                      {
                          options.CorpusDir, options.QueriesPath, options.QrelsPath, options.JsonPath,
-                         options.OutPath, options.AgainstPath, options.ModelDir,
+                         options.OutPath, options.AgainstPath, options.ModelDir, options.RunPath,
                      })
             {
                 if (candidate is not null)
@@ -359,7 +360,7 @@ public static class Program
         _ => Run(
             options.CorpusDir!, options.QueriesPath!, options.QrelsPath!, options.TopK, options.Limit,
             options.ConfigNames, options.JsonPath, options.TuningMetric, options.TieDetail,
-            options.ModelDir),
+            options.ModelDir, options.RunPath),
     };
 
     private sealed class BenchmarkArguments
@@ -373,6 +374,7 @@ public static class Program
         public string? OutPath;
         public string? AgainstPath;
         public string? ModelDir;
+        public string? RunPath;
         public double Epsilon = 1e-9;
         public int TopK = 10;
         public int? Limit;
@@ -468,6 +470,9 @@ public static class Program
                     return true;
                 case "--against" when i + 1 < args.Length:
                     AgainstPath = args[++i];
+                    return true;
+                case "--run" when i + 1 < args.Length:
+                    RunPath = args[++i];
                     return true;
                 default:
                     return false;
@@ -1045,7 +1050,8 @@ public static class Program
         string? jsonPath,
         TuningMetric tuningMetric,
         bool tieDetail,
-        string? modelDir = null)
+        string? modelDir = null,
+        string? runPath = null)
     {
         using var cts = new CancellationTokenSource();
         Console.CancelKeyPress += (_, eventArgs) =>
@@ -1055,6 +1061,13 @@ public static class Program
         };
 
         var configs = ResolveConfigs(configNames, tuningMetric, modelDir);
+
+        if (runPath is not null && configs.Count != 1)
+        {
+            throw new ArgumentException(
+                $"--run writes one configuration's TREC run, but --configs selected {configs.Count}. "
+                + "Name exactly one configuration, e.g. --configs bm25.");
+        }
 
         var documents = LoadCorpus(corpusDir);
         var queries = LoadQueries(queriesPath, qrelsPath, limit);
@@ -1074,6 +1087,13 @@ public static class Program
 
         PrintTable(results, topK, tieDetail);
 
+        if (runPath is not null)
+        {
+            WriteRun(runPath, results[0], topK);
+            Console.WriteLine();
+            Console.WriteLine($"Run file written to {runPath}");
+        }
+
         if (jsonPath is not null)
         {
             WriteJson(jsonPath, corpusDir, documents.Count, queries, topK, results);
@@ -1082,6 +1102,36 @@ public static class Program
         }
 
         return 0;
+    }
+
+    private static void WriteRun(string path, BenchmarkConfigResult result, int topK)
+    {
+        // A TREC tag is one whitespace-delimited column: a configuration name with spaces
+        // ("BM25 + proximity (damp, s=1)") would split the line and stop being a run file.
+        string tag = new(result.Name.Where(character => !char.IsWhiteSpace(character)).ToArray());
+
+        if (tag.Length == 0)
+            tag = "LexiSharp";
+
+        var entries = new List<TrecRunEntry>();
+
+        foreach (var query in result.PerQuery)
+        {
+            for (int i = 0; i < query.RetrievedIds.Count; i++)
+            {
+                double score = query.RetrievedScores is not null && i < query.RetrievedScores.Count
+                    ? query.RetrievedScores[i]
+                    : 0;
+
+                entries.Add(new TrecRunEntry(query.QueryId, query.RetrievedIds[i], i + 1, score, tag));
+            }
+        }
+
+        new TrecRun(entries).Write(path);
+
+        Console.WriteLine(
+            $"Run: {result.Name} — {result.PerQuery.Count:N0} judged queries, " +
+            $"{entries.Count:N0} lines, depth {topK}.");
     }
 
     internal static IReadOnlyList<SearchDocument> LoadCorpus(string corpusDir)

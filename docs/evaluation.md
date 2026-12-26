@@ -1394,6 +1394,20 @@ descending, `trec_eval`'s `comp_sim_docno` — because a run file is the shared 
 measured, not an engine's internal order. `--ndcg-gain linear` selects the convention published
 baselines use; timing fields read as `—` because a recorded run carries no latency.
 
+The BEIR harness scores an external run directly against its dataset, without exporting queries or
+qrels and without building an index:
+
+```bash
+dotnet run --project bench/LexiSharp.Eval -c Release -- --dataset scifact \
+  --score-run pyterrier-bm25.trec --ndcg-gain linear
+```
+
+It reports nDCG/MAP/MRR/R@10 with the same reader tie-break and tie-aware nDCG, and
+`--exclude-query-doc` removes the query's own document from the run before measuring (the ArguAna
+convention). In the other direction, `lexisharp benchmark ... --configs bm25 --run out.trec` writes
+the CLI's run for the single selected configuration, so the same file can be handed to
+`trec_eval`, PyTerrier or any TREC reader.
+
 ### A persistent store from the CLI
 
 `segment` builds a corpus into a `SegmentedTextIndex` on disk, changes it, and searches it — each
