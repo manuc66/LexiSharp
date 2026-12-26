@@ -103,6 +103,9 @@ dotnet run --project bench/LexiSharp.Eval -c Release -- --verify-reference
 # The routing ceiling: how much a per-query router could gain on one corpus.
 dotnet run --project bench/LexiSharp.Eval -c Release -- routing-probe --dataset nfcorpus
 
+# Fusion normalizer × combiner × weight search, weight fitted out of fold.
+dotnet run --project bench/LexiSharp.Eval -c Release -- fusion-optimize --dataset scifact
+
 # Cheap: what the index holds, against the reference index. No scoring.
 dotnet run --project bench/LexiSharp.Eval -c Release -- --dataset all --fingerprint --analyzer english
 
@@ -215,6 +218,51 @@ gate (length, OOV rate, IDF entropy, mean IDF, top-1/top-2 margin) and a length 
 much of the oracle gap each recovers, and compares both with the best fixed pipeline using a
 paired bootstrap (`--no-gate` skips that pass). Read the probe's verdict line as a stop rule: a
 gap below one nDCG point means no gate can pay for itself on that corpus.
+
+## Fusion optimizer
+
+`fusion-optimize` sweeps the fusion choice an OpenSearch-style hybrid optimizer exposes —
+**score normalizer × combiner × dense weight** — over a BM25 + multilingual-e5-small hybrid on a
+BEIR dataset. It adds no public surface: the combinations that are not in the library (z-score,
+geometric and harmonic means) stay local to the harness until a measurement says one should ship.
+
+Every tuned configuration fits only the dense weight (BM25 fixed at 1) by grid search on four of
+five folds and is scored on the held-out fold; the baseline is
+`WeightedScoreResultMerger(new MaxScoreNormalizer(), 1, 1)` and `ReciprocalRankFusionMerger`
+(k = 60), both scored on every query. The paired bootstrap compares out-of-fold per-query nDCG@10
+with the baseline (10,000 resamples, 95 % percentile CI, Holm across the family). `overlap` is the
+mean top-10 Jaccard distance from the baseline page.
+
+```bash
+dotnet run --project bench/LexiSharp.Eval -c Release -- fusion-optimize --dataset scifact
+dotnet run --project bench/LexiSharp.Eval -c Release -- fusion-optimize --dataset nfcorpus
+```
+
+| Configuration | NFCorpus CV nDCG@10 | Δ vs baseline [95 % CI] | SciFact CV nDCG@10 | Δ vs baseline [95 % CI] |
+|---|---:|---|---:|---|
+| baseline weighted max (1,1) | 0.3233 | — | 0.6810 | — |
+| RRF (k=60) | 0.3334 | **+0.0101** [+0.0042, +0.0161] (p adj 0.0066) | 0.6859 | +0.0049 [−0.0128, +0.0224] |
+| max / arithmetic (tuned) | 0.3237 | +0.0004 [−0.0057, +0.0066] | 0.6875 | **+0.0065** [+0.0020, +0.0121] (p adj 0.0286) |
+| minmax / arithmetic (tuned) | 0.3270 | +0.0036 [−0.0048, +0.0121] | 0.6953 | +0.0143 [−0.0075, +0.0358] |
+| sum / arithmetic (tuned) | 0.3268 | +0.0034 [−0.0005, +0.0074] | 0.6834 | +0.0024 [−0.0018, +0.0072] |
+| zscore / arithmetic (tuned) | 0.3193 | −0.0040 [−0.0163, +0.0082] | 0.7121 | +0.0311 [+0.0068, +0.0557] (p adj 0.1300) |
+| minmax / geometric (tuned) | 0.3052 | −0.0181 [−0.0291, −0.0075] | 0.6918 | +0.0109 [−0.0062, +0.0279] |
+| minmax / harmonic (tuned) | 0.3002 | −0.0232 [−0.0335, −0.0130] | 0.6823 | +0.0013 [−0.0146, +0.0169] |
+| max / geometric (tuned) | 0.3024 | −0.0210 [−0.0299, −0.0124] | 0.6793 | −0.0017 [−0.0081, +0.0046] |
+| max / harmonic (tuned) | 0.3023 | −0.0210 [−0.0298, −0.0124] | 0.6765 | −0.0045 [−0.0107, +0.0015] |
+| sum / geometric (tuned) | 0.3024 | −0.0210 [−0.0295, −0.0126] | 0.6793 | −0.0017 [−0.0081, +0.0047] |
+| sum / harmonic (tuned) | 0.3023 | −0.0210 [−0.0298, −0.0125] | 0.6850 | +0.0040 [−0.0045, +0.0129] |
+
+**What the two corpora say.** RRF is the one shipped fusion that clearly wins on NFCorpus and is
+neutral on SciFact; max/arithmetic with the dense weight tuned to 2 wins only on SciFact after the
+Holm correction. Geometric and harmonic means do not help: they require every lane to have a
+positive normalized contribution, so a document returned by one engine disappears, and every
+NFCorpus row loses 0.018–0.023 nDCG. Z-score arithmetic is the one new candidate — +0.0311 on
+SciFact, with its interval excluding zero before correction — but it loses 0.0040 on NFCorpus, so
+it stays a bench hypothesis rather than a shipped normalizer. The per-fold dense weights are
+max 0.25–0.5 on NFCorpus, 2 on SciFact, minmax 0.75–2 (unstable), zscore 1–1.25 on NFCorpus and
+1.25 on SciFact: the fitted weight is corpus-dependent, which is the same reason the default does
+not change.
 
 ## Dense retrieval (optional, pure .NET)
 

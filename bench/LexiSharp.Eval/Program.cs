@@ -138,6 +138,7 @@ public static class Program
         "classification" => await ClassificationCommand.RunAsync(args[1..]),
         "adaptive-cost" => AdaptiveCostCommand.Run(args[1..]),
         "routing-probe" => await RoutingProbeCommand.RunAsync(args[1..]),
+        "fusion-optimize" => await FusionOptimizerCommand.RunAsync(args[1..]),
         _ => null,
     };
 
