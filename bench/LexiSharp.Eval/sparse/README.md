@@ -165,6 +165,27 @@ the subset that happens to be there. `SparseVectorProvider` refuses an individua
 and `tests/LexiSharp.Tests/SparseVectorsTests.cs` pins the digest against a fixture produced by this
 script (`tests/LexiSharp.Tests/TestData/sparse/hash-fixture.jsonl`).
 
+## External BMP / CIFF validation
+
+The `sparse-bmp` benchmark lane can export the quantized NFCorpus/SciFact index as CIFF v1
+(`--ciff-out`). `validate_ciff_with_bmp.py` in this directory feeds that export to the external
+`pisa-engine/BMP` Python bindings (install `bmp` in the same virtualenv, alongside the packages in
+[Install](#install)), runs the judged BEIR test queries and reports conversion size, nDCG@10,
+latency and mean returned documents per block size:
+
+```bash
+bench/LexiSharp.Eval/data/sparse-venv/bin/python bench/LexiSharp.Eval/sparse/validate_ciff_with_bmp.py \
+  --ciff /tmp/opencode/nfcorpus-sparse.ciff \
+  --vectors bench/LexiSharp.Eval/data/sparse-vectors \
+  --data bench/LexiSharp.Eval/data --corpus nfcorpus --sizes 8,32,128
+```
+
+BMP's Python `Searcher.search` quantizes query weights to a maximum of 32 and pays PyO3/Python
+call overhead, so its nDCG@10 and latency are not expected to match the C# `sparse-bmp` lane's
+raw-float query weights and in-process timings to the last digit; it validates the CIFF wire
+format and the 8-bit impact index end to end. The measured NFCorpus check is in
+[the sparse BMP section](../../../docs/benchmarks.md#sparse-bmp-traversal-sparse-bmp-the-realized-traversal-on-real-splade).
+
 ## Score
 
 ```bash

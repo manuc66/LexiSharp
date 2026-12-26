@@ -1359,18 +1359,20 @@ PISA/BMP), not a change to the segment posting format.
 ## Sparse BMP traversal (`sparse-bmp`): the realized traversal on real SPLADE
 
 `sparse-bmp` is the ready-to-run side of the ceiling above: a BMP-style exact traversal over
-document blocks. It builds dense term-major block-max arrays (`term × block`), computes every
-block upper bound with the same query-weight times block-max dot product, orders blocks through
-a 256-bucket sort of the bound, scores documents of visited blocks through the forward sparse
-vectors, and stops when the top-k min-heap threshold exceeds the next safe bound (alpha = 1 is
-exact; alpha < 1 is the paper's approximate stop). Impact quantization maps the largest document
-weight to 255 (absent/rounded to zero stays 0). The lane validates every exact result against an
-exhaustive forward scan with the same precision and tie-break (document id).
+document blocks. It builds block-max structures either dense (`term × block`) or sparse (per-term
+CSR of block ids and maxima), computes every block upper bound with the same query-weight times
+block-max dot product, orders blocks through a 256-bucket sort of the bound, scores documents of
+visited blocks through the forward sparse vectors, and stops when the top-k min-heap threshold
+exceeds the next safe bound (alpha = 1 is exact; alpha < 1 is the paper's approximate stop). Impact
+quantization maps the largest document weight to 255 (absent/rounded to zero stays 0). The lane
+validates every exact result against an exhaustive forward scan with the same precision and
+tie-break (document id).
 
 ```bash
 dotnet run --project bench/LexiSharp.Benchmarks -c Release -- sparse-bmp \
   --vectors bench/LexiSharp.Eval/data/sparse-vectors --corpus nfcorpus \
-  --sizes 8,32,128 --orders insertion,cluster --precision float,uint8
+  --sizes 8,32,128 --orders insertion,cluster --precision float,uint8 \
+  --layout dense,sparse
 ```
 
 **Measured on NFCorpus SPLADE-v3** (the same 3,633 documents and 323 judged test queries as the
@@ -1378,22 +1380,22 @@ ceiling lane; nDCG@10 exponential, top-10; timings on one host, indicative):
 
 | Exhaustive forward scan | nDCG@10 | p50 | total |
 |---|---:|---:|---:|
-| float | 0.3596 | 1.500 ms | 753.8 ms |
-| uint8 | 0.3594 | 1.676 ms | 547.3 ms |
+| float | 0.3596 | 1.482 ms | 808.8 ms |
+| uint8 | 0.3594 | 1.767 ms | 591.8 ms |
 
 | Order | Window | Visited blocks | Scored docs | Exact | float p50 / total | uint8 p50 / total |
 |---|---|---:|---:|---|---:|---:|
-| insertion | 8 | 9.4 % | 9.4 % | yes | 0.106 ms / 56.9 ms | 0.119 ms / 62.5 ms |
-| insertion | 32 | 51.9 % | 51.9 % | yes | 0.666 ms / 229.2 ms | 1.008 ms / 338.0 ms |
-| insertion | 128 | 91.8 % | 92.2 % | yes | 1.431 ms / 469.2 ms | 1.697 ms / 531.3 ms |
-| cluster | 8 | 8.8 % | 8.8 % | yes | 0.140 ms / 62.1 ms | 0.160 ms / 69.1 ms |
-| cluster | 32 | 44.6 % | 44.7 % | yes | 0.836 ms / 290.5 ms | 0.749 ms / 256.8 ms |
-| cluster | 128 | 87.3 % | 88.0 % | yes | 1.627 ms / 526.2 ms | 1.682 ms / 521.6 ms |
+| insertion | 8 | 9.4 % | 9.4 % | yes | 0.110 ms / 60.1 ms | 0.108 ms / 58.5 ms |
+| insertion | 32 | 51.9 % | 51.9 % | yes | 0.697 ms / 241.7 ms | 0.752 ms / 252.9 ms |
+| insertion | 128 | 91.8 % | 92.2 % | yes | 1.410 ms / 442.0 ms | 1.482 ms / 475.7 ms |
+| cluster | 8 | 8.8 % | 8.8 % | yes | 0.138 ms / 60.3 ms | 0.120 ms / 53.2 ms |
+| cluster | 32 | 44.6 % | 44.7 % | yes | 0.743 ms / 255.8 ms | 0.687 ms / 231.0 ms |
+| cluster | 128 | 87.3 % | 88.0 % | yes | 1.528 ms / 483.6 ms | 1.507 ms / 461.8 ms |
 
 **What it shows.** The traversal is exact on every query (0 mismatches on all rows), and the
 8-document blocks realize the ceiling: only 9.4 % of blocks and documents are scored, cutting
-p50 from 1.500 ms to 0.106 ms on float (about 14×) and from 1.676 ms to 0.119 ms on uint8 (also
-about 14×). At 32 documents realizable pruning is much lower (51.9 % visited, ~2×), and at 128
+p50 from 1.482 ms to 0.110 ms on float (about 13×) and from 1.767 ms to 0.108 ms on uint8 (about
+16×). At 32 documents realizable pruning is much lower (51.9 % visited, ~2×), and at 128
 documents the traversal is barely ahead of exhaustive (91.8 % visited, ~1×) — the ceiling's
 3.7 % headroom is not enough to pay for the traversal on this corpus. Cluster ordering reduces
 visited blocks at every span (8.8 vs 9.4 %, 44.6 vs 51.9 %, 87.3 vs 91.8 %) but does not reduce
@@ -1403,12 +1405,53 @@ window 8); uint8 is not uniformly faster than float here because the lane scores
 scalar-wise, while production BMP buys its speed from SIMD int8 arithmetic and a sparse
 block-max layout.
 
+**Sparse block-max layout.** `--layout sparse` replaces the dense `term × blocks` table with
+per-term CSR arrays (term offsets, int block ids, maxima), and the query upper-bound pass walks
+only the occupied `(term, block)` entries. On the same NFCorpus run (quiet host, 323 queries):
+
+| Window | Precision | Dense KiB | Sparse KiB | Dense build | Sparse build | p50 dense → sparse (insertion, uint8) |
+|---|---|---:|---:|---:|---:|---|
+| 8 | float | 31,292 | **4,325** | 24.3 ms | 43.2 ms | — |
+| 8 | uint8 | 7,823 | **2,720** | 10.5 ms | 25.4 ms | 0.108 → 0.102 ms |
+| 32 | float | 7,840 | **2,781** | 11.8 ms | 20.1 ms | — |
+| 32 | uint8 | 1,960 | **1,759** | 7.0 ms | 21.7 ms | 0.752 → 0.735 ms |
+| 128 | float | 1,994 | **1,500** | 9.0 ms | 14.2 ms | — |
+| 128 | uint8 | 499 | 962 | 4.5 ms | 32.7 ms | 1.482 → 1.417 ms |
+
+At blocks of 8 the sparse layout is **7.2× smaller for float and 2.9× smaller for uint8** (at 32:
+2.8× and 1.1×); at 128 uint8 it is 2× larger because the dense table has only 29 blocks while
+every sparse entry still pays an int block id — 128 is the one regime where dense is the better
+layout. Query p50 is essentially unchanged at 8 (document scoring dominates) and slightly lower
+at 32 (0.752 → 0.735 ms insertion, 0.687 → 0.671 ms cluster), while sparse build costs 2–7× more
+here despite a stamped dense scratch array per block (per-term lists and CSR flattening remain);
+the next gain is sorting block entries into per-term ranges instead of per-term lists, and
+packing block ids below 32 bits. Exactness stays 0 mismatches for both layouts at every row.
+
 **CIFF exchange.** `--ciff-out <file>` writes the quantized index as CIFF v1 protobuf
 (delimited `Header` / `PostingsList` / `DocRecord` messages; 8-bit impacts in `tf`, d-gap
 docids; 5.3 MB for NFCorpus, 0.34 s) and `--ciff-in <file>` re-imports it (`.gz` works too).
 The imported run reproduces the uint8 numbers with 0 mismatches at 8/32/128 and 0.3594
-nDCG@10. The codec follows `osirrc/ciff`'s proto and import conventions in BCL only; it has not
-yet been run against PISA's `ciff2bmp` binary on this host.
+nDCG@10. The codec follows `osirrc/ciff`'s proto and import conventions in BCL only.
+
+**External BMP validation.** The `bmp` Python wheel (`pip install bmp`, the pisa-engine/BMP
+bindings) was installed in the gitignored `data/sparse-venv` and fed the exported CIFF directly:
+`ciff2bmp(ciff_file=..., output=..., bsize=b)` read the header (17,598 postings lists, 3,633
+docs, 455 blocks at `b=8`), converted in 0.33 s to a 15.7 MiB `.bmp` index, and `Searcher.search`
+on the 323 judged queries returned 10 documents per query with nDCG@10 **0.3601** (`b=8`) /
+0.3599 (`b=32`) / 0.3604 (`b=128`), against the C# lane's 0.3594 for the same quantized vectors.
+The small gap is the Python binding's query-weight quantization (max 32) versus the lane's raw
+float query weights; `Searcher.search` p50 includes PyO3/Python call overhead (0.62 ms at `b=8`)
+and is not comparable to the C# p50 table. `compress_range=True` also ran (12.8 MiB at `b=8`,
+same nDCG); PISA's `ciff2pisa` binary is the remaining external check. Reproduce with the
+committed helper after `pip install bmp` in the gitignored sparse venv:
+
+```bash
+bench/LexiSharp.Eval/data/sparse-venv/bin/python \
+  bench/LexiSharp.Eval/sparse/validate_ciff_with_bmp.py \
+  --ciff /tmp/opencode/nfcorpus-sparse.ciff \
+  --vectors bench/LexiSharp.Eval/data/sparse-vectors \
+  --data bench/LexiSharp.Eval/data --corpus nfcorpus --sizes 8,32,128
+```
 
 ## Cursor lane (`cursor`): a tail query's p50, p99 and allocation
 

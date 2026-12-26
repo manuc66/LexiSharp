@@ -25,9 +25,9 @@ namespace LexiSharp.Benchmarks;
 /// The lane measures the prerequisites before any index format is chosen: build time, latency
 /// against the exhaustive scan, the visited-block and scored-document shares, exact top-k parity
 /// with exhaustive on the same precision, and the nDCG@10 and top-k overlap lost when document
-/// impacts are quantized to 8 bits. It holds dense per-term block-max arrays (termCount x blocks)
-/// so the bound pass is the same contiguous loop a SIMD implementation would vectorize; memory
-/// at production scale is therefore the first thing to replace with a sparse block-max layout.
+/// impacts are quantized to 8 bits. Both block-max layouts are measured: dense term-major arrays
+/// (the SIMD-friendly contiguous loop) and a sparse per-term CSR of block ids and maxima (what
+/// BMP's sparse RangeMaxScore stores). Exact layout memory is reported in KiB.
 /// </para>
 /// </remarks>
 internal static partial class SparseBlockLane
@@ -35,6 +35,7 @@ internal static partial class SparseBlockLane
     private const string DefaultBmpSizes = "8,32,128";
     private const string DefaultBmpOrders = "insertion,cluster";
     private const string DefaultBmpPrecisions = "float,uint8";
+    private const string DefaultBmpLayouts = "dense,sparse";
 
     public static void RunBmp(string[] args)
     {
@@ -44,6 +45,7 @@ internal static partial class SparseBlockLane
         string sizeList = DefaultBmpSizes;
         string orderList = DefaultBmpOrders;
         string precisionList = DefaultBmpPrecisions;
+        string layoutList = DefaultBmpLayouts;
         int limit = 10;
         int queryLimit = int.MaxValue;
         double alpha = 1.0;
@@ -73,6 +75,9 @@ internal static partial class SparseBlockLane
                 case "--precision" when i + 1 < args.Length:
                     precisionList = args[++i];
                     break;
+                case "--layout" when i + 1 < args.Length:
+                    layoutList = args[++i];
+                    break;
                 case "--limit" when i + 1 < args.Length:
                     limit = ParsePositive(args[++i], "limit");
                     break;
@@ -100,7 +105,8 @@ internal static partial class SparseBlockLane
                     Console.WriteLine(
                         "usage: sparse-bmp --vectors <dir> --corpus <name> [--data <dir>]\n"
                         + "                  [--sizes 8,32,128] [--orders insertion,cluster]\n"
-                        + "                  [--precision float,uint8] [--limit 10] [--alpha 1.0]\n"
+                        + "                  [--precision float,uint8] [--layout dense,sparse]\n"
+                        + "                  [--limit 10] [--alpha 1.0]\n"
                         + "                  [--queries N] [--all-queries]\n"
                         + "                  [--ciff-in <file>] [--ciff-out <file>]");
                     return;
@@ -108,7 +114,7 @@ internal static partial class SparseBlockLane
                     throw new ArgumentException(
                         $"Unrecognised sparse-bmp argument '{args[i]}'. Usage: sparse-bmp --vectors <dir> "
                         + $"--corpus <name> [--sizes {DefaultBmpSizes}] [--orders {DefaultBmpOrders}] "
-                        + $"[--precision {DefaultBmpPrecisions}] [--limit 10] [--alpha 1.0]");
+                        + $"[--precision {DefaultBmpPrecisions}] [--layout {DefaultBmpLayouts}] [--limit 10] [--alpha 1.0]");
             }
         }
 
@@ -118,9 +124,10 @@ internal static partial class SparseBlockLane
         int[] sizes = ParseSpans(sizeList);
         string[] orders = orderList.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         string[] precisions = precisionList.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        string[] layouts = layoutList.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
-        if (orders.Length == 0 || precisions.Length == 0)
-            throw new ArgumentException("sparse-bmp needs at least one order and one precision.");
+        if (orders.Length == 0 || precisions.Length == 0 || layouts.Length == 0)
+            throw new ArgumentException("sparse-bmp needs at least one order, precision and layout.");
 
         foreach (string order in orders)
         {
@@ -132,6 +139,12 @@ internal static partial class SparseBlockLane
         {
             if (name is not ("float" or "uint8"))
                 throw new ArgumentException($"sparse-bmp does not know precision '{name}'; use float or uint8.");
+        }
+
+        foreach (string layoutName in layouts)
+        {
+            if (layoutName is not ("dense" or "sparse"))
+                throw new ArgumentException($"sparse-bmp does not know layout '{layoutName}'; use dense or sparse.");
         }
 
         var load = Stopwatch.StartNew();
@@ -372,7 +385,7 @@ internal static partial class SparseBlockLane
 
         Console.WriteLine();
         Console.WriteLine(
-            "order      span prec   build ms nDCG@10 overlap exact  visited% scored%   p50 ms   p90 ms  total ms  mismatches");
+            "order      span prec  layout build ms  KiB  nDCG@10 overlap exact  visited% scored%   p50 ms   p90 ms  total ms  mismatches");
 
         var orderings = new Dictionary<string, int[]>(StringComparer.Ordinal)
         {
@@ -402,28 +415,34 @@ internal static partial class SparseBlockLane
                 foreach (string precisionName in precisions)
                 {
                     BmpPrecision precision = precisionName == "float" ? BmpPrecision.Float : BmpPrecision.Uint8;
-                    var build = Stopwatch.StartNew();
-                    BlockMax blockMax = BuildBlockMax(docsData, termCount, blockCount, span, precision, permutation);
-                    build.Stop();
 
-                    BmpRun run = RunBmpQueries(
-                        queries, docsData, termCount, limit, alpha, span, blockCount, precision, permutation, blockMax);
+                    foreach (string layoutName in layouts)
+                    {
+                        BmpLayout layout = layoutName == "dense" ? BmpLayout.Dense : BmpLayout.Sparse;
+                        var build = Stopwatch.StartNew();
+                        BlockMax blockMax = BuildBlockMax(
+                            docsData, termCount, blockCount, span, precision, layout, permutation);
+                        build.Stop();
 
-                    BmpRun baseline = exhaustive[precisionName];
-                    int mismatches = alpha == 1.0 ? CountMismatches(run.Results, baseline.Results) : 0;
-                    totalMismatches += mismatches;
-                    double overlap = MeanTopKOverlap(run.Results, baseline.Results, limit);
-                    double ndcg = MeanNdcg(queries, run.Results, qrels);
-                    string exact = alpha == 1.0
-                        ? (mismatches == 0 ? "yes" : "NO")
-                        : "approx";
+                        BmpRun run = RunBmpQueries(
+                            queries, docsData, termCount, limit, alpha, span, blockCount, precision, permutation, blockMax);
 
-                    Console.WriteLine(string.Create(
-                        CultureInfo.InvariantCulture,
-                        $"{order,-10} {span,4} {precisionName,-5} {build.Elapsed.TotalMilliseconds,8:0.0} " +
-                        $"{ndcg,8:0.0000} {overlap,7:0.000} {exact,-6} {run.VisitedBlocksPercent,8:0.0} " +
-                        $"{run.ScoredDocumentsPercent,7:0.0} {run.LatencyP50,8:0.000} {run.LatencyP90,8:0.000} " +
-                        $"{run.TotalMs,8:0.0} {mismatches,10}"));
+                        BmpRun baseline = exhaustive[precisionName];
+                        int mismatches = alpha == 1.0 ? CountMismatches(run.Results, baseline.Results) : 0;
+                        totalMismatches += mismatches;
+                        double overlap = MeanTopKOverlap(run.Results, baseline.Results, limit);
+                        double ndcg = MeanNdcg(queries, run.Results, qrels);
+                        string exact = alpha == 1.0
+                            ? (mismatches == 0 ? "yes" : "NO")
+                            : "approx";
+
+                        Console.WriteLine(string.Create(
+                            CultureInfo.InvariantCulture,
+                            $"{order,-10} {span,4} {precisionName,-5} {layoutName,-6} {build.Elapsed.TotalMilliseconds,8:0.0} " +
+                            $"{blockMax.Bytes / 1024.0,5:0} {ndcg,8:0.0000} {overlap,7:0.000} {exact,-6} " +
+                            $"{run.VisitedBlocksPercent,8:0.0} {run.ScoredDocumentsPercent,7:0.0} " +
+                            $"{run.LatencyP50,8:0.000} {run.LatencyP90,8:0.000} {run.TotalMs,8:0.0} {mismatches,10}"));
+                    }
                 }
             }
         }
@@ -508,14 +527,17 @@ internal static partial class SparseBlockLane
         int blockCount,
         int span,
         BmpPrecision precision,
+        BmpLayout layout,
         int[] permutation)
     {
+        if (layout == BmpLayout.Sparse)
+            return BuildSparseBlockMax(docs, termCount, blockCount, span, precision, permutation);
+
         long size = (long)termCount * blockCount;
 
         if (size > int.MaxValue)
             throw new InvalidOperationException(
-                $"Dense block-max arrays need {size:N0} slots, above one int-indexed array; " +
-                "the production layout is sparse and this lane is for small corpora.");
+                $"Dense block-max arrays need {size:N0} slots, above one int-indexed array; use --layout sparse.");
 
         if (precision == BmpPrecision.Float)
         {
@@ -536,7 +558,12 @@ internal static partial class SparseBlockLane
                 }
             }
 
-            return new BlockMax(maxima, null);
+            return new BlockMax
+            {
+                Layout = BmpLayout.Dense,
+                FloatMaxima = maxima,
+                Bytes = (long)maxima.Length * sizeof(float),
+            };
         }
         else
         {
@@ -557,7 +584,191 @@ internal static partial class SparseBlockLane
                 }
             }
 
-            return new BlockMax(null, maxima);
+            return new BlockMax
+            {
+                Layout = BmpLayout.Dense,
+                ByteMaxima = maxima,
+                Bytes = maxima.LongLength * sizeof(byte),
+            };
+        }
+    }
+
+    /// <summary>
+    /// Sparse block-max layout: per term, only the blocks that hold a posting, as CSR arrays
+    /// (term offsets, block ids, max impact). BMP's sparse <c>RangeMaxScore</c> representation;
+    /// the dense term × block array is avoided because it is 17,606 × 455 entries at b = 8.
+    /// </summary>
+    private static BlockMax BuildSparseBlockMax(
+        BmpDoc[] docs,
+        int termCount,
+        int blockCount,
+        int span,
+        BmpPrecision precision,
+        int[] permutation)
+    {
+        if (precision == BmpPrecision.Float)
+        {
+            var perTerm = new List<(int Block, float Max)>?[termCount];
+            var blockMax = new float[termCount];
+            var touched = new List<int>(2048);
+
+            for (int block = 0; block < blockCount; block++)
+            {
+                touched.Clear();
+                int start = block * span;
+                int end = Math.Min(start + span, docs.Length);
+
+                for (int newOrdinal = start; newOrdinal < end; newOrdinal++)
+                {
+                    BmpDoc doc = docs[permutation[newOrdinal]];
+
+                    for (int i = 0; i < doc.TermIds.Length; i++)
+                    {
+                        int term = doc.TermIds[i];
+                        float weight = doc.Weights[i];
+
+                        if (weight > blockMax[term])
+                        {
+                            if (blockMax[term] == 0)
+                                touched.Add(term);
+
+                            blockMax[term] = weight;
+                        }
+                    }
+                }
+
+                foreach (int term in touched)
+                {
+                    (perTerm[term] ??= []).Add((block, blockMax[term]));
+                    blockMax[term] = 0;
+                }
+            }
+
+            var offsets = new int[termCount + 1];
+            long total = 0;
+
+            for (int term = 0; term < termCount; term++)
+            {
+                total += perTerm[term]?.Count ?? 0;
+
+                if (total > int.MaxValue)
+                    throw new InvalidOperationException("Sparse block-max entries exceed one int-indexed array.");
+
+                offsets[term + 1] = (int)total;
+            }
+
+            var blockIds = new int[(int)total];
+            var maxima = new float[(int)total];
+
+            for (int term = 0; term < termCount; term++)
+            {
+                List<(int Block, float Max)>? entries = perTerm[term];
+
+                if (entries is null)
+                    continue;
+
+                int cursor = offsets[term];
+
+                foreach ((int block, float max) in entries)
+                {
+                    blockIds[cursor] = block;
+                    maxima[cursor] = max;
+                    cursor++;
+                }
+            }
+
+            return new BlockMax
+            {
+                Layout = BmpLayout.Sparse,
+                Offsets = offsets,
+                BlockIds = blockIds,
+                SparseFloat = maxima,
+                Bytes = (long)offsets.Length * sizeof(int)
+                    + ((long)blockIds.Length * sizeof(int))
+                    + ((long)maxima.Length * sizeof(float)),
+            };
+        }
+        else
+        {
+            var perTerm = new List<(int Block, byte Max)>?[termCount];
+            var blockMax = new byte[termCount];
+            var touched = new List<int>(2048);
+
+            for (int block = 0; block < blockCount; block++)
+            {
+                touched.Clear();
+                int start = block * span;
+                int end = Math.Min(start + span, docs.Length);
+
+                for (int newOrdinal = start; newOrdinal < end; newOrdinal++)
+                {
+                    BmpDoc doc = docs[permutation[newOrdinal]];
+
+                    for (int i = 0; i < doc.QuantizedTermIds.Length; i++)
+                    {
+                        int term = doc.QuantizedTermIds[i];
+                        byte weight = doc.QuantizedWeights[i];
+
+                        if (weight > blockMax[term])
+                        {
+                            if (blockMax[term] == 0)
+                                touched.Add(term);
+
+                            blockMax[term] = weight;
+                        }
+                    }
+                }
+
+                foreach (int term in touched)
+                {
+                    (perTerm[term] ??= []).Add((block, blockMax[term]));
+                    blockMax[term] = 0;
+                }
+            }
+
+            var offsets = new int[termCount + 1];
+            long total = 0;
+
+            for (int term = 0; term < termCount; term++)
+            {
+                total += perTerm[term]?.Count ?? 0;
+
+                if (total > int.MaxValue)
+                    throw new InvalidOperationException("Sparse block-max entries exceed one int-indexed array.");
+
+                offsets[term + 1] = (int)total;
+            }
+
+            var blockIds = new int[(int)total];
+            var maxima = new byte[(int)total];
+
+            for (int term = 0; term < termCount; term++)
+            {
+                List<(int Block, byte Max)>? entries = perTerm[term];
+
+                if (entries is null)
+                    continue;
+
+                int cursor = offsets[term];
+
+                foreach ((int block, byte max) in entries)
+                {
+                    blockIds[cursor] = block;
+                    maxima[cursor] = max;
+                    cursor++;
+                }
+            }
+
+            return new BlockMax
+            {
+                Layout = BmpLayout.Sparse,
+                Offsets = offsets,
+                BlockIds = blockIds,
+                SparseByte = maxima,
+                Bytes = (long)offsets.Length * sizeof(int)
+                    + ((long)blockIds.Length * sizeof(int))
+                    + ((long)maxima.Length * sizeof(byte)),
+            };
         }
     }
 
@@ -641,21 +852,46 @@ internal static partial class SparseBlockLane
             {
                 int term = query.TermIds[i];
                 double queryWeight = query.Weights[i];
-                long offset = (long)term * blockCount;
 
-                if (precision == BmpPrecision.Float)
+                if (blockMax.Layout == BmpLayout.Dense)
                 {
-                    float[] maxima = blockMax.FloatMaxima!;
+                    long offset = (long)term * blockCount;
 
-                    for (int b = 0; b < blockCount; b++)
-                        bounds[b] += queryWeight * maxima[offset + b];
+                    if (precision == BmpPrecision.Float)
+                    {
+                        float[] maxima = blockMax.FloatMaxima!;
+
+                        for (int b = 0; b < blockCount; b++)
+                            bounds[b] += queryWeight * maxima[offset + b];
+                    }
+                    else
+                    {
+                        byte[] maxima = blockMax.ByteMaxima!;
+
+                        for (int b = 0; b < blockCount; b++)
+                            bounds[b] += queryWeight * maxima[offset + b];
+                    }
                 }
                 else
                 {
-                    byte[] maxima = blockMax.ByteMaxima!;
+                    int start = blockMax.Offsets![term];
+                    int end = blockMax.Offsets[term + 1];
+                    int[] blocks = blockMax.BlockIds!;
 
-                    for (int b = 0; b < blockCount; b++)
-                        bounds[b] += queryWeight * maxima[offset + b];
+                    if (precision == BmpPrecision.Float)
+                    {
+                        float[] maxima = blockMax.SparseFloat!;
+
+                        for (int p = start; p < end; p++)
+                            bounds[blocks[p]] += queryWeight * maxima[p];
+                    }
+                    else
+                    {
+                        byte[] maxima = blockMax.SparseByte!;
+
+                        for (int p = start; p < end; p++)
+                            bounds[blocks[p]] += queryWeight * maxima[p];
+                    }
                 }
             }
 
@@ -918,6 +1154,12 @@ internal static partial class SparseBlockLane
         Uint8,
     }
 
+    private enum BmpLayout
+    {
+        Dense,
+        Sparse,
+    }
+
     private sealed class BmpDoc(
         string id,
         int[] termIds,
@@ -934,7 +1176,17 @@ internal static partial class SparseBlockLane
         public int Rank { get; } = rank;
     }
 
-    private sealed record BlockMax(float[]? FloatMaxima, byte[]? ByteMaxima);
+    private sealed class BlockMax
+    {
+        public BmpLayout Layout { get; init; }
+        public float[]? FloatMaxima { get; init; }
+        public byte[]? ByteMaxima { get; init; }
+        public int[]? Offsets { get; init; }
+        public int[]? BlockIds { get; init; }
+        public float[]? SparseFloat { get; init; }
+        public byte[]? SparseByte { get; init; }
+        public long Bytes { get; init; }
+    }
 
     private sealed record BmpQueryResult(string[] Retrieved);
 
