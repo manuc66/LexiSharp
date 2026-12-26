@@ -190,6 +190,15 @@ Reciprocal Rank Fusion never looks at scores, so it bridges engines whose scores
 comparable — the sparse and dense embedding backends land in the same formula without
 calibration.
 
+The rank and max-normalized mergers are differential-tested against
+[`ranx`](https://github.com/AmenRa/ranx): `scripts/generate-fusion-fixture.py` pins RRF (`k=60`
+and `k=10`), CombSum, CombMNZ and weighted sum over 31 scenarios — targeted edge cases and a
+fixed-seed random set — into `tests/LexiSharp.Tests/TestData/fusion-ranx.json`, replayed by
+`FusionDifferentialTests` without Python at test time. The shared conventions are explicit:
+rank-only RRF, and maximum normalization for the score blends. `ranx`'s own default min-max
+normalization maps the bottom document of every list to zero and keeps it, while LexiSharp drops
+non-positive contributions by design; aligning on `max` is what makes the two comparable.
+
 ### Normalizing the scores before a blend
 
 A score blend (`WeightedScoreResultMerger`, `CombSumResultMerger`, `CombMNZResultMerger`) has to put
