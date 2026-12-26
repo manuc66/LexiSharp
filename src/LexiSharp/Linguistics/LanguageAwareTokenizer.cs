@@ -16,15 +16,15 @@ public sealed class LanguageAwareTokenizer : ITokenizer
 {
     private static readonly string[] FrenchMarkers =
     [
-        " le ", " la ", " les ", " de ", " des ", " et ", " est ", " dans ", " pour ",
-        " avec ", " sur ", " une ", " un ", " du ", " au ", " aux ", " que ", " qui ",
-        " sont ", " mais ", " ou ", " où ", " très ", " être ", " avoir ",
+        "le", "la", "les", "de", "des", "et", "est", "dans", "pour",
+        "avec", "sur", "une", "un", "du", "au", "aux", "que", "qui",
+        "sont", "mais", "ou", "où", "très", "être", "avoir",
     ];
 
     private static readonly string[] EnglishMarkers =
     [
-        " the ", " and ", " of ", " to ", " in ", " is ", " are ", " for ", " with ",
-        " on ", " at ", " by ", " this ", " that ", " these ", " those ", " be ", " have ",
+        "the", "and", "of", "to", "in", "is", "are", "for", "with",
+        "on", "at", "by", "this", "that", "these", "those", "be", "have",
     ];
 
     /// <summary>
@@ -132,26 +132,33 @@ public sealed class LanguageAwareTokenizer : ITokenizer
         int frenchScore = 0;
         foreach (string marker in FrenchMarkers)
         {
-            if (text.Contains(marker, StringComparison.OrdinalIgnoreCase))
+            if (ContainsWholeWord(text, marker))
                 frenchScore++;
         }
 
         int englishScore = 0;
         foreach (string marker in EnglishMarkers)
         {
-            if (text.Contains(marker, StringComparison.OrdinalIgnoreCase))
+            if (ContainsWholeWord(text, marker))
                 englishScore++;
         }
 
         return frenchScore > englishScore ? "fr" : "en";
     }
 
-    private static bool ContainsLowercased(ReadOnlySpan<char> text, string marker)
+    /// <summary>
+    /// Matches <paramref name="marker"/> as a whole word: not surrounded by a letter on either
+    /// side, so short queries and sentence-initial markers (« le », « Les chats ») count without
+    /// turning « table » into « le ».
+    /// </summary>
+    private static bool ContainsWholeWord(ReadOnlySpan<char> text, string marker)
     {
-        if (marker.Length == 0)
-            return true;
+        if (marker.Length == 0 || marker.Length > text.Length)
+            return false;
 
-        for (int start = 0; start + marker.Length <= text.Length; start++)
+        int lastStart = text.Length - marker.Length;
+
+        for (int start = 0; start <= lastStart; start++)
         {
             int offset = 0;
             while (offset < marker.Length
@@ -160,18 +167,14 @@ public sealed class LanguageAwareTokenizer : ITokenizer
                 offset++;
             }
 
-            if (offset == marker.Length)
-                return true;
-        }
+            if (offset < marker.Length)
+                continue;
 
-        return false;
-    }
+            bool leftBoundary = start == 0 || !char.IsLetter(text[start - 1]);
+            int after = start + marker.Length;
+            bool rightBoundary = after == text.Length || !char.IsLetter(text[after]);
 
-    private static bool ContainsLowercased(ReadOnlySpan<char> text, char marker)
-    {
-        foreach (char c in text)
-        {
-            if (char.ToLowerInvariant(c) == marker)
+            if (leftBoundary && rightBoundary)
                 return true;
         }
 

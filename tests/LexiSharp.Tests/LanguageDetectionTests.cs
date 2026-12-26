@@ -32,6 +32,38 @@ public class LanguageDetectionTests
         Assert.Equal("en", LanguageAwareTokenizer.DetectFrenchEnglish(""));
     }
 
+    [Fact]
+    public void Tokenizer_ShortMarkerQuerySelectsAlternateTokenizer()
+    {
+        var tokenizer = LanguageAwareTokenizer.FrenchEnglish(Tokenizer.Default, new MarkerTokenizer());
+
+        Assert.Contains("MarkerTokenizer", tokenizer.Tokenize("le chat"));
+        Assert.DoesNotContain("MarkerTokenizer", tokenizer.Tokenize("the cat"));
+    }
+
+    [Theory]
+    [InlineData("le", "fr")]
+    [InlineData("les", "fr")]
+    [InlineData("de", "fr")]
+    [InlineData("le chat", "fr")]
+    [InlineData("Les chats dorment", "fr")]
+    [InlineData("de la", "fr")]
+    [InlineData("the", "en")]
+    [InlineData("the cat", "en")]
+    [InlineData("desk", "en")]
+    public void ShortTextMatchesMarkersAsWholeWords(string text, string expected)
+    {
+        Assert.Equal(expected, LanguageAwareTokenizer.DetectFrenchEnglish(text));
+    }
+
+    [Fact]
+    public void AmbiguousShortWord_FallsBackToTheDefaultLanguage()
+    {
+        // "table" is a word in both languages; with no marker and no accent the detector has
+        // nothing to choose on and returns the default. This is a tie, not an English detection.
+        Assert.Equal("en", LanguageAwareTokenizer.DetectFrenchEnglish("table"));
+    }
+
     [Theory]
     [InlineData("", "en")]
     [InlineData(" \t ", "en")]

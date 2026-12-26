@@ -24,7 +24,13 @@ public sealed record TokenizerOptions
     /// <summary>Largest n-gram size produced. Default: <c>1</c>.</summary>
     public int NGramMax { get; init; } = 1;
 
-    /// <summary>Keep tokens of a single character. Default: <c>false</c>.</summary>
+    /// <summary>
+    /// Standalone one-code-point terms emitted under <see cref="WordSegmentation.UnicodeWordBoundaries"/>
+    /// (symbols, emoji, ideographs, Hiragana) survive regardless of
+    /// <see cref="TokenizerOptions.KeepSingleCharTerms"/>; that option filters ordinary word tokens
+    /// of one character and the flat scanner. A one-character tail chunk of a longer word still
+    /// obeys the option.
+    /// </summary>
     public bool KeepSingleCharTerms { get; init; }
 
     /// <summary>Custom stop word set (learned as a case-insensitive set). Ignored until <see cref="RemoveStopWords"/> is set.</summary>
@@ -180,6 +186,9 @@ public enum WordSegmentation
     /// <summary>
     /// A measured table of separators and the condition each one joins under. Use it to match an
     /// implementation that segments on these boundaries; the flat set cannot express the conditions.
+    /// Standalone one-code-point terms emitted by this mode — Han ideographs, Hiragana, emoji and
+    /// symbols — are kept regardless of <see cref="TokenizerOptions.KeepSingleCharTerms"/>; ordinary
+    /// single-character word terms still obey it.
     /// </summary>
     UnicodeWordBoundaries = 1,
 }

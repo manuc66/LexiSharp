@@ -279,6 +279,23 @@
   and dense classifiers while keeping the model-free default. The server demo reports the
   provider name, dimension and signature in `/api/meta`. No checkpoint is bundled.
 
+### Fixed
+
+- **`LanguageAwareTokenizer` markers on short queries.** The French and English marker
+  lists were matched with surrounding spaces, so `le`, `les`, `de`, `le chat` and
+  sentence-initial `Les chats dorment` had no marker and fell to the default English detector.
+  Markers now match as whole words at any position (so `desk` still does not match `des`); an
+  ambiguous unaccented content word (`table`, `deploiement`) still falls to the default — the
+  heuristic's limit remains explicit. Tests: `LanguageDetectionTests` marker-boundary and
+  tokenizer-selection cases.
+- **`WordSegmentation.UnicodeWordBoundaries` no longer drops standalone one-code-point terms by
+  default.** Han ideographs, Hiragana, emoji and configured symbols emitted by the UAX29 scanner
+  are kept even when `KeepSingleCharTerms` keeps its default `false`; that option still filters
+  ordinary one-character word terms (for example a one-letter tail chunk). This fixes an index
+  of `東京`, `きょう` or `👍` tokenizing to nothing under the mode's defaults without changing
+  the measured Lucene parity configurations. Docs: `TokenizerOptions` and `docs/indexing.md`.
+  Tests: `UnicodeWordBoundaryDefaultTests`.
+
 ## [1.6.0] — 2026-12-16
 
 ### Added

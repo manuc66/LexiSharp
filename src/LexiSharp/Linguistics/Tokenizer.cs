@@ -35,6 +35,15 @@ public sealed class Tokenizer : ISpanTokenizer
     private readonly HashSet<string>.AlternateLookup<ReadOnlySpan<char>> _stopWordLookup;
 
     /// <summary>
+    /// Whether standalone one-code-point terms survive: configured symbols, emoji, Han ideographs
+    /// and Hiragana emitted on their own. Under <see cref="WordSegmentation.UnicodeWordBoundaries"/>
+    /// they always do, because dropping them would make a CJK or emoji index empty; ordinary word
+    /// terms (including a one-character tail chunk) still follow
+    /// <see cref="TokenizerOptions.KeepSingleCharTerms"/>.
+    /// </summary>
+    private readonly bool _keepsStandaloneTerms;
+
+    /// <summary>
     /// Whether a trailing possessive is trimmed before the stop word list is consulted. Read once here
     /// because it is a pipeline order, not a per-token decision, and the order is the whole point.
     /// </summary>
@@ -77,6 +86,8 @@ public sealed class Tokenizer : ISpanTokenizer
     public Tokenizer(TokenizerOptions? options = null)
     {
         _options = (options ?? TokenizerOptions.Default).Sanitize();
+        _keepsStandaloneTerms =
+            _options.KeepSingleCharTerms || _options.WordSegmentation == WordSegmentation.UnicodeWordBoundaries;
         _stopWords = _options.RemoveStopWords
             ? new HashSet<string>(_options.GetStopWords(), StringComparer.OrdinalIgnoreCase)
             : null;
@@ -823,9 +834,8 @@ public sealed class Tokenizer : ISpanTokenizer
     /// a word.
     /// </summary>
     /// <remarks>
-    /// <see cref="TokenizerOptions.KeepSingleCharTerms"/> still decides whether it survives, because
-    /// that is the option a caller uses to ask for no one-character terms at all; the uax29 analysis
-    /// sets it, so every symbol, emoji and ideograph reaches the index.
+    /// Under <see cref="WordSegmentation.UnicodeWordBoundaries"/> a standalone one-code-point
+    /// term always survives; the flat scanner honours <see cref="TokenizerOptions.KeepSingleCharTerms"/>.
     /// </remarks>
     private void EmitStandalone(
         ReadOnlySpan<char> text,
@@ -834,7 +844,7 @@ public sealed class Tokenizer : ISpanTokenizer
         List<string>? terms,
         List<TokenSpan>? spans)
     {
-        if (!_options.KeepSingleCharTerms)
+        if (!_keepsStandaloneTerms)
             return;
 
         string term = NormalizeToken(text.Slice(start, length));
