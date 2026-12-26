@@ -1,3 +1,5 @@
+using System.Buffers;
+
 using LexiSharp.Core;
 using LexiSharp.Ranking;
 
@@ -474,7 +476,8 @@ public sealed class SparseTextSearchEngine : ITextSearchEngine, IQuerySyntaxSupp
     private void FoldEntry(
         string term,
         float queryWeight,
-        ScoreAccumulator scores)
+        ScoreAccumulator scores,
+        bool[]? eligible)
     {
         if (!float.IsFinite(queryWeight) || queryWeight <= 0)
             return;
@@ -484,18 +487,42 @@ public sealed class SparseTextSearchEngine : ITextSearchEngine, IQuerySyntaxSupp
 
         if (postings.HasTombstones)
         {
-            for (int i = 0; i < postings.Count; i++)
+            if (eligible is null)
             {
-                float weight = postings.WeightAt(i);
+                for (int i = 0; i < postings.Count; i++)
+                {
+                    float weight = postings.WeightAt(i);
 
-                if (weight > 0)
-                    scores.Record(postings.OrdinalAt(i), (double)queryWeight * weight);
+                    if (weight > 0)
+                        scores.Record(postings.OrdinalAt(i), (double)queryWeight * weight);
+                }
             }
+            else
+            {
+                for (int i = 0; i < postings.Count; i++)
+                {
+                    float weight = postings.WeightAt(i);
+                    int ordinal = postings.OrdinalAt(i);
+
+                    if (weight > 0 && eligible[ordinal])
+                        scores.Record(ordinal, (double)queryWeight * weight);
+                }
+            }
+        }
+        else if (eligible is null)
+        {
+            for (int i = 0; i < postings.Count; i++)
+                scores.Record(postings.OrdinalAt(i), (double)queryWeight * postings.WeightAt(i));
         }
         else
         {
             for (int i = 0; i < postings.Count; i++)
-                scores.Record(postings.OrdinalAt(i), (double)queryWeight * postings.WeightAt(i));
+            {
+                int ordinal = postings.OrdinalAt(i);
+
+                if (eligible[ordinal])
+                    scores.Record(ordinal, (double)queryWeight * postings.WeightAt(i));
+            }
         }
     }
 
@@ -508,74 +535,104 @@ public sealed class SparseTextSearchEngine : ITextSearchEngine, IQuerySyntaxSupp
         if (queryVector is null || queryVector.Count == 0)
             return ResultPage.Empty;
 
-        // Accumulate dot products over the inverted index: only the terms the query actually
-        // activated (and the documents posting to them) ever get visited. The accumulator is the
-        // same ordinal-indexed, generation-stamped buffer the lexical pass uses, so a search pays
-        // for the candidates it touches rather than for a corpus-sized clear.
-        using var scores = ScoreAccumulator.Rent(_byOrdinal.Count);
+        // Metadata filters and id exclusions are corpus gates: compute the eligible ordinals once
+        // and let the posting walk skip ineligible documents before any score is accumulated.
+        // Existing filters and exclusions are the only inputs PassesFilters reads, so when both
+        // are empty (the common query) no array is rented and the per-entry path is unchanged.
+        bool needsFilter = options.Filters is { Count: > 0 }
+            || options.ExcludedDocumentIds is { Count: > 0 };
+        bool[]? eligible = null;
 
-        // Iterating the provider's dictionary through the interface boxes its enumerator; the
-        // concrete dictionary every in-process provider returns enumerates by value instead.
-        if (queryVector is Dictionary<string, float> dictionary)
+        if (needsFilter)
         {
-            foreach (var (term, queryWeight) in dictionary)
-                FoldEntry(term, queryWeight, scores);
-        }
-        else
-        {
-            foreach (var (term, queryWeight) in queryVector)
-                FoldEntry(term, queryWeight, scores);
-        }
+            eligible = ArrayPool<bool>.Shared.Rent(_byOrdinal.Count);
 
-        // The window is sized to the page the caller asked for, never to the candidate set. A
-        // candidate costs one comparison against the worst kept row; a SearchResult is built only
-        // for the rows that survive.
-        //
-        // The ordinal handed to the window is the document's position in the ordinal space, which is
-        // what TieBreak.InsertionOrder compares — the same capability the lexical engine declares.
-        // Without it the window falls back to the order the candidates arrived in, which here is the
-        // order the accumulator first touched them, i.e. the query's term order: two spellings of
-        // the same query would then hand two different pages for a tie.
-        int window = Math.Min(options.Window, scores.Count);
-        using var top = TopRankedWindow.Rent(window, options.TieBreak, _documentAt, _idAt, ordinalsAreInsertionPositions: true);
-
-        for (int i = 0; i < scores.Count; i++)
-        {
-            int ordinal = scores.OrdinalAt(i);
-            double score = scores[ordinal];
-
-            // A score of exactly 0 means the query and the document share no positive term.
-            if (!(score > 0) || score < options.MinimumScore)
-                continue;
-
-            var document = _byOrdinal[ordinal];
-
-            if (document is null || !options.PassesFilters(document))
-                continue;
-
-            top.Add(score, ordinal, document);
+            for (int ordinal = 0; ordinal < _byOrdinal.Count; ordinal++)
+            {
+                var candidate = _byOrdinal[ordinal];
+                eligible[ordinal] = candidate is not null && options.PassesFilters(candidate);
+            }
         }
 
-        int skip = Math.Min(options.Offset, top.Count);
-        int available = Math.Min(options.Limit, top.Count - skip);
-        SearchResult[]? allocated = null;
-        Span<SearchResult> page;
-
-        if (writeInto)
-            page = destination[..Math.Min(available, destination.Length)];
-        else
+        try
         {
-            allocated = new SearchResult[available];
-            page = allocated;
+            // Accumulate dot products over the inverted index: only the terms the query actually
+            // activated (and the documents posting to them) ever get visited. The accumulator is the
+            // same ordinal-indexed, generation-stamped buffer the lexical pass uses, so a search pays
+            // for the candidates it touches rather than for a corpus-sized clear.
+            using var scores = ScoreAccumulator.Rent(_byOrdinal.Count);
+
+            // Iterating the provider's dictionary through the interface boxes its enumerator; the
+            // concrete dictionary every in-process provider returns enumerates by value instead.
+            if (queryVector is Dictionary<string, float> dictionary)
+            {
+                foreach (var (term, queryWeight) in dictionary)
+                    FoldEntry(term, queryWeight, scores, eligible);
+            }
+            else
+            {
+                foreach (var (term, queryWeight) in queryVector)
+                    FoldEntry(term, queryWeight, scores, eligible);
+            }
+
+            // The window is sized to the page the caller asked for, never to the candidate set. A
+            // candidate costs one comparison against the worst kept row; a SearchResult is built only
+            // for the rows that survive.
+            //
+            // The ordinal handed to the window is the document's position in the ordinal space, which is
+            // what TieBreak.InsertionOrder compares — the same capability the lexical engine declares.
+            // Without it the window falls back to the order the candidates arrived in, which here is the
+            // order the accumulator first touched them, i.e. the query's term order: two spellings of
+            // the same query would then hand two different pages for a tie.
+            int window = Math.Min(options.Window, scores.Count);
+            using var top = TopRankedWindow.Rent(window, options.TieBreak, _documentAt, _idAt, ordinalsAreInsertionPositions: true);
+
+            for (int i = 0; i < scores.Count; i++)
+            {
+                int ordinal = scores.OrdinalAt(i);
+                double score = scores[ordinal];
+
+                // A score of exactly 0 means the query and the document share no positive term.
+                if (!(score > 0) || score < options.MinimumScore)
+                    continue;
+
+                var document = _byOrdinal[ordinal];
+
+                // Eligible candidates were already gated before their postings were folded; the
+                // check remains for a score recorded before a concurrent mutation, which the index
+                // contract forbids but which must not surface an excluded document.
+                if (document is null || (eligible is not null && !eligible[ordinal]))
+                    continue;
+
+                top.Add(score, ordinal, document);
+            }
+
+            int skip = Math.Min(options.Offset, top.Count);
+            int available = Math.Min(options.Limit, top.Count - skip);
+            SearchResult[]? allocated = null;
+            Span<SearchResult> page;
+
+            if (writeInto)
+                page = destination[..Math.Min(available, destination.Length)];
+            else
+            {
+                allocated = new SearchResult[available];
+                page = allocated;
+            }
+
+            top.CopyBestTo(page, skip, page.Length);
+
+            // Recorded on the cut page, not per scored term.
+            if (options.Trace is { } trace)
+                trace.RecordScoreStage("Sparse", page);
+
+            return allocated is not null ? ResultPage.Of(allocated) : ResultPage.Of(page);
         }
-
-        top.CopyBestTo(page, skip, page.Length);
-
-        // Recorded on the cut page, not per scored term.
-        if (options.Trace is { } trace)
-            trace.RecordScoreStage("Sparse", page);
-
-        return allocated is not null ? ResultPage.Of(allocated) : ResultPage.Of(page);
+        finally
+        {
+            if (eligible is not null)
+                ArrayPool<bool>.Shared.Return(eligible);
+        }
     }
 
     private readonly ref struct ResultPage

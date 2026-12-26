@@ -279,6 +279,17 @@
   and dense classifiers while keeping the model-free default. The server demo reports the
   provider name, dimension and signature in `/api/meta`. No checkpoint is bundled.
 
+### Changed
+
+- **Metadata filters and exclusions gate sparse postings before scoring.** When
+  `SearchOptions.Filters` or `ExcludedDocumentIds` is present, `SparseTextSearchEngine` builds one
+  ordinal eligibility array per query and `FoldEntry` skips rejected documents before accumulating
+  any score; unfiltered queries rent no array and keep the previous path. Pages, scores, ties,
+  offsets and `MinimumScore` are unchanged (`SparseFilterBeforeScoringTests`). Measured toward 2–3×
+  at 10 % selectivity and 1–2× at 1 % on SPLADE-v3 vectors, with no measurable unfiltered cost; the
+  benchmark lane (`sparse-engine --filters`) and limits are in `docs/benchmarks.md`. The lexical
+  accumulation path is unchanged (its plans would have to decode documents per posting).
+
 ### Fixed
 
 - **`LanguageAwareTokenizer` markers on short queries.** The French and English marker

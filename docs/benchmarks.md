@@ -2602,8 +2602,38 @@ one does not. Removal now:
 Search after removing 10% of 50,000 documents is unchanged within noise: head-40 604 µs against
 641 µs, head-100 1.25 ms against 1.31 ms — with 10% fewer postings to visit.
 
-**What it does not measure.** The provider (ONNX inference is outside the engine), a real SPLADE
-distribution, concurrent searches, or rebuilds under mutation. Removal is measured on one thread;
+**Filters and exclusions before scoring (`--filters`).** `SparseTextSearchEngine` used to score
+every posting of a matching term and check `SearchOptions.Filters` / `ExcludedDocumentIds` only on
+the finished candidates. When either is present it now builds one ordinal eligibility array per
+query, skips ineligible postings in `FoldEntry`, and never accumulates a score for a rejected
+document; an unfiltered query rents no array and takes the same loop as before. The `--filters`
+switch on this lane adds the sweep below (synthetic or real corpus, metadata field `bucket =
+document % 1000`, numeric greater-than thresholds). On this host, 100 test queries at `Limit = 10`
+with the precomputed SPLADE-v3 vectors from `bench/LexiSharp.Eval/data/sparse-vectors` (no encoder
+timed), p50 latency before → after in ms:
+
+| Selectivity | NFCorpus (3,633 docs) | SciFact (5,183 docs) |
+|---|---:|---:|
+| no filter (control) | 0.252 → 0.243 | 1.174 → 1.170 |
+| 100 % | 2.908 → 2.950 | 2.239 → 1.601 |
+| 10 % | 1.884 → **0.676** | 2.132 → **1.235** |
+| 1 % | 1.192 → **0.657** | 1.367 → **1.215** |
+| 0.1 % | 0.661 → 0.645 | 1.299 → 1.106 |
+
+**What it costs and what it does not buy.** The filter expression itself is most of the 100 % row:
+building the eligibility array evaluates `PassesFilters` for every ordinal once, just as the old
+finish loop evaluated it for every scored candidate, and the shared threshold/numeric parse
+dominates both. The win is that postings of rejected documents are no longer folded or written to
+the accumulator, so it grows as selectivity falls — roughly 2–3× at 10 % and 1–2× at 1 % on these
+two corpora, flattening to parity at 0.1 % where the array pass is already cheap and the scan is
+smaller. It is not extended to the lexical `RankedTextSearchEngine` accumulation plans here: those
+fold postings without materializing documents and gating a plan per posting would decode them;
+the cursor/accumulator filter checks stay where they are. Results, scores, tie-breaks, offsets and
+`MinimumScore` are identical; tests are in `SparseFilterBeforeScoringTests`.
+
+**What this lane does not measure.** The provider (ONNX inference is outside the engine),
+concurrent searches, or rebuilds under mutation; the SPLADE filter table above loaded a precomputed
+vector set rather than running the lane's model-free encoder. Removal is measured on one thread;
 `Import` and `Remove` are documented as not thread-safe. The allocation figure is managed heap on
 the calling thread, not RSS.
 

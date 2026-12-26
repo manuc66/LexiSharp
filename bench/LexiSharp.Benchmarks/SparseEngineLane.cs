@@ -51,6 +51,7 @@ internal static class SparseEngineLane
         // layout change is decided on the build, and running the searches only adds noise to a
         // sampling profile or to a wall-clock comparison of two imports.
         bool importOnly = false;
+        bool filters = false;
         int remove = 0;
         int vocabulary = VocabularySize;
         string? corpusJsonl = null;
@@ -70,6 +71,10 @@ internal static class SparseEngineLane
 
                 case "--remove" when i + 1 < args.Length:
                     remove = ParsePositive(args[++i], "removals");
+                    break;
+
+                case "--filters":
+                    filters = true;
                     break;
 
                 case "--vocabulary" when i + 1 < args.Length:
@@ -110,7 +115,7 @@ internal static class SparseEngineLane
 
         if (corpusJsonl is not null)
         {
-            RunRealCorpus(corpusJsonl, sample, maxTerms, remove, importOnly, queriesJsonl, queryLimit);
+            RunRealCorpus(corpusJsonl, sample, maxTerms, remove, importOnly, filters, queriesJsonl, queryLimit);
             return;
         }
 
@@ -158,6 +163,9 @@ internal static class SparseEngineLane
 
         foreach (var query in corpus.Queries)
             Measure(engine, query);
+
+        if (filters)
+            MeasureFilterSelectivity(engine, [.. corpus.Queries.Select(query => query.Text)]);
     }
 
     /// <summary>
@@ -170,6 +178,7 @@ internal static class SparseEngineLane
         int maxTerms,
         int remove,
         bool importOnly,
+        bool filters,
         string? queriesPath,
         int queryLimit)
     {
@@ -208,7 +217,7 @@ internal static class SparseEngineLane
                 .GetSparseEmbeddingAsync(full, EmbeddingUse.Passage)
                 .GetAwaiter().GetResult();
 
-            entries.Add(new SparseIndexEntry(new SearchDocument(id, full), weights));
+            entries.Add(new SparseIndexEntry(new SearchDocument(id, full, Fields: Bucket(entries.Count)), weights));
             termCounts.Add(weights.Count);
             tokenCounts.Add(Tokenizer.Default.Tokenize(full).Count);
             charCounts.Add(full.Length);
@@ -294,7 +303,81 @@ internal static class SparseEngineLane
             $"queries         {Number(queries.Count)} real queries, p50 " +
             $"{Time(microseconds[microseconds.Count / 2])}, p95 " +
             $"{Time(microseconds[(int)(microseconds.Count * 0.95)])}");
+
+        if (filters)
+            MeasureFilterSelectivity(engine, queries);
     }
+
+    /// <summary>
+    /// The same queries with a metadata equality filter that keeps 100 %, 10 %, 1 % and 0.1 % of the
+    /// corpus. Each document carries a bucket <c>document % 1000</c> in its <c>bucket</c> field;
+    /// the filter is a numeric greater-than threshold, so the four rows isolate the cost of gating
+    /// before scoring from the cost of the filter expression itself.
+    /// </summary>
+    private static void MeasureFilterSelectivity(SparseTextSearchEngine engine, IReadOnlyList<string> queries)
+    {
+        if (queries.Count == 0)
+            return;
+
+        Console.WriteLine("filters         100 % / 10 % / 1 % / 0.1 % selectivity, no filter as control");
+
+        var plain = new SearchOptions(Limit: Limit);
+        var plainMicroseconds = new List<double>(queries.Count * 5);
+
+        foreach (string query in queries.Take(3))
+            _sink += engine.Search(query, plain).Count;
+
+        foreach (string query in queries)
+        {
+            for (int run = 0; run < 5; run++)
+            {
+                long started = Stopwatch.GetTimestamp();
+                _sink += engine.Search(query, plain).Count;
+                plainMicroseconds.Add(Stopwatch.GetElapsedTime(started).TotalMicroseconds);
+            }
+        }
+
+        plainMicroseconds.Sort();
+        Console.WriteLine(
+            $"  no filter       p50 {Time(plainMicroseconds[plainMicroseconds.Count / 2])}, " +
+            $"p95 {Time(plainMicroseconds[(int)(plainMicroseconds.Count * 0.95)])}");
+
+        foreach ((string label, int threshold) in new[]
+                 {
+                     ("100 %", -1),
+                     ("10 %", 899),
+                     ("1 %", 989),
+                     ("0.1 %", 998),
+                 })
+        {
+            var filter = new MetadataFilter("bucket", MetadataFilterOperator.GreaterThan, threshold.ToString(CultureInfo.InvariantCulture));
+            var options = new SearchOptions(Limit: Limit, Filters: [filter]);
+            var microseconds = new List<double>(queries.Count * 5);
+
+            foreach (string query in queries.Take(3))
+                _sink += engine.Search(query, options).Count;
+
+            foreach (string query in queries)
+            {
+                for (int run = 0; run < 5; run++)
+                {
+                    long started = Stopwatch.GetTimestamp();
+                    _sink += engine.Search(query, options).Count;
+                    microseconds.Add(Stopwatch.GetElapsedTime(started).TotalMicroseconds);
+                }
+            }
+
+            microseconds.Sort();
+            Console.WriteLine(
+                $"  {label,-14}  p50 {Time(microseconds[microseconds.Count / 2])}, " +
+                $"p95 {Time(microseconds[(int)(microseconds.Count * 0.95)])}");
+        }
+    }
+
+    private static Dictionary<string, string> Bucket(int document) => new()
+    {
+        ["bucket"] = (document % 1000).ToString(CultureInfo.InvariantCulture),
+    };
 
     /// <summary>Median, mean, population variance, p95 and range of an integer sample.</summary>
     private static void PrintDistribution(string label, List<int> values, string unit)
@@ -498,7 +581,8 @@ internal static class SparseEngineLane
                 entries.Add(new SparseIndexEntry(
                     new SearchDocument(
                         document.ToString(CultureInfo.InvariantCulture),
-                        document.ToString(CultureInfo.InvariantCulture)),
+                        document.ToString(CultureInfo.InvariantCulture),
+                        Fields: Bucket(document)),
                     weights));
             }
 
