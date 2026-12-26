@@ -659,11 +659,8 @@ public sealed class FuzzyPatternTsetlinClassifier : IExplainableTextClassifier
                 && vector[id]
                 && seen.Add(id))
             {
-                bool original = vector[id];
                 int withFeature = ScoreCategory(categoryIndex, vector);
-                vector[id] = false;
-                int withoutFeature = ScoreCategory(categoryIndex, vector);
-                vector[id] = original;
+                int withoutFeature = ScoreCategory(categoryIndex, vector, disabledFeature: id);
 
                 int frequency = _documentFrequency[id];
                 double inverseDocumentFrequency = frequency > 0
@@ -748,7 +745,7 @@ public sealed class FuzzyPatternTsetlinClassifier : IExplainableTextClassifier
         return page == ranked.Length ? ranked : ranked[..page];
     }
 
-    private int ScoreCategory(int categoryIndex, bool[] vector)
+    private int ScoreCategory(int categoryIndex, bool[] vector, int disabledFeature = -1)
     {
         Clause[] clauses = _categoryClauses[categoryIndex];
         int positiveCount = _options.ClausesPerClass / 2;
@@ -756,7 +753,7 @@ public sealed class FuzzyPatternTsetlinClassifier : IExplainableTextClassifier
 
         for (int i = 0; i < clauses.Length; i++)
         {
-            int vote = clauses[i].Vote(vector, _options.MaxFuzzyFailures);
+            int vote = clauses[i].Vote(vector, _options.MaxFuzzyFailures, disabledFeature);
             score += i < positiveCount ? vote : -vote;
         }
 
@@ -1193,7 +1190,7 @@ public sealed class FuzzyPatternTsetlinClassifier : IExplainableTextClassifier
 
         internal List<int> NegativeLiterals { get; } = [];
 
-        internal int Vote(bool[] vector, int maxFuzzyFailures)
+        internal int Vote(bool[] vector, int maxFuzzyFailures, int disabledFeature = -1)
         {
             int length = PositiveLiterals.Count + NegativeLiterals.Count;
 
@@ -1205,13 +1202,13 @@ public sealed class FuzzyPatternTsetlinClassifier : IExplainableTextClassifier
 
             foreach (int feature in PositiveLiterals)
             {
-                if (!vector[feature])
+                if (!vector[feature] || feature == disabledFeature)
                     failures++;
             }
 
             foreach (int feature in NegativeLiterals)
             {
-                if (vector[feature])
+                if (feature != disabledFeature && vector[feature])
                     failures++;
             }
 
