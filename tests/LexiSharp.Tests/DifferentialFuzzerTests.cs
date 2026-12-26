@@ -892,6 +892,13 @@ public sealed class DifferentialFuzzerTests
                     $"seed={seed} step={step}: FieldLength('{id}','{field}') {live.FieldLength(id, field)} != {rebuilt.FieldLength(id, field)}");
             }
 
+            foreach (string term in rebuilt.GetTerms(id).Distinct(StringComparer.Ordinal))
+            {
+                Assert.True(
+                    live.GetTermPositions(id, term).SequenceEqual(rebuilt.GetTermPositions(id, term)),
+                    $"seed={seed} step={step}: positions('{id}','{term}') [{string.Join(",", live.GetTermPositions(id, term))}] != [{string.Join(",", rebuilt.GetTermPositions(id, term))}]");
+            }
+
             foreach (string term in Vocabulary)
             {
                 int liveTf = live.TermFrequency(id, term);
@@ -920,6 +927,9 @@ public sealed class DifferentialFuzzerTests
         {
             "common",
             "common alpha",
+            "\"common alpha\"",
+            "\"alpha common\"",
+            "\"common don\"",
             string.Join(' ', Enumerable.Range(0, rng.Next(1, 5)).Select(_ => Vocabulary[rng.Next(Vocabulary.Length)])),
         };
 
