@@ -212,6 +212,12 @@ internal sealed class SegmentReader
         if (count < 0)
             return null;
 
+        // Each entry needs at least two length-prefixed ints, so a 5 KB segment cannot declare a
+        // million entries. Without this bound, corrupt bytes turn a capacity into an
+        // OutOfMemoryException rather than the documented InvalidDataException.
+        if (count > (_source.Length - at) / (2 * sizeof(int)))
+            throw new InvalidDataException("a dictionary declares more entries than fit the segment");
+
         var values = new Dictionary<string, string>(count, StringComparer.Ordinal);
 
         for (int i = 0; i < count; i++)
@@ -480,6 +486,18 @@ internal sealed class SegmentReader
         int documentFrequency = ReadInt32(entry + sizeof(int) + termLength, "document frequency");
         int postingsOffset = ReadInt32(entry + (2 * sizeof(int)) + termLength, "postings offset");
         int postingsLength = ReadInt32(entry + (3 * sizeof(int)) + termLength, "postings length");
+
+        // Validate the postings region here rather than at the first view: a corrupt offset or
+        // length reaching ArraySegmentSource.TryView throws ArgumentOutOfRangeException instead of
+        // the documented InvalidDataException. Empty posting lists (length 0) are allowed at any
+        // in-bounds offset; a non-empty region must lie after the header.
+        if (postingsLength < 0
+            || postingsOffset < 0
+            || postingsOffset > _source.Length - postingsLength
+            || (postingsLength > 0 && postingsOffset < SegmentWriter.HeaderBytes))
+        {
+            throw new InvalidDataException("a term's postings run outside the segment");
+        }
 
         if (_version < SegmentWriter.Version)
         {
