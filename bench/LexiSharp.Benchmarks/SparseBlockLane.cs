@@ -36,7 +36,7 @@ namespace LexiSharp.Benchmarks;
 /// trained counterpart BMP names as part of its gain.
 /// </para>
 /// </remarks>
-internal static class SparseBlockLane
+internal static partial class SparseBlockLane
 {
     private const int Limit = 10;
     private const string DefaultDataDirectory = "bench/LexiSharp.Eval/data";

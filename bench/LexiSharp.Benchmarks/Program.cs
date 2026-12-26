@@ -52,6 +52,13 @@ public static class Program
             return;
         }
 
+        // A BMP-style block-max traversal over the same real sparse vector set. See SparseBlockLane.
+        if (args.Length > 0 && args[0] == "sparse-bmp")
+        {
+            SparseBlockLane.RunBmp(args[1..]);
+            return;
+        }
+
         // Prefix expansion against an ordered vocabulary and against the whole-vocabulary walk.
         // See VocabularyLane.
         if (args.Length > 0 && args[0] == "prefix-expansion")

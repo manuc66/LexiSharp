@@ -1356,6 +1356,60 @@ threshold zero, a real BMP traversal pays bookkeeping, and this is one corpus. T
 BMP-like traversal over these document blocks (and the CIFF interchange for comparison against
 PISA/BMP), not a change to the segment posting format.
 
+## Sparse BMP traversal (`sparse-bmp`): the realized traversal on real SPLADE
+
+`sparse-bmp` is the ready-to-run side of the ceiling above: a BMP-style exact traversal over
+document blocks. It builds dense term-major block-max arrays (`term × block`), computes every
+block upper bound with the same query-weight times block-max dot product, orders blocks through
+a 256-bucket sort of the bound, scores documents of visited blocks through the forward sparse
+vectors, and stops when the top-k min-heap threshold exceeds the next safe bound (alpha = 1 is
+exact; alpha < 1 is the paper's approximate stop). Impact quantization maps the largest document
+weight to 255 (absent/rounded to zero stays 0). The lane validates every exact result against an
+exhaustive forward scan with the same precision and tie-break (document id).
+
+```bash
+dotnet run --project bench/LexiSharp.Benchmarks -c Release -- sparse-bmp \
+  --vectors bench/LexiSharp.Eval/data/sparse-vectors --corpus nfcorpus \
+  --sizes 8,32,128 --orders insertion,cluster --precision float,uint8
+```
+
+**Measured on NFCorpus SPLADE-v3** (the same 3,633 documents and 323 judged test queries as the
+ceiling lane; nDCG@10 exponential, top-10; timings on one host, indicative):
+
+| Exhaustive forward scan | nDCG@10 | p50 | total |
+|---|---:|---:|---:|
+| float | 0.3596 | 1.500 ms | 753.8 ms |
+| uint8 | 0.3594 | 1.676 ms | 547.3 ms |
+
+| Order | Window | Visited blocks | Scored docs | Exact | float p50 / total | uint8 p50 / total |
+|---|---|---:|---:|---|---:|---:|
+| insertion | 8 | 9.4 % | 9.4 % | yes | 0.106 ms / 56.9 ms | 0.119 ms / 62.5 ms |
+| insertion | 32 | 51.9 % | 51.9 % | yes | 0.666 ms / 229.2 ms | 1.008 ms / 338.0 ms |
+| insertion | 128 | 91.8 % | 92.2 % | yes | 1.431 ms / 469.2 ms | 1.697 ms / 531.3 ms |
+| cluster | 8 | 8.8 % | 8.8 % | yes | 0.140 ms / 62.1 ms | 0.160 ms / 69.1 ms |
+| cluster | 32 | 44.6 % | 44.7 % | yes | 0.836 ms / 290.5 ms | 0.749 ms / 256.8 ms |
+| cluster | 128 | 87.3 % | 88.0 % | yes | 1.627 ms / 526.2 ms | 1.682 ms / 521.6 ms |
+
+**What it shows.** The traversal is exact on every query (0 mismatches on all rows), and the
+8-document blocks realize the ceiling: only 9.4 % of blocks and documents are scored, cutting
+p50 from 1.500 ms to 0.106 ms on float (about 14×) and from 1.676 ms to 0.119 ms on uint8 (also
+about 14×). At 32 documents realizable pruning is much lower (51.9 % visited, ~2×), and at 128
+documents the traversal is barely ahead of exhaustive (91.8 % visited, ~1×) — the ceiling's
+3.7 % headroom is not enough to pay for the traversal on this corpus. Cluster ordering reduces
+visited blocks at every span (8.8 vs 9.4 %, 44.6 vs 51.9 %, 87.3 vs 91.8 %) but does not reduce
+p50 consistently in this scalar lane. Quantization costs almost no ranking quality (nDCG@10
+0.3596 → 0.3594, top-10 Jaccard 0.990) and cuts the dense block-max arrays 4× (32 MB → 8 MB at
+window 8); uint8 is not uniformly faster than float here because the lane scores documents
+scalar-wise, while production BMP buys its speed from SIMD int8 arithmetic and a sparse
+block-max layout.
+
+**CIFF exchange.** `--ciff-out <file>` writes the quantized index as CIFF v1 protobuf
+(delimited `Header` / `PostingsList` / `DocRecord` messages; 8-bit impacts in `tf`, d-gap
+docids; 5.3 MB for NFCorpus, 0.34 s) and `--ciff-in <file>` re-imports it (`.gz` works too).
+The imported run reproduces the uint8 numbers with 0 mismatches at 8/32/128 and 0.3594
+nDCG@10. The codec follows `osirrc/ciff`'s proto and import conventions in BCL only; it has not
+yet been run against PISA's `ciff2bmp` binary on this host.
+
 ## Cursor lane (`cursor`): a tail query's p50, p99 and allocation
 
 The accumulating pass walks the posting lists term at a time and folds them into a buffer as long as
@@ -2790,6 +2844,10 @@ dotnet run --project bench/LexiSharp.Benchmarks -c Release -- wand 100000
 # the same ceiling on real SPLADE vectors under document orderings and block spans (see the sparse lanes above):
 dotnet run --project bench/LexiSharp.Benchmarks -c Release -- sparse-block \
   --vectors bench/LexiSharp.Eval/data/sparse-vectors --corpus nfcorpus --spans 8,16,32,64,128,256
+# the BMP-style exact traversal on the same vectors, with CIFF export/import:
+dotnet run --project bench/LexiSharp.Benchmarks -c Release -- sparse-bmp \
+  --vectors bench/LexiSharp.Eval/data/sparse-vectors --corpus nfcorpus \
+  --sizes 8,32,128 --orders insertion,cluster --precision float,uint8
 # stock-PostgreSQL index, statistics and query latency, per engine and pool size (see the PostgreSQL lane above):
 dotnet run --project bench/LexiSharp.Benchmarks -c Release -- postgres --dataset nfcorpus,scifact \
   --connection "Host=localhost;Port=5432;Username=postgres;Password=postgres;Database=lexisharp"
