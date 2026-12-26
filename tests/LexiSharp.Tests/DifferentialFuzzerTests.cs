@@ -12,10 +12,12 @@ namespace LexiSharp.Tests;
 /// in the message so it can be minimised without a second run.
 /// </summary>
 /// <remarks>
-/// This file found the tombstoned-term leak fixed in <c>SegmentChain.CollectLiveDistinctTerms</c>:
-/// after a commit following a removal, a term carried only by the deleted segment document stayed in
-/// the compacted segment's vocabulary with frequency zero. The pinned regression lives beside the
-/// other segmented-index tests; this fuzzer keeps the larger random surface under test.
+/// This file found two segmented-index bugs: the tombstoned-term leak fixed in
+/// <c>SegmentChain.CollectLiveDistinctTerms</c> (a term carried only by a deleted segment document
+/// stayed in the compacted vocabulary with frequency zero), and the replacement token-count leak in
+/// <c>SegmentOverlay.Add</c> (replacing a document kept the old revision's length in the overlay's
+/// token total and the chain's average). Pinned regressions live beside the other segmented-index
+/// tests; this fuzzer keeps the larger random surface under test.
 /// </remarks>
 public sealed class DifferentialFuzzerTests
 {
@@ -386,6 +388,75 @@ public sealed class DifferentialFuzzerTests
 
             using var reopened = new SegmentedTextIndex(directory, journal: JournalOptions.Disabled);
             AssertSegmentMatchesRebuild(reopened, live, rng, seed, 999, "after reopen", trace);
+
+            using var mapped = new SegmentedTextIndex(
+                directory, mode: SegmentSourceMode.Mapped, journal: JournalOptions.Disabled);
+            AssertSegmentMatchesRebuild(mapped, live, rng, seed, 1000, "after mapped reopen", trace);
+        }
+    }
+
+    [Fact]
+    public void JournalReplay_MatchesLiveCorpusAfterRandomOperations()
+    {
+        for (int seed = 0; seed < 30; seed++)
+        {
+            var rng = new Random(seed * 15485863 + 7);
+            using var temp = TempDirectory.Create();
+            string directory = Path.Combine(temp.Path, $"journal-{seed}");
+            Directory.CreateDirectory(directory);
+
+            var live = new Dictionary<string, SearchDocument>(StringComparer.Ordinal);
+            var knownIds = Enumerable.Range(0, 10).Select(i => $"doc-{i}").ToArray();
+            var trace = new List<string>();
+
+            using (var store = new SegmentedTextIndex(directory))
+            {
+                for (int step = 0; step < 25; step++)
+                {
+                    double roll = rng.NextDouble();
+
+                    if (roll < 0.06)
+                    {
+                        store.Clear();
+                        live.Clear();
+                        trace.Add($"{step}:clear");
+                    }
+                    else if (roll < 0.65)
+                    {
+                        string id = knownIds[rng.Next(knownIds.Length)];
+                        if (live.ContainsKey(id) && rng.NextDouble() < 0.5)
+                            id = $"extra-{step}";
+
+                        var tokens = new List<string>();
+                        int length = rng.Next(0, 8);
+                        for (int t = 0; t < length; t++)
+                            tokens.Add(TextTokens[rng.Next(TextTokens.Length)]);
+
+                        var document = new SearchDocument(
+                            id,
+                            string.Join(' ', tokens),
+                            new Dictionary<string, string> { ["category"] = rng.Next(2).ToString() },
+                            TextFields: rng.NextDouble() < 0.5
+                                ? new Dictionary<string, string> { ["title"] = TextTokens[rng.Next(TextTokens.Length)] }
+                                : null);
+                        store.Add(document);
+                        live[id] = document;
+                        trace.Add($"{step}:add {id} '{document.Text}' title={(document.TextFields is null ? "" : string.Join(",", document.TextFields.Values))}");
+                    }
+                    else if (live.Count > 0)
+                    {
+                        string[] ids = live.Keys.ToArray();
+                        string id = ids[rng.Next(ids.Length)];
+                        bool removed = store.Remove(id);
+                        Assert.True(removed, $"seed={seed} step={step}: journal Remove('{id}') returned false");
+                        live.Remove(id);
+                        trace.Add($"{step}:remove {id}");
+                    }
+                }
+            }
+
+            using var reopened = new SegmentedTextIndex(directory);
+            AssertSegmentMatchesRebuild(reopened, live, rng, seed, 999, "journal replay", trace);
         }
     }
 
@@ -413,7 +484,10 @@ public sealed class DifferentialFuzzerTests
             $"trace=[{string.Join("; ", trace ?? [])}]");
         Assert.True(
             store.CorpusTokenCount == rebuilt.CorpusTokenCount,
-            $"seed={seed} step={step} {phase}: CorpusTokenCount {store.CorpusTokenCount} != {rebuilt.CorpusTokenCount}");
+            $"seed={seed} step={step} {phase}: CorpusTokenCount {store.CorpusTokenCount} != {rebuilt.CorpusTokenCount}; " +
+            $"storeCount={store.Count} rebuiltCount={rebuilt.Count}; " +
+            $"live=[{string.Join(" | ", live.Values.OrderBy(d => d.Id, StringComparer.Ordinal).Select(d => $"{d.Id}:{d.Text}"))}] " +
+            $"trace=[{string.Join("; ", trace ?? [])}]");
         Assert.True(
             store.AverageDocumentLength == rebuilt.AverageDocumentLength,
             $"seed={seed} step={step} {phase}: AverageDocumentLength {store.AverageDocumentLength:R} != {rebuilt.AverageDocumentLength:R}");
@@ -434,6 +508,90 @@ public sealed class DifferentialFuzzerTests
                 rebuiltEngine.Search(query, options),
                 storeEngine.Search(query, options),
                 $"seed={seed} step={step} {phase}: scorer={scorerKind} query='{query}' limit={options.Limit} offset={options.Offset}");
+        }
+    }
+
+    [Fact]
+    public void TieAwareNdcg_MatchesBruteForceOverAdmissibleOrderings()
+    {
+        var rng = new Random(20261227);
+
+        for (int caseIndex = 0; caseIndex < 500; caseIndex++)
+        {
+            int count = rng.Next(1, 6);
+            var ranked = new List<SearchResult>(count);
+            var qrels = new Dictionary<string, double>(StringComparer.Ordinal);
+
+            for (int i = 0; i < count; i++)
+            {
+                string id = $"d{i}";
+                double score = rng.Next(1, 4);
+                ranked.Add(new SearchResult(id, score, new SearchDocument(id, id)));
+                qrels[id] = rng.Next(0, 4);
+            }
+
+            ranked = ranked.OrderByDescending(result => result.Score).ToList();
+            double[] distinctScores = ranked.Select(result => result.Score).Distinct().OrderByDescending(score => score).ToArray();
+            int k = rng.Next(1, count + 2);
+            NdcgGain gain = rng.Next(2) == 0 ? NdcgGain.Exponential : NdcgGain.Linear;
+
+            var orderings = new List<string[]>();
+
+            void Build(int classIndex, List<string> prefix)
+            {
+                if (classIndex == distinctScores.Length)
+                {
+                    orderings.Add(prefix.ToArray());
+                    return;
+                }
+
+                string[] ids = ranked
+                    .Where(result => result.Score == distinctScores[classIndex])
+                    .Select(result => result.DocumentId)
+                    .ToArray();
+
+                foreach (string[] permutation in Permutations(ids))
+                {
+                    prefix.AddRange(permutation);
+                    Build(classIndex + 1, prefix);
+                    prefix.RemoveRange(prefix.Count - permutation.Length, permutation.Length);
+                }
+            }
+
+            Build(0, []);
+            double[] values = orderings
+                .Select(ids => RetrievalMetrics.NdcgAtK(ids, qrels, k, gain))
+                .ToArray();
+            TieAwareMetric metric = RetrievalMetrics.TieAwareNdcgAtK(ranked, qrels, k, gain);
+
+            Assert.True(
+                Math.Abs(values.Average() - metric.Expected) <= 1e-12,
+                $"case={caseIndex} expected {values.Average():R} from brute force vs {metric.Expected:R}");
+            Assert.True(
+                Math.Abs(values.Min() - metric.Minimum) <= 1e-12,
+                $"case={caseIndex} minimum {values.Min():R} from brute force vs {metric.Minimum:R}");
+            Assert.True(
+                Math.Abs(values.Max() - metric.Maximum) <= 1e-12,
+                $"case={caseIndex} maximum {values.Max():R} from brute force vs {metric.Maximum:R}");
+        }
+    }
+
+    private static IEnumerable<string[]> Permutations(string[] items)
+    {
+        if (items.Length <= 1)
+        {
+            yield return items.ToArray();
+            yield break;
+        }
+
+        for (int i = 0; i < items.Length; i++)
+        {
+            string[] rest = items.Where((_, index) => index != i).ToArray();
+
+            foreach (string[] tail in Permutations(rest))
+            {
+                yield return [items[i], .. tail];
+            }
         }
     }
 

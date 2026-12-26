@@ -312,6 +312,11 @@ internal sealed class SegmentOverlay
         if (_ordinals.TryGetValue(document.Id, out ordinal))
         {
             RemovePostings(ordinal);
+            // Replacing keeps the ordinal but not its old token count: without this subtraction the
+            // overlay's TokenCount and the chain's AverageDocumentLength keep the previous revision's
+            // length forever, moving every surviving BM25 score.
+            _tokens -= _lengths[ordinal];
+            _lengths[ordinal] = 0;
         }
         else
         {

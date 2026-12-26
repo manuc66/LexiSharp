@@ -188,6 +188,32 @@ public class SegmentedTextIndexTests
     }
 
     [Fact]
+    public void AReplacedOverlayDocumentDoesNotInflateTheTokenCount()
+    {
+        // Replacing a document in the overlay must subtract the old revision's token count, not only
+        // its postings: otherwise CorpusTokenCount and AverageDocumentLength keep the old length and
+        // every BM25 score on the store moves, with no document left carrying those tokens.
+        using var temp = TempDirectory.Create();
+        string directory = Path.Combine(temp.Path, "store");
+
+        using var store = new SegmentedTextIndex(directory, journal: JournalOptions.Disabled);
+        store.Add(new SearchDocument("doc", "alpha beta gamma"));
+        store.Add(new SearchDocument("doc", "delta"));
+
+        var memory = new InMemoryTextIndex();
+        memory.Index([new SearchDocument("doc", "delta")]);
+
+        Assert.Equal(1, store.Count);
+        Assert.Equal(memory.CorpusTokenCount, store.CorpusTokenCount);
+        Assert.Equal(memory.AverageDocumentLength, store.AverageDocumentLength);
+
+        AssertSamePage(
+            "delta",
+            new RankedTextSearchEngine(memory, new Bm25Scorer()).Search("delta"),
+            new RankedTextSearchEngine(store, new Bm25Scorer()).Search("delta"));
+    }
+
+    [Fact]
     public void ACommitMakesTheWritesDurable()
     {
         string directory = NewDirectory();
