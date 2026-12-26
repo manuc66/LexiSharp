@@ -1453,6 +1453,58 @@ bench/LexiSharp.Eval/data/sparse-venv/bin/python \
   --data bench/LexiSharp.Eval/data --corpus nfcorpus --sizes 8,32,128
 ```
 
+### Replication — SciFact
+
+SciFact's SPLADE-v3 vectors (same model, truncate 256, top-256) hold 5,183 documents,
+18,829 terms and 1,249,966 postings (241.2/document); its 1,109 queries carry 132.6 terms on
+average (judged subset: 300). The ceiling lane over all 1,109 queries, 100,084,243 query-term
+entries, positive top-10 threshold on every query:
+
+| Window | insertion | dominant | simhash | k-means cluster |
+|---|---:|---:|---:|---:|
+| 8 | 22.0 % | 29.9 % | 24.3 % | **39.7 %** |
+| 16 | 2.7 % | 5.0 % | 3.3 % | **13.5 %** |
+| 32 | 0.2 % | 0.5 % | 0.3 % | **2.9 %** |
+| 64 | 0.0 % | 0.1 % | 0.0 % | **0.4 %** |
+| 128 / 256 | 0.0 % | 0.0 % | 0.0 % | 0.0 % |
+
+Here the document clustering matters far more than on NFCorpus at the only window with real
+headroom: **+17.7 points at 8** (22.0 → 39.7 %) and +10.8 at 16, but the headroom collapses above
+32 because a 132-term query touches almost every block and the summed bound stays loose. The
+same corpus also shows the clustering lever is worth more with long queries (22.0 → 39.7 % at
+8 documents), and no clustering rescues the 128-window BMP format.
+
+`sparse-bmp` on the 300 judged queries (exhaustive float nDCG@10 0.7083, uint8 0.7082; top-10
+quantization Jaccard 0.990; exact 0 mismatches on every row):
+
+| Order | Window | Visited blocks | dense float p50 / total | dense uint8 p50 / total | sparse uint8 p50 / total |
+|---|---|---:|---:|---:|---:|
+| insertion | 8 | 65.2 % | 3.133 ms / 950.9 ms | 2.328 ms / 631.6 ms | 1.839 ms / 509.3 ms |
+| insertion | 32 | 99.2 % | 2.809 ms / 905.6 ms | 2.495 ms / 762.3 ms | 2.657 ms / 824.8 ms |
+| insertion | 128 | 100.0 % | 2.285 ms / 699.9 ms | 2.268 ms / 703.2 ms | 2.245 ms / 694.7 ms |
+| cluster | 8 | **41.9 %** | 1.392 ms / 418.4 ms | 1.501 ms / 486.6 ms | **1.271 ms / 397.1 ms** |
+| cluster | 32 | 91.9 % | 2.926 ms / 864.4 ms | 2.497 ms / 763.4 ms | 2.628 ms / 789.3 ms |
+| cluster | 128 | 99.9 % | 2.850 ms / 876.7 ms | 2.443 ms / 772.9 ms | 2.471 ms / 758.7 ms |
+
+Exhaustive p50 was 2.390 ms (float) and 3.391 ms (uint8). On long queries the realized traversal
+pays **only with clustering at 8-document blocks** — cluster/8 visits 41.9 % of blocks and reaches
+1.271 ms uint8 (2.7× the exhaustive p50), while insertion/8 visits 65.2 % and is slower than the
+exhaustive float scan (3.133 vs 2.390 ms) because scoring savings do not cover the traversal.
+At 32 and 128 the visited share is 92–100 % and nothing is gained. The sparse layout is also
+faster for the bound pass at 8 under these 132-term queries: insertion/uint8 p50 2.328 → 1.839 ms,
+cluster/uint8 1.501 → 1.271 ms. Sparse memory at 8 is 47,661 → 7,338 KiB (float, 6.5×) and
+11,915 → 4,601 KiB (uint8, 2.6×); at 128 uint8 dense still wins (754 vs 1,497 KiB).
+
+**External BMP on SciFact: a limitation of that implementation, not the CIFF file.** `ciff2bmp`
+accepted the SciFact CIFF export (5,183 documents, 18,813 postings lists, 24.6 MiB at `b=8`,
+0.25 s) and returned 10 documents per query, but `Searcher.search` nDCG@10 read **0.5027**
+against 0.7082 here. The Rust BMP source stores impact scores and block bounds in `u16`
+(`TopKHeap<u16>`, `compute_upper_bounds -> Vec<u16>`, `block_score -> Vec<u16>`) and the Python
+binding quantizes query weights to 32; with 132-term SciFact queries the summed product overflows
+the 16-bit score budget, whereas NFCorpus's 25-term queries (scores ~4,000) stay below 65,535
+and match (0.3601 vs 0.3594). This is why the external nDCG check is quoted on NFCorpus and the
+SciFact figures above are the C# lane's own.
+
 ## Cursor lane (`cursor`): a tail query's p50, p99 and allocation
 
 The accumulating pass walks the posting lists term at a time and folds them into a buffer as long as

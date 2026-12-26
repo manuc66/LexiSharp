@@ -183,7 +183,10 @@ bench/LexiSharp.Eval/data/sparse-venv/bin/python bench/LexiSharp.Eval/sparse/val
 BMP's Python `Searcher.search` quantizes query weights to a maximum of 32 and pays PyO3/Python
 call overhead, so its nDCG@10 and latency are not expected to match the C# `sparse-bmp` lane's
 raw-float query weights and in-process timings to the last digit; it validates the CIFF wire
-format and the 8-bit impact index end to end. The measured NFCorpus check is in
+format and the 8-bit impact index end to end. NFCorpus's short queries match (0.3601 vs 0.3594
+nDCG@10); SciFact's 132-term queries make the external BMP's 16-bit block bounds/scores overflow
+(0.5027 vs 0.7082), a limit of that implementation rather than of the CIFF export. The measured
+NFCorpus check is in
 [the sparse BMP section](../../../docs/benchmarks.md#sparse-bmp-traversal-sparse-bmp-the-realized-traversal-on-real-splade).
 
 ## Score
