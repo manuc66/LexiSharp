@@ -64,11 +64,14 @@ Point an MCP client's server command at `lexisharp` with arguments `["mcp", "./d
 
 `benchmark` runs one or more configurations over a corpus with labelled queries and prints nDCG,
 MAP, MRR and recall; `diff` compares two of them query by query, and `baseline` / `verify` record
-and replay a run so that a change in the ranking is a reviewable diff.
+and replay a run so that a change in the ranking is a reviewable diff. `score-run` scores a TREC
+run file from another system (PyTerrier, Anserini, `trec_eval`, ...) with the same metrics and the
+reader tie-break (`trec_eval`'s score-descending, document-id-descending rule).
 
 ```bash
 lexisharp benchmark ./corpus --queries queries.json --qrels qrels.tsv --configs bm25,hybrid
 lexisharp diff ./corpus --queries queries.json --qrels qrels.tsv --baseline bm25 --candidate hybrid
+lexisharp score-run external.trec --queries queries.json --qrels qrels.tsv --top-k 10
 ```
 
 `--queries` takes a JSON object `{"id": "text"}` or a TSV `id<TAB>text`; `--qrels` takes a TSV of

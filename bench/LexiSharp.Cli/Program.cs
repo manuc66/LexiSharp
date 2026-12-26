@@ -29,6 +29,21 @@ public static class Program
         + "  server is lexical only. --top-k sets the default result count (1-100, default 10).\n"
         + "  Protocol frames are the only thing written to stdout; diagnostics go to stderr.\n";
 
+    private const string ScoreRunUsage =
+        "Usage: lexisharp score-run <run-file> --queries <file> --qrels <file> [options]\n"
+        + "  Scores a TREC run file — written by PyTerrier, Anserini, trec_eval or this tool — with the\n"
+        + "  same metrics, reader tie-break (score descending, document id descending) and tie-aware\n"
+        + "  nDCG the benchmark uses. The run file's rank column is ignored.\n"
+        + "  --queries <file>     Labeled queries: a JSON object {\"id\": \"text\", ...} or a TSV 'id\\ttext'\n"
+        + "  --qrels <file>       Relevance judgments: TSV 'qid\\tdocid[\\tgrade]', one per line ('#' comments)\n"
+        + "  --top-k <n>          Retrieval depth for every metric (default: 10)\n"
+        + "  --limit <n>          Cap the number of queries evaluated (default: all)\n"
+        + "  --ndcg-gain <mode>   nDCG gain convention for graded judgments: exponential (default) or linear\n"
+        + "  --name <label>       Display name for the scored run (default: the run file's name)\n"
+        + "  --tie-detail         List every query whose ordering the scores did not decide\n"
+        + "  --json <path>        Write the result as JSON to this file\n"
+        + "  --help, -h           Show this help\n";
+
     private const string Usage =
         "Usage: lexisharp benchmark <corpus-dir> --queries <file> --qrels <file> [options]\n"
         + "  --queries <file>    Labeled queries: a JSON object {\"id\": \"text\", ...} or a TSV 'id\\ttext'\n"
@@ -64,6 +79,8 @@ public static class Program
         + "  --against <file>     The baseline to check against\n"
         + "  Other options: --queries, --qrels, --top-k, --limit, --configs\n"
         + "  --help, -h           Show this help\n"
+        + "\n"
+        + ScoreRunUsage
         + "\n"
         + SearchUsage
         + "\n"
@@ -109,6 +126,7 @@ public static class Program
             "segment" => SegmentCommands.Run(commandArgs),
             "search" => RunSearch(commandArgs),
             "mcp" => RunMcp(commandArgs),
+            "score-run" => RunScoreRun(commandArgs),
             _ => RunBenchmark(command, commandArgs),
         };
     }
@@ -120,7 +138,7 @@ public static class Program
         // someone reviews, never a button that accepts whatever the code now does.
         string command = "benchmark";
 
-        if (args.Length > 0 && args[0] is "benchmark" or "diff" or "baseline" or "verify" or "segment" or "search" or "mcp")
+        if (args.Length > 0 && args[0] is "benchmark" or "diff" or "baseline" or "verify" or "segment" or "search" or "mcp" or "score-run")
         {
             command = args[0];
             args = args[1..];
@@ -167,6 +185,151 @@ public static class Program
             Console.Error.WriteLine($"Error: {exception.Message}");
             return BenchmarkErrorExitCode(exception);
         }
+    }
+
+    private static int RunScoreRun(string[] args)
+    {
+        string? runPath = null, queriesPath = null, qrelsPath = null, jsonPath = null, name = null;
+        int topK = 10;
+        int? limit = null;
+        bool tieDetail = false;
+        NdcgGain gain = NdcgGain.Exponential;
+
+        for (int i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--help":
+                case "-h":
+                    Console.WriteLine(ScoreRunUsage);
+                    return 0;
+                case "--queries" when i + 1 < args.Length:
+                    queriesPath = args[++i];
+                    break;
+                case "--qrels" when i + 1 < args.Length:
+                    qrelsPath = args[++i];
+                    break;
+                case "--top-k" when i + 1 < args.Length:
+                    topK = ParsePositive(args[++i], "--top-k");
+                    break;
+                case "--limit" when i + 1 < args.Length:
+                    limit = ParsePositive(args[++i], "--limit");
+                    break;
+                case "--ndcg-gain" when i + 1 < args.Length:
+                    gain = args[++i].ToLowerInvariant() switch
+                    {
+                        "exponential" => NdcgGain.Exponential,
+                        "linear" => NdcgGain.Linear,
+                        string value => throw new ArgumentException(
+                            $"--ndcg-gain expects exponential or linear, got '{value}'."),
+                    };
+                    break;
+                case "--name" when i + 1 < args.Length:
+                    name = args[++i];
+                    break;
+                case "--tie-detail":
+                    tieDetail = true;
+                    break;
+                case "--json" when i + 1 < args.Length:
+                    jsonPath = args[++i];
+                    break;
+                default:
+                    if (args[i].StartsWith('-'))
+                    {
+                        Console.Error.WriteLine($"Unknown argument: {args[i]}");
+                        Console.Error.WriteLine(ScoreRunUsage);
+                        return 2;
+                    }
+
+                    if (runPath is not null)
+                    {
+                        Console.Error.WriteLine($"Unexpected argument: {args[i]}");
+                        Console.Error.WriteLine(ScoreRunUsage);
+                        return 2;
+                    }
+
+                    runPath = args[i];
+                    break;
+            }
+        }
+
+        if (runPath is null || queriesPath is null || qrelsPath is null)
+        {
+            Console.Error.WriteLine("run-file, --queries and --qrels are required.");
+            Console.Error.WriteLine(ScoreRunUsage);
+            return 2;
+        }
+
+        foreach (string? candidate in new[] { runPath, queriesPath, qrelsPath, jsonPath })
+        {
+            if (candidate is not null)
+                LexiSharp.PathSafety.ThrowIfUnsafe(candidate, "path");
+        }
+
+        var queries = LoadQueries(queriesPath, qrelsPath, limit);
+        TrecRun run = TrecRun.Read(runPath);
+        string displayName = name ?? Path.GetFileName(runPath);
+        var result = TrecRunEvaluator.Evaluate(run, queries, topK, gain, displayName);
+
+        Console.WriteLine("LexiSharp score-run");
+        Console.WriteLine($"Run:          {runPath}");
+        Console.WriteLine($"Queries:      {queries.Count} ({queries.Count(query => query.RelevantDocumentIds.Count > 0)} judged)");
+        Console.WriteLine($"Top-k:        {topK}");
+        Console.WriteLine($"nDCG gain:    {(gain == NdcgGain.Linear ? "linear" : "exponential")}");
+        Console.WriteLine();
+
+        PrintTable([result], topK, tieDetail);
+
+        if (jsonPath is not null)
+        {
+            WriteScoreRunJson(jsonPath, runPath, result, topK);
+            Console.WriteLine();
+            Console.WriteLine($"Result written to {jsonPath}");
+        }
+
+        return 0;
+    }
+
+    private static void WriteScoreRunJson(
+        string jsonPath,
+        string runPath,
+        BenchmarkConfigResult result,
+        int topK)
+    {
+        var payload = new
+        {
+            run = runPath,
+            name = result.Name,
+            topK,
+            judgedQueries = result.JudgedQueries,
+            result.Metrics.NdcgAtK,
+            result.Metrics.MapAtK,
+            result.Metrics.MrrAtK,
+            result.Metrics.RecallAtK,
+            result.Metrics.PrecisionAtK,
+            result.Metrics.F1AtK,
+            tieAware = result.TieAware,
+            perQuery = result.PerQuery.Select(query => new
+            {
+                queryId = query.QueryId,
+                query.Metrics.NdcgAtK,
+                query.Metrics.MapAtK,
+                query.Metrics.MrrAtK,
+                query.Metrics.RecallAtK,
+                query.Metrics.PrecisionAtK,
+                query.Metrics.F1AtK,
+                query.RetrievedIds,
+                query.RetrievedScores,
+                query.FirstRelevantRank,
+                query.TieAwareNdcg,
+            }),
+        };
+
+        string json = JsonSerializer.Serialize(
+            payload,
+            new JsonSerializerOptions { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+
+        File.WriteAllText(jsonPath, json);
     }
 
     private static bool IsExpectedBenchmarkError(Exception exception) =>
@@ -1118,7 +1281,9 @@ public static class Program
         foreach (var result in results)
         {
             var metrics = result.Metrics;
-            string judged = result.JudgedQueries == 0
+            // A scored TREC run carries no timing: zero is "not measured", not "free", so the cell
+            // reads as a dash exactly as it does for a panel with no judged query.
+            string judged = result.JudgedQueries == 0 || result.TotalMilliseconds == 0
                 ? "—"
                 : string.Format(CultureInfo.InvariantCulture, "{0,8:0.00}", result.MillisecondsPerQuery);
             Console.WriteLine(

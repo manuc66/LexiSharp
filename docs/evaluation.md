@@ -979,6 +979,41 @@ Relevance grades come from the qrels file. A query carrying no judgement is load
 counted in the run, but excluded from the averages rather than scored as a zero — silently
 averaging in a zero is how a harness flatters itself.
 
+### Rolling metrics on a live stream
+
+`RetrievalMetrics` scores a fixed list of queries in a batch. When queries arrive one at a time —
+a live search, a replay, a feedback loop — `RollingNdcgAtK` and `RollingMrrAtK` keep the mean over
+the recent window instead of the whole history:
+
+```csharp
+using LexiSharp.Ranking;
+
+var recent = new RollingNdcgAtK(k: 10, windowSize: 200);      // last 200 queries
+// or: new RollingNdcgAtK(k: 10, TimeSpan.FromHours(24));     // last 24 hours
+
+recent.Observe(rankedIds, relevantIds, observedAt);
+double ndcg = recent.Value;
+```
+
+- `Observe` computes the same nDCG@k / reciprocal-rank score as `RetrievalMetrics` and appends it;
+  the window keeps only the score and its instant, never the ranked list. Update, eviction and
+  reading are O(1), and the memory is bounded by the window size (or by the observations inside
+  the duration).
+- The count and time windows are alternatives: the count window evicts the oldest observation
+  after each new one; the time window evicts observations strictly older than its duration, with
+  an inclusive boundary. `Value` is evaluated at the last observation; `ValueAt(now)` advances the
+  caller-supplied instant and evicts aged-out observations without adding one.
+- Instants are explicit and must be non-decreasing (`ArgumentOutOfRangeException` otherwise); a
+  count-bounded window ignores the instant in `ValueAt`. `Reset()` clears observations and clock.
+- A query with an empty relevant set (or a graded map with no positive relevance) is ignored:
+  `Observe` returns `false` and the window is unchanged. A query that has relevant documents but
+  retrieved none is recorded as a zero and returns `true`. `RollingNdcgAtK` also accepts graded
+  relevance and a `NdcgGain` convention.
+- The windows are thread-safe under one private lock; share one per stream.
+
+`RollingRankingMetricsTests` covers the naive-tail equivalence, the time boundary, signed
+streaming behaviour, reset, concurrency and the empty-relevance rule.
+
 **nDCG has two conventions and only one of them is the published one.** `NdcgAtK` defaults to
 exponential gains (`2^rel − 1`); the standard evaluation tool, and therefore the published BM25
 figures, set the gain to the relevance level itself. They agree on binary relevance and
@@ -1340,6 +1375,24 @@ dotnet run --project bench/LexiSharp.Cli -c Release -- benchmark ./notes \
 The same comparison is available in-process through `CorpusBenchmark.Run` over any
 `IReadOnlyCollection<SearchDocument>` and `BenchmarkQuery` set, with custom engines reachable
 through the public `BenchmarkConfig` constructor.
+
+### Scoring an external TREC run
+
+A run produced by another tool — PyTerrier, Anserini, Lucene, `trec_eval` or anything else that
+writes TREC format — is scored by the same metric, tie-aware and per-query code as this library's
+own runs:
+
+```bash
+lexisharp score-run external.trec --queries queries.json --qrels qrels.tsv --top-k 10
+```
+
+`TrecRun.Read`/`TrecRun.Write` (in `LexiSharp.Benchmarking`) read and write the format without
+Python; `TrecRunEvaluator.Evaluate` returns the same `BenchmarkConfigResult` shape as a benchmark
+configuration, so the table, `--json` and `--tie-detail` work the same way. The rank column is
+ignored and the reader rule is applied — score descending, exact score tie broken by document id
+descending, `trec_eval`'s `comp_sim_docno` — because a run file is the shared object being
+measured, not an engine's internal order. `--ndcg-gain linear` selects the convention published
+baselines use; timing fields read as `—` because a recorded run carries no latency.
 
 ### A persistent store from the CLI
 

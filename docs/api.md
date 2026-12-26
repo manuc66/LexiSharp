@@ -229,6 +229,9 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `PanelEvaluationResult` | record | — | The outcome of evaluating a live engine against a RetrievalEvaluator's panel: the retrieval metrics averaged over the judged queries, plus the wall-clock time… |
 | `RetrievalEvaluator` | class | — | Evaluates a liveITextSearchEngine against a fixed panel of labeled queries, on demand — the runtime complement to CorpusBenchmark, which builds a fresh index… |
 | `TieAwareSummary` | record | — | What a configuration's per-query tie measurements add up to: how often the score failed to separate the documents, and how much of the reported nDCG the… |
+| `TrecRun` | class | — | A run in TREC format — the interchange format trec_eval, PyTerrier, Anserini and every published IR harness speak — read, written, and turned into rankings the… |
+| `TrecRunEntry` | record | — | One line of a TREC run file: a query, a document, the rank and score the producing system wrote down, and the system's tag. |
+| `TrecRunEvaluator` | class | — | Scores an external TREC run against labeled queries with the same metric, tie-aware and per-query code CorpusBenchmark and RetrievalEvaluator use. |
 
 #### `LexiSharp.Classification`
 
@@ -644,6 +647,8 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `RankedTextSearchEngine` | class | `IExplainableSearchEngine`, `IFacetedSearchEngine`, `IQueryCostProbe`, `IQuerySyntaxSupport`, `IScoreBoundSearchEngine`, `ITextSearchEngine` | The stock search engine: delegates the corpus storage to an IReadOnlyTextIndex, delegates the relevance math to an ITextScorer, and takes care of query… |
 | `ReliabilityBin` | record | — | Per-bin statistics for a reliability diagram. |
 | `RetrievalMetrics` | class | — | Standard top-k retrieval metrics over a ranked list of document ids, used to evaluate (and tune) ranking quality against a validation set. |
+| `RollingMrrAtK` | class | — | An incremental MRR contribution — the mean reciprocal rank over a sliding window of queries, bounded either by observation count or elapsed time. |
+| `RollingNdcgAtK` | class | — | An incremental nDCG@k over a sliding window of queries, bounded either by observation count or by elapsed time. |
 | `SaturatingQueryTermWeighter` | class | `IQueryTermWeighter` | Weights a query's terms by a saturating function of how many times each one was written: w(t) = (k3 + 1) · qtf(t) / (k3 + qtf(t)), normalized so the heaviest… |
 | `ScoreConfidence` | class | — | Maps an ordered result set's raw scores into calibrated confidences in [0,1] — the "is this really the answer?" gauge that raw lexical scores (BM25, TF-IDF,… |
 | `ScoreConfidenceMethod` | enum | — | How an ordered result set's raw scores are mapped into a calibrated per-result confidence in [0,1]. |
