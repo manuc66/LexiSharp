@@ -1461,6 +1461,55 @@ them from the average; on the aligned ArguAna run the Terrier scores tie on 192 
 the page cut), so the tie-aware read reports a mean interval width of **0.0104** rather than hiding
 that part of the number behind one tie-break.
 
+#### Stop-word list convention: `StopWords.Terrier`
+
+A deeper TREC-COVID audit found the one analysis difference that dominates a comparison against
+Terrier on question-style queries: **Terrier 5.11 ships a 733-word stop list**, while
+`StopWords.EnglishFunction` is the **33-word Lucene/Anserini list**. 45 of the 50 BEIR TREC-COVID
+questions contain at least one Terrier-only stop word (`what`, `how`, `does`, `have`, `been`,
+`those`, `about`, `much`, `information`, …), so keeping the Lucene list leaves question
+words in both the query and the documents: LexiSharp indexed 20.8 M tokens on the 171,332-document
+BEIR corpus against Terrier's 18.4 M.
+
+Measured on that corpus (50 questions, 66,336 judgments, title+text, BEIR question field,
+k1=1.2/b=0.75, `--ndcg-gain linear`):
+
+| Configuration | nDCG@10 | nDCG@20 | MAP@1000 | R@1000 |
+|---|---:|---:|---:|---:|
+| Terrier 5.11 BM25 defaults | 0.6295 | 0.5980 | 0.2292 | 0.4593 |
+| LexiSharp uax29 + `EnglishFunction` (33 words) | 0.6338* | 0.5750* | 0.1997* | 0.4099* |
+| LexiSharp uax29 + `StopWords.Terrier` (733 words) | **0.6441** | **0.6233** | **0.2358** | **0.4591** |
+| LexiSharp default scanner + `StopWords.Terrier`, single-char terms dropped | **0.6530** | 0.6250 | 0.2331 | 0.4571 |
+| LexiSharp uax29 + `EnglishFunction` + Terrier BM25 idf (no `+1`) | 0.6053 | 0.5415 | 0.1912 | 0.4060 |
+
+`*` measured at k1=1.5/b=0.75. The ranking formula is not the cause: Terrier's BM25 idf
+(`log((N−df+0.5)/(df+0.5))`, without the `+1`) on the Lucene list does not recover the recall.
+Aligning the stop list does — to 0.4591 against 0.4593 — and the remaining tokenization difference
+is small (`uax29` + Terrier list: 18.2 M tokens, avgdl 106.20, against Terrier's 18.4 M, avgdl
+107.54).
+
+Use the preset when comparing to Terrier/PyTerrier; `EnglishFunction` remains the list for
+Lucene/Anserini parity and is unchanged:
+
+```csharp
+using LexiSharp.Linguistics;
+
+var terrierLike = new Tokenizer(new TokenizerOptions
+{
+    Stemmer = new PorterStemmer(),
+    RemoveStopWords = true,
+    StopWords = StopWords.Terrier,
+    // KeepSingleCharTerms = false matches the default scanner row above;
+    // uax29 keeps single-character terms and matched Terrier's R@1000 most closely.
+});
+```
+
+`StopWords.Terrier` is the verbatim 733-word list from Terrier 5.11 (unique lowercase words,
+including its published hyphenated entries; 32 of the 33 `EnglishFunction` words overlap — Terrier's
+list omits `will`). It is opt-in like `EnglishFunction`; the default stop list does not change. The
+tokenizer itself is still LexiSharp's Unicode scanner, not Terrier's `EnglishTokeniser`, so the
+preset aligns the stop-word convention rather than promising byte-identical analysis.
+
 ### A persistent store from the CLI
 
 `segment` builds a corpus into a `SegmentedTextIndex` on disk, changes it, and searches it — each
@@ -1524,6 +1573,38 @@ query, the retrieved ids, and the 1-based rank of the first judged document), an
 different query sets or in different orders rather than reporting a comparison against nothing.
 `--epsilon` (default `1e-9`) is the score difference below which a query counts as unchanged; the
 reported mean delta stays raw arithmetic.
+
+### Page agreement between two rankings
+
+nDCG and page overlap answer different questions. Two configurations can score the same nDCG
+while returning different documents, and two documents can swap ranks without moving nDCG. When a
+result-page change has to be inspected directly — a regression review, a fusion switch, two
+analyzers — `RankingOverlap` in `LexiSharp.Benchmarking` reports page agreement without reading
+any judgments:
+
+```csharp
+using LexiSharp.Benchmarking;
+
+string[] baselineIds = ["doc-1", "doc-2", "doc-3", "doc-4"];
+string[] candidateIds = ["doc-2", "doc-1", "doc-5", "doc-3"];
+
+double sameAt10 = RankingOverlap.JaccardAtK(baselineIds, candidateIds, 10);       // top-k set overlap
+double movedAt10 = RankingOverlap.JaccardDistanceAtK(baselineIds, candidateIds, 10); // 1 - sameAt10
+double orderAt10 = RankingOverlap.RankBiasedOverlap(baselineIds, candidateIds, depth: 10);
+```
+
+| Method | Question it answers | Properties |
+|---|---|---|
+| `JaccardAtK(left, right, k)` | Are the same documents in the first `k` results? | Set similarity `|A∩B| / |A∪B|`, ignores order; both empty = `1`, exactly one empty = `0` |
+| `JaccardDistanceAtK(left, right, k)` | How much of the top-`k` set changed? | `1 − JaccardAtK`; both empty = `0` |
+| `RankBiasedOverlap(left, right, depth, persistence = 0.9)` | Did the shared documents stay in the right order? | Prefix set agreement at each rank weighted by `persistence^(rank−1)`, normalised over `min(depth, max(lengths))`; both empty = `1`, exactly one empty = `0` |
+
+The methods read document ids ordinally and use only `IReadOnlyList<string>`, so they work on
+`SearchResult` ids, `BenchmarkQueryResult.RetrievedIds`, or the document ids of a `TrecRun`
+ranking without a common type. Duplicate ids are not expected from an engine; if passed, they occupy rank
+slots but a set counts each id once. `RankBiasedOverlap` is the one that sees order: with
+`persistence: 1.0` it weights every compared rank equally, and with `persistence: 0.0` it reads
+only rank 1.
 
 The [reference corpus](https://github.com/manuc66/LexiSharp/blob/main/bench/reference-corpus/README.md) is the corpus the command above was run
 against.
