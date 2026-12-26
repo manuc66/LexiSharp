@@ -1306,6 +1306,56 @@ that a traversal's bookkeeping would have to be nearly free to pay for itself on
 the cost of building the bounds, quantized weights, and any real corpus. The ceilings are on entries,
 not on time.
 
+## Sparse document-order lane (`sparse-block`): the ceiling on real learned-sparse vectors
+
+The synthetic lane above draws every document from the same global popularity, so every window
+looks alike and document order cannot matter. `sparse-block` reads a real SPLADE vector set —
+the `docs.tsv` / `queries.tsv` produced by `bench/LexiSharp.Eval/sparse/encode_splade.py` — lays
+the documents out in a chosen order, and measures the same strictly-below-top-10-threshold ceiling
+across a span sweep. It is a harness lane: no public surface is added.
+
+```bash
+dotnet run --project bench/LexiSharp.Benchmarks -c Release -- sparse-block \
+  --vectors bench/LexiSharp.Eval/data/sparse-vectors --corpus nfcorpus \
+  --spans 8,16,32,64,128,256
+```
+
+Four orders are compared: `insertion` (corpus order, the control), `dominant` (documents grouped
+by their highest-weighted term), `simhash` (documents sorted by a 64-bit weighted SimHash, so a
+similar leading bit prefix shares windows) and `cluster` (a sparse k-means with K ≈ N / 64, five
+iterations, documents ordered by cluster then dominant term — the trained counterpart BMP names as
+part of its gain, measured offline in the lane). The reported ceiling is the share of a query's
+posting entries that sit in a window whose summed upper bound is strictly below the query's final
+top-10 score, over the queries whose threshold is positive. The threshold is the final one, not the
+zero a traversal starts with, so the figure is an upper bound on what WAND, block-max WAND or BMP
+could realize; the ordering comparison asks whether document clustering changes the bound before any
+traversal is built.
+
+**Measured on NFCorpus, SPLADE-v3 (fp32 ONNX, 256-token truncation, top-256 terms, vectors written
+by `sparse/encode_splade.py`).** The vector set holds 3,633 documents, 17,606 terms and 843,766
+postings (232.3 terms per document); all 3,237 queries have 25.7 in-vocabulary terms on average and
+a positive top-10 threshold. The ceiling is computed over 39,341,819 query-term entries, and the
+k-means order took 0.58 s for the corpus.
+
+| Window | insertion | dominant | simhash | k-means cluster |
+|---|---:|---:|---:|---:|
+| 8 ordinals | 82.2 % | 81.6 % | 77.2 % | **82.7 %** |
+| 16 | 59.6 % | 56.9 % | 49.1 % | **63.0 %** |
+| 32 | 32.3 % | 29.1 % | 22.5 % | **38.0 %** |
+| 64 | 12.4 % | 10.9 % | 7.6 % | **17.0 %** |
+| 128 — `PostingBlocks`'s span | 3.7 % | 3.3 % | 2.2 % | **5.2 %** |
+| 256 | 1.0 % | 1.0 % | 0.6 % | **1.3 %** |
+
+**What the real distribution says.** The synthetic lane's 0 % at 128 ordinals for a 40-term query
+did not transfer: on real SPLADE queries (25.7 terms) the same window has 3.7 % headroom in corpus
+order and 5.2 % under k-means, and the smaller windows the BMP line uses open much more — 32–38 %
+at 32 ordinals and 82.7 % at 8. Clustering documents by their sparse vectors raises the ceiling at
+every reported span over insertion order (by 0.5–4.6 points, or +40 % relative at 128); a cheap
+dominant-term order and weighted SimHash do not. That is a ceiling, not a traversal: WAND starts at
+threshold zero, a real BMP traversal pays bookkeeping, and this is one corpus. The next step is a
+BMP-like traversal over these document blocks (and the CIFF interchange for comparison against
+PISA/BMP), not a change to the segment posting format.
+
 ## Cursor lane (`cursor`): a tail query's p50, p99 and allocation
 
 The accumulating pass walks the posting lists term at a time and folds them into a buffer as long as
@@ -2737,6 +2787,9 @@ dotnet run --project bench/LexiSharp.Benchmarks -c Release -- cursor 100000 --mi
 dotnet run --project bench/LexiSharp.Benchmarks -c Release -- store 100000
 # posting entries a block bound can skip, per query and corpus size (see the pruning lane above):
 dotnet run --project bench/LexiSharp.Benchmarks -c Release -- wand 100000
+# the same ceiling on real SPLADE vectors under document orderings and block spans (see the sparse lanes above):
+dotnet run --project bench/LexiSharp.Benchmarks -c Release -- sparse-block \
+  --vectors bench/LexiSharp.Eval/data/sparse-vectors --corpus nfcorpus --spans 8,16,32,64,128,256
 # stock-PostgreSQL index, statistics and query latency, per engine and pool size (see the PostgreSQL lane above):
 dotnet run --project bench/LexiSharp.Benchmarks -c Release -- postgres --dataset nfcorpus,scifact \
   --connection "Host=localhost;Port=5432;Username=postgres;Password=postgres;Database=lexisharp"

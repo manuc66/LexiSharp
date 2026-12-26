@@ -44,6 +44,14 @@ public static class Program
             return;
         }
 
+        // The sparse-wand ceiling on a real learned-sparse vector set, under document orderings and
+        // block spans. See SparseBlockLane.
+        if (args.Length > 0 && args[0] == "sparse-block")
+        {
+            SparseBlockLane.Run(args[1..]);
+            return;
+        }
+
         // Prefix expansion against an ordered vocabulary and against the whole-vocabulary walk.
         // See VocabularyLane.
         if (args.Length > 0 && args[0] == "prefix-expansion")
