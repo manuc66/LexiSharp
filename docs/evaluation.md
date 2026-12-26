@@ -1408,6 +1408,38 @@ convention). In the other direction, `lexisharp benchmark ... --configs bm25 --r
 the CLI's run for the single selected configuration, so the same file can be handed to
 `trec_eval`, PyTerrier or any TREC reader.
 
+#### Cross-check: PyTerrier/Terrier BM25 runs scored here
+
+To exercise the path on real external runs rather than only on synthetic fixtures, BM25 runs were
+produced for the three pinned corpora with **PyTerrier 1.2.0 / Terrier 5.11**
+(`scripts/pyterrier-bm25-run.py`: flat `text` index, Terrier's default English analysis — English
+tokeniser, Terrier stopwords, Porter stemmer — and queries pre-tokenised through PyTerrier so a
+colon in a medical query is not read as a field selector). Each run was scored with
+`--score-run --ndcg-gain linear`, ArguAna with `--exclude-query-doc`:
+
+| Corpus | PyTerrier run | nDCG@10 via `--score-run` | LexiSharp aligned reference (0.9/0.4) | Δ |
+|---|---|---:|---:|---:|
+| NFCorpus | Terrier defaults (1.2/0.75) | **0.3222** | 0.3218 | +0.0004 |
+| NFCorpus | Terrier 0.9/0.4 | **0.3219** | 0.3218 | +0.0001 |
+| SciFact | Terrier defaults (1.2/0.75) | **0.6722** | 0.6789 | −0.0067 |
+| SciFact | Terrier 0.9/0.4 | **0.6574** | 0.6789 | −0.0215 |
+| ArguAna | Terrier defaults (1.2/0.75) | **0.4577** | 0.3970 | +0.0607 |
+| ArguAna | Terrier 0.9/0.4 | **0.3871** | 0.3970 | −0.0099 |
+
+Read the second row of each pair as the matched operating point (the published figure is at
+k1=0.9/b=0.4): the external run lands within **0.0001** on NFCorpus, **0.0215** on SciFact and
+**0.0099** on ArguAna of the aligned row. That residual is the run, not the metric layer: Terrier's
+English analysis is not Lucene 10.5.2's `EnglishAnalyzer` and Terrier's BM25 is its own
+implementation, so an exact reproduction remains the aligned LexiSharp row. What the measurement
+establishes is narrower and is what this path exists for — the TREC reader in this library parses an
+external run, matches its qids to the BEIR qrels, applies the `trec_eval` tie-break and reproduces
+the expected nDCG scale without a second metric stack. Two details the run exposes are worth
+knowing: 16 of NFCorpus's 323 judged query ids have no line in the Terrier run because their terms
+match no document, and `--score-run` counts them as zeros as `trec_eval` does rather than dropping
+them from the average; on the aligned ArguAna run the Terrier scores tie on 192 queries (50 across
+the page cut), so the tie-aware read reports a mean interval width of **0.0104** rather than hiding
+that part of the number behind one tie-break.
+
 ### A persistent store from the CLI
 
 `segment` builds a corpus into a `SegmentedTextIndex` on disk, changes it, and searches it — each
