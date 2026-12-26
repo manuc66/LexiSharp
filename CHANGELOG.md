@@ -2,6 +2,13 @@
 
 ### Added
 
+- **Sliding-window retrieval metrics (`RollingNdcgAtK`, `RollingMrrAtK`).** Incremental per-query
+  nDCG@k and MRR over either the last N observations or a caller-timed duration, with O(1) update,
+  eviction and read (the bounded window stores only score and instant), explicit non-decreasing
+  instants, `ValueAt(now)` for time windows, `Reset()`, thread-safe access and graded-relevance
+  nDCG. Queries with no relevant/positive document are ignored (`Observe` returns `false`); a bad
+  ranking over relevant documents is recorded as zero (`true`). Tests:
+  `tests/LexiSharp.Tests/RollingRankingMetricsTests.cs`; guide in `docs/evaluation.md`.
 - **Optional ADWIN drift detector for adaptive feedback.** `AdwinDriftMonitor` detects a change in
   correctness without requiring `DriftOptions.ExpectedAccuracy`: it keeps a compressed ADWIN2
   window of bits and compares subwindow means at bucket boundaries, with bounded bucket storage.
