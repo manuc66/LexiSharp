@@ -512,6 +512,249 @@ public sealed class DifferentialFuzzerTests
     }
 
     [Fact]
+    public void JournalReplay_AfterCommits_MatchesTheLiveStoreSnapshot()
+    {
+        for (int seed = 0; seed < 25; seed++)
+        {
+            var rng = new Random(seed * 32452843 + 11);
+            using var temp = TempDirectory.Create();
+            string directory = Path.Combine(temp.Path, $"commit-journal-{seed}");
+            Directory.CreateDirectory(directory);
+
+            var live = new Dictionary<string, SearchDocument>(StringComparer.Ordinal);
+            var knownIds = Enumerable.Range(0, 10).Select(i => $"doc-{i}").ToArray();
+            SegmentedTextIndex? current = new(directory);
+
+            try
+            {
+                for (int step = 0; step < 35; step++)
+                {
+                    double roll = rng.NextDouble();
+
+                    if (roll < 0.05)
+                    {
+                        current.Clear();
+                        live.Clear();
+                    }
+                    else if (roll < 0.11)
+                    {
+                        SegmentedTextIndex next = current.Commit();
+                        current.Dispose();
+                        current = next;
+                    }
+                    else if (roll < 0.16)
+                    {
+                        var batch = new List<SearchDocument>();
+                        foreach (string id in knownIds.Take(rng.Next(0, 5)).OrderBy(_ => rng.Next()))
+                        {
+                            var tokens = new List<string>();
+                            int length = rng.Next(0, 7);
+                            for (int t = 0; t < length; t++)
+                                tokens.Add(TextTokens[rng.Next(TextTokens.Length)]);
+
+                            batch.Add(new SearchDocument(id, string.Join(' ', tokens)));
+                        }
+
+                        current.Index(batch);
+                        live.Clear();
+                        foreach (var document in batch)
+                            live[document.Id] = document;
+                    }
+                    else if (roll < 0.62)
+                    {
+                        string id = knownIds[rng.Next(knownIds.Length)];
+                        if (live.ContainsKey(id) && rng.NextDouble() < 0.5)
+                            id = $"extra-{step}";
+
+                        var tokens = new List<string>();
+                        int length = rng.Next(0, 8);
+                        for (int t = 0; t < length; t++)
+                            tokens.Add(TextTokens[rng.Next(TextTokens.Length)]);
+
+                        var document = new SearchDocument(
+                            id,
+                            string.Join(' ', tokens),
+                            new Dictionary<string, string> { ["category"] = rng.Next(2).ToString() },
+                            TextFields: rng.NextDouble() < 0.5
+                                ? new Dictionary<string, string> { ["title"] = TextTokens[rng.Next(TextTokens.Length)] }
+                                : null);
+                        current.Add(document);
+                        live[id] = document;
+                    }
+                    else if (live.Count > 0)
+                    {
+                        string[] ids = live.Keys.ToArray();
+                        string id = ids[rng.Next(ids.Length)];
+                        if (!current.Remove(id))
+                            throw new InvalidOperationException($"seed={seed} step={step}: Remove('{id}') returned false");
+                        live.Remove(id);
+                    }
+                }
+
+                string before = CaptureSegmentSnapshot(current);
+                current.Dispose();
+                current = null;
+
+                using var reopened = new SegmentedTextIndex(directory);
+                string after = CaptureSegmentSnapshot(reopened);
+
+                Assert.True(
+                    before == after,
+                    $"seed={seed}: live snapshot differs after journal replay\nbefore={before}\nafter={after}");
+            }
+            finally
+            {
+                current?.Dispose();
+            }
+        }
+    }
+
+    private static string CaptureSegmentSnapshot(SegmentedTextIndex store)
+    {
+        var lines = new List<string>
+        {
+            $"count={store.Count}",
+            $"statN={store.StatisticDocumentCount}",
+            $"vocab={store.VocabularySize}",
+            $"tokens={store.CorpusTokenCount}",
+            $"avgdl={store.AverageDocumentLength:R}",
+            $"docs=[{string.Join("|", store.Documents.Select(document => document.Id).OrderBy(id => id, StringComparer.Ordinal))}]",
+        };
+
+        foreach (string query in new[] { "common", "common alpha", "title:common", "alpha*", "comon~1" })
+        {
+            foreach (int scorerKind in new[] { 0, 3, 4, 5 })
+            {
+                var engine = new RankedTextSearchEngine(store, BuildScorer(scorerKind));
+                foreach (var options in new[]
+                         {
+                             new SearchOptions(Limit: 10),
+                             new SearchOptions(Limit: 5, Offset: 2),
+                             new SearchOptions(Limit: 10, Filters: [new MetadataFilter("category", MetadataFilterOperator.Equal, "0")]),
+                         })
+                {
+                    string page = string.Join(",", engine.Search(query, options).Select(result =>
+                        $"{result.DocumentId}:{BitConverter.DoubleToInt64Bits(result.Score)}"));
+                    lines.Add($"{scorerKind}/{query}/{options.Limit}+{options.Offset}/{options.Filters?.Count}:{page}");
+                }
+            }
+        }
+
+        return string.Join("\n", lines);
+    }
+
+    [Fact]
+    public void MultiSegmentChain_FlushMatchesLiveCorpusAfterRandomOperations()
+    {
+        for (int seed = 0; seed < 25; seed++)
+        {
+            var rng = new Random(seed * 48271 + 5);
+            var live = new Dictionary<string, SearchDocument>(StringComparer.Ordinal);
+            var initial = new List<SearchDocument>();
+
+            for (int i = 0; i < 12; i++)
+            {
+                var tokens = new List<string>();
+                int length = rng.Next(0, 8);
+                for (int t = 0; t < length; t++)
+                    tokens.Add(TextTokens[rng.Next(TextTokens.Length)]);
+
+                var document = new SearchDocument(
+                    $"doc-{i}",
+                    string.Join(' ', tokens),
+                    new Dictionary<string, string> { ["category"] = rng.Next(2).ToString() },
+                    TextFields: rng.NextDouble() < 0.5
+                        ? new Dictionary<string, string> { ["title"] = TextTokens[rng.Next(TextTokens.Length)] }
+                        : null);
+                initial.Add(document);
+                live[document.Id] = document;
+            }
+
+            int segmentCount = rng.Next(2, 4);
+            var segments = new List<SegmentTextIndex>();
+
+            for (int s = 0; s < segmentCount; s++)
+            {
+                var chunk = new InMemoryTextIndex();
+                foreach (var document in initial.Skip(s * initial.Count / segmentCount).Take(
+                             (s + 1) * initial.Count / segmentCount - s * initial.Count / segmentCount))
+                {
+                    chunk.Add(document);
+                }
+
+                segments.Add(new SegmentTextIndex(SegmentWriter.Write(chunk)));
+            }
+
+            SegmentChain chain = new(segments);
+
+            for (int step = 0; step < 18; step++)
+            {
+                double roll = rng.NextDouble();
+
+                if (roll < 0.55)
+                {
+                    string id = $"doc-{rng.Next(16)}";
+                    if (live.ContainsKey(id) && rng.NextDouble() < 0.5)
+                        id = $"extra-{step}";
+
+                    var tokens = new List<string>();
+                    int length = rng.Next(0, 8);
+                    for (int t = 0; t < length; t++)
+                        tokens.Add(TextTokens[rng.Next(TextTokens.Length)]);
+
+                    var document = new SearchDocument(
+                        id,
+                        string.Join(' ', tokens),
+                        new Dictionary<string, string> { ["category"] = rng.Next(2).ToString() },
+                        TextFields: rng.NextDouble() < 0.5
+                            ? new Dictionary<string, string> { ["title"] = TextTokens[rng.Next(TextTokens.Length)] }
+                            : null);
+                    chain.Add(document);
+                    live[id] = document;
+                }
+                else if (live.Count > 0)
+                {
+                    string[] ids = live.Keys.ToArray();
+                    string id = ids[rng.Next(ids.Length)];
+                    Assert.True(chain.Remove(id), $"seed={seed} step={step}: Remove('{id}') returned false");
+                    live.Remove(id);
+                }
+
+                if (step == 8)
+                    chain = chain.Merge();
+            }
+
+            SegmentTextIndex flushed = chain.Flush();
+            var rebuilt = new InMemoryTextIndex();
+            rebuilt.Index(live.Values.OrderBy(document => document.Id, StringComparer.Ordinal));
+
+            Assert.True(flushed.Count == rebuilt.Count, $"seed={seed}: Count {flushed.Count} != {rebuilt.Count}");
+            Assert.True(
+                flushed.VocabularySize == rebuilt.VocabularySize,
+                $"seed={seed}: VocabularySize {flushed.VocabularySize} != {rebuilt.VocabularySize}");
+            Assert.True(
+                flushed.CorpusTokenCount == rebuilt.CorpusTokenCount,
+                $"seed={seed}: CorpusTokenCount {flushed.CorpusTokenCount} != {rebuilt.CorpusTokenCount}");
+            Assert.True(
+                flushed.AverageDocumentLength == rebuilt.AverageDocumentLength,
+                $"seed={seed}: AverageDocumentLength {flushed.AverageDocumentLength:R} != {rebuilt.AverageDocumentLength:R}");
+
+            foreach (string query in new[] { "common", "common alpha", "alpha*", "\"common alpha\"" })
+            {
+                foreach (int scorerKind in new[] { 0, 3, 4, 5 })
+                {
+                    var flushedEngine = new RankedTextSearchEngine(flushed, BuildScorer(scorerKind));
+                    var rebuiltEngine = new RankedTextSearchEngine(rebuilt, BuildScorer(scorerKind));
+                    AssertSamePage(
+                        rebuiltEngine.Search(query, new SearchOptions(Limit: 20)),
+                        flushedEngine.Search(query, new SearchOptions(Limit: 20)),
+                        $"seed={seed}: multi-segment flush scorer={scorerKind} query='{query}'");
+                }
+            }
+        }
+    }
+
+    [Fact]
     public void TieAwareNdcg_MatchesBruteForceOverAdmissibleOrderings()
     {
         var rng = new Random(20261227);
