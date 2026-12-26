@@ -38,7 +38,7 @@ public sealed class AdaptiveFeedbackRanker<TContext> : IAdaptiveFeedbackPolicy<T
     private readonly AdaptiveOptions _options;
     private readonly ReaderWriterLockSlim _lock = new(LockRecursionPolicy.NoRecursion);
 
-    private readonly DriftMonitor? _drift;
+    private readonly IDriftDetector? _drift;
     private WeightedConformalCalibrator? _calibrator;
     private long _missingOfferedScores;
     private bool _disposed;
@@ -66,7 +66,13 @@ public sealed class AdaptiveFeedbackRanker<TContext> : IAdaptiveFeedbackPolicy<T
         _memory = memory;
         _options = options;
         _calibrator = calibrator;
-        _drift = options.AutoTuneHalfLife ? new DriftMonitor() : null;
+        _drift = options.AutoTuneHalfLife
+            ? options.DriftDetector switch
+            {
+                DriftDetectorKind.Adwin => new AdwinDriftMonitor(options.AdwinOptions),
+                _ => new DriftMonitor(),
+            }
+            : null;
     }
 
     /// <summary>The wrapped text model.</summary>
@@ -224,11 +230,12 @@ public sealed class AdaptiveFeedbackRanker<TContext> : IAdaptiveFeedbackPolicy<T
         ArgumentNullException.ThrowIfNull(snapshot);
         ArgumentNullException.ThrowIfNull(model);
 
-        if (snapshot.SchemaVersion != AdaptiveSnapshot.CurrentVersion)
+        if (snapshot.SchemaVersion < AdaptiveSnapshot.MinimumReadVersion
+            || snapshot.SchemaVersion > AdaptiveSnapshot.CurrentVersion)
         {
             throw new InvalidDataException(
                 $"Unsupported adaptive snapshot version {snapshot.SchemaVersion}; " +
-                $"this build reads {AdaptiveSnapshot.CurrentVersion}.");
+                $"this build reads {AdaptiveSnapshot.MinimumReadVersion}..{AdaptiveSnapshot.CurrentVersion}.");
         }
 
         if (snapshot.Memory is null || snapshot.Options is null)
@@ -556,6 +563,22 @@ public sealed class AdaptiveFeedbackRanker<TContext> : IAdaptiveFeedbackPolicy<T
                 nameof(options),
                 options.MinScore,
                 "MinScore must be finite and in [0, 1].");
+        }
+
+        if (!Enum.IsDefined(options.DriftDetector))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(options),
+                options.DriftDetector,
+                "DriftDetector must be a defined detector kind.");
+        }
+
+        if (options.AdwinOptions is null || !options.AdwinOptions.IsValid)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(options),
+                options.AdwinOptions,
+                "AdwinOptions are outside their contract.");
         }
     }
 

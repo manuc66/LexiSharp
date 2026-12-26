@@ -2,6 +2,14 @@
 
 ### Added
 
+- **Optional ADWIN drift detector for adaptive feedback.** `AdwinDriftMonitor` detects a change in
+  correctness without requiring `DriftOptions.ExpectedAccuracy`: it keeps a compressed ADWIN2
+  window of bits and compares subwindow means at bucket boundaries, with bounded bucket storage.
+  `IDriftDetector` is the common contract with the existing Page–Hinkley `DriftMonitor`;
+  `AdaptiveOptions.DriftDetector = DriftDetectorKind.Adwin` and `AdwinOptions` select it when
+  `AutoTuneHalfLife` is on, while Page–Hinkley remains the default. Adaptive snapshots are now
+  version 2 (version 1 files still load with the Page–Hinkley defaults). Tests:
+  `tests/LexiSharp.Tests/AdwinDriftMonitorTests.cs` and the ADWIN auto-tune/snapshot tests.
 - **Capability forwarding on classification decorators and the default models.**
   `LinearClassifier` and `DecisionTreeClassifier` now advertise
   `IReinforceableTextClassifier` (they already had the methods; they deliberately stay out of

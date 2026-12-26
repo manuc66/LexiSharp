@@ -1,7 +1,7 @@
 namespace LexiSharp.Adaptive;
 
 /// <summary>The complete persisted state of an adaptive ranker: options, memory and calibration.</summary>
-/// <param name="SchemaVersion">The format version; only <see cref="CurrentVersion"/> is read.</param>
+/// <param name="SchemaVersion">The format version; <see cref="MinimumReadVersion"/> through <see cref="CurrentVersion"/> are read.</param>
 /// <param name="ModelSignature">The caller's signature of the wrapped text model.</param>
 /// <param name="Options">The adaptive ranker options.</param>
 /// <param name="Memory">The feedback memory snapshot.</param>
@@ -15,6 +15,9 @@ public sealed record AdaptiveSnapshot(
     WeightedConformalSnapshot? Calibration,
     string Signature)
 {
-    /// <summary>The only adaptive-snapshot version this build reads.</summary>
-    public const int CurrentVersion = 1;
+    /// <summary>The adaptive-snapshot version this build writes.</summary>
+    public const int CurrentVersion = 2;
+
+    /// <summary>The oldest adaptive-snapshot version this build still reads.</summary>
+    public const int MinimumReadVersion = 1;
 }

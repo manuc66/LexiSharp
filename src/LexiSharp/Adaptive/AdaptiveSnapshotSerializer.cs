@@ -7,8 +7,10 @@ namespace LexiSharp.Adaptive;
 /// <remarks>
 /// The layout is little-endian: the four bytes <c>LXFA</c>, an <see cref="int"/> version, the model
 /// signature, the adaptive options, the feedback memory, an optional conformal calibration, and a
-/// trailing SHA-256 of every preceding byte. A bad magic, an unknown version, a negative count or a
-/// signature mismatch throws <see cref="InvalidDataException"/> rather than guessing.
+/// trailing SHA-256 of every preceding byte. Version 2 adds the drift detector kind and its ADWIN
+/// options after the original four options; version 1 files remain readable with the Page–Hinkley
+/// defaults. A bad magic, an unknown version, a negative count or a signature mismatch throws
+/// <see cref="InvalidDataException"/> rather than guessing.
 /// </remarks>
 public static class AdaptiveSnapshotSerializer
 {
@@ -133,15 +135,15 @@ public static class AdaptiveSnapshotSerializer
 
         int version = reader.ReadInt32();
 
-        if (version != AdaptiveSnapshot.CurrentVersion)
+        if (version < AdaptiveSnapshot.MinimumReadVersion || version > AdaptiveSnapshot.CurrentVersion)
         {
             throw new InvalidDataException(
                 $"Unsupported adaptive snapshot version {version}; " +
-                $"this build reads {AdaptiveSnapshot.CurrentVersion}.");
+                $"this build reads {AdaptiveSnapshot.MinimumReadVersion}..{AdaptiveSnapshot.CurrentVersion}.");
         }
 
         string modelSignature = ReadString(reader);
-        AdaptiveOptions options = ReadOptions(reader);
+        AdaptiveOptions options = ReadOptions(reader, version);
         FeedbackSnapshot memory = ReadFeedback(reader);
         bool hasCalibration = reader.ReadBoolean();
         WeightedConformalSnapshot? calibration = hasCalibration
@@ -318,15 +320,67 @@ public static class AdaptiveSnapshotSerializer
         writer.Write(options.RefusalWeight);
         writer.Write(options.MinScore);
         writer.Write(options.AutoTuneHalfLife);
+        writer.Write((int)options.DriftDetector);
+        WriteAdwinOptions(writer, options.AdwinOptions);
     }
 
-    private static AdaptiveOptions ReadOptions(BinaryReader reader) =>
-        new()
+    private static AdaptiveOptions ReadOptions(BinaryReader reader, int version)
+    {
+        var options = new AdaptiveOptions
         {
             AcceptanceWeight = reader.ReadDouble(),
             RefusalWeight = reader.ReadDouble(),
             MinScore = reader.ReadDouble(),
             AutoTuneHalfLife = reader.ReadBoolean(),
+        };
+
+        if (version < 2)
+        {
+            return options;
+        }
+
+        var detector = (DriftDetectorKind)reader.ReadInt32();
+
+        if (!Enum.IsDefined(detector))
+        {
+            throw new InvalidDataException($"Unknown drift detector kind {(int)detector}.");
+        }
+
+        AdwinOptions adwin = ReadAdwinOptions(reader);
+
+        if (!adwin.IsValid)
+        {
+            throw new InvalidDataException("The stored ADWIN options are invalid.");
+        }
+
+        return options with
+        {
+            DriftDetector = detector,
+            AdwinOptions = adwin,
+        };
+    }
+
+    private static void WriteAdwinOptions(BinaryWriter writer, AdwinOptions options)
+    {
+        writer.Write(options.Delta);
+        writer.Write(options.MaxBucketsPerLevel);
+        writer.Write(options.MinWindowLength);
+        writer.Write(options.MinObservations);
+        writer.Write(options.StableObservations);
+        writer.Write(options.MinHalfLife.Ticks);
+        writer.Write(options.MaxHalfLife.Ticks);
+    }
+
+    private static AdwinOptions ReadAdwinOptions(BinaryReader reader) =>
+        new()
+        {
+            Delta = reader.ReadDouble(),
+            MaxBucketsPerLevel = reader.ReadInt32(),
+            MinWindowLength = reader.ReadInt32(),
+            MinObservations = reader.ReadInt32(),
+            StableObservations = reader.ReadInt32(),
+            MinHalfLife = TimeSpan.FromTicks(reader.ReadInt64()),
+            MaxHalfLife = TimeSpan.FromTicks(reader.ReadInt64()),
         };
 
     private static void WritePolicy(BinaryWriter writer, RecencyPolicy policy)

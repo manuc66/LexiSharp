@@ -33,6 +33,7 @@ are listed first.
 | `IAdaptiveFeedbackPolicy<TContext>` | — | A policy that predicts and learns from feedback; the seam an evaluator replays. | [guide](adaptive-feedback.md) |
 | `IContextCodec<TContext>` | — | Encodes a context into the stable, opaque key a memory persists. | [guide](adaptive-feedback.md) |
 | `IDecisionPolicy` | — | A policy that turns a calibrated distribution and costs into an action. | [guide](adaptive-feedback.md) |
+| `IDriftDetector` | — | Common contract of the accuracy-change detectors used by the adaptive layer. | [guide](adaptive-feedback.md) |
 | `IExplorationPolicy` | — | Chooses a category to try when the caller allows exploration. | [guide](adaptive-feedback.md) |
 | `IMisclassificationCost` | — | The cost of predicting one category when the truth is another. | [guide](adaptive-feedback.md) |
 | `IPreferencePolicy` | — | A re-ranker learned from relative choices. | [guide](adaptive-feedback.md) |
@@ -159,6 +160,8 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `AdaptiveScore` | record | — | One category's three contributions in an adaptive ranking. |
 | `AdaptiveSnapshot` | record | — | The complete persisted state of an adaptive ranker: options, memory and calibration. |
 | `AdaptiveSnapshotSerializer` | class | — | Reads and writes the versioned LXFA adaptive snapshot. |
+| `AdwinDriftMonitor` | class | `IDriftDetector` | ADWIN2 change detector over a stream of correctness outcomes: it keeps a variable-length window of recent bits compressed into exponential buckets and raises an… |
+| `AdwinOptions` | record | — | Parameters of the ADWIN accuracy-change detector. |
 | `CalibrationEntry` | record struct | — | One non-conformity score and the instant it was observed at. |
 | `CategoryFeedbackSnapshot` | record | — | One category's masses in a persisted feedback memory. |
 | `CategoryMisclassificationCost` | class | `IMisclassificationCost` | A cost keyed by the true category, with one fallback for the others. |
@@ -172,7 +175,8 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `DecisionKind` | enum | — | The action the decision layer recommends. |
 | `DecisionOption` | record | — | One considered action and its expected cost. |
 | `DecisionOptions` | record | — | Options of the cost-aware decision policy. |
-| `DriftMonitor` | class | — | A Page–Hinkley detector over a stream of correctness outcomes. It signals a drop in accuracy and suggests a shorter half-life; it never changes a policy by… |
+| `DriftDetectorKind` | enum | — | Which accuracy-change detector an adaptive ranker uses when half-life tuning is on. |
+| `DriftMonitor` | class | `IDriftDetector` | A Page–Hinkley detector over a stream of correctness outcomes. It signals a drop in accuracy and suggests a shorter half-life; it never changes a policy by… |
 | `DriftOptions` | record | — | Parameters of the Page–Hinkley drift monitor. |
 | `FeedbackEvent<TContext>` | record | — | One logged interaction with a suggestion, at the instant it happened. |
 | `FeedbackMemory<TContext>` | class | `IDisposable` | A bounded, thread-safe memory of acceptances and refusals per context, decaying with a RecencyPolicy and shrunk towards a global acceptance prior. |

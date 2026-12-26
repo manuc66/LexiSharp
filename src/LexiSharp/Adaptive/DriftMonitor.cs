@@ -45,7 +45,7 @@ public sealed record DriftOptions
 /// The caller applies the suggestion, then resets the monitor.
 /// </para>
 /// </remarks>
-public sealed class DriftMonitor
+public sealed class DriftMonitor : IDriftDetector
 {
     private readonly DriftOptions _options;
 

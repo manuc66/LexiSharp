@@ -18,10 +18,21 @@ public sealed record AdaptiveOptions
     public double MinScore { get; init; }
 
     /// <summary>
-    /// Whether the ranker lets a <see cref="DriftMonitor"/> halve the memory's half-life after a
-    /// detected drop in accuracy. Default: <c>false</c>; the monitor is then not consulted.
+    /// Whether the ranker lets a drift detector halve the memory's half-life after a detected drop
+    /// in accuracy. Default: <c>false</c>; the monitor is then not consulted.
     /// </summary>
     public bool AutoTuneHalfLife { get; init; }
+
+    /// <summary>
+    /// Which detector <see cref="AutoTuneHalfLife"/> uses. Default: <see cref="DriftDetectorKind.PageHinkley"/>.
+    /// </summary>
+    public DriftDetectorKind DriftDetector { get; init; } = DriftDetectorKind.PageHinkley;
+
+    /// <summary>
+    /// Parameters of the ADWIN detector when <see cref="DriftDetector"/> is
+    /// <see cref="DriftDetectorKind.Adwin"/>. Default: <see cref="AdwinOptions.Default"/>.
+    /// </summary>
+    public AdwinOptions AdwinOptions { get; init; } = AdwinOptions.Default;
 }
 
 /// <summary>One category's three contributions in an adaptive ranking.</summary>

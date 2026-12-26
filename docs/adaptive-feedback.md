@@ -108,9 +108,32 @@ The memory is bounded by `MaxContexts` (least-recently-used eviction), `MaxCateg
 `MaxPairs`. `Purge(now)` drops contexts older than the policy's maximum age. Reads are pure and
 concurrent; `Observe`, `Purge`, `Prune` and `Rebase` take the writer lock.
 
-`AdaptiveOptions.AutoTuneHalfLife` wires a `DriftMonitor` into the ranker: a detected drop halves
+`AdaptiveOptions.AutoTuneHalfLife` wires a drift detector into the ranker: a detected drop halves
 the memory and calibration half-life, and a stable stream can grow it again. It is off by default;
 the monitor only suggests, the ranker applies the suggestion when the option is on.
+
+`DriftDetector = DriftDetectorKind.PageHinkley` (the default) uses the Page–Hinkley `DriftMonitor`,
+whose threshold is expressed against `DriftOptions.ExpectedAccuracy`. If the baseline accuracy is
+unknown, select the ADWIN detector instead; it compares the means on both sides of a cut and needs
+no expected accuracy:
+
+```csharp
+var ranker = new AdaptiveFeedbackRanker<string>(
+    model,
+    memory,
+    new AdaptiveOptions
+    {
+        AutoTuneHalfLife = true,
+        DriftDetector = DriftDetectorKind.Adwin,
+        AdwinOptions = new AdwinOptions { Delta = 0.002 },
+    });
+```
+
+Both monitors implement `IDriftDetector`. `AdwinDriftMonitor` keeps the recent window in
+exponentially compressed buckets (`MaxBucketsPerLevel`, logarithmic in the observation count) and
+suggests the same half-life changes as `DriftMonitor`; `AdwinOptions.StableObservations`,
+`MinHalfLife` and `MaxHalfLife` bound that policy. Adaptive snapshots version 2 persist the detector
+choice and its options; version 1 snapshots remain readable with the Page–Hinkley default.
 
 ## Calibration by recency
 
