@@ -1845,7 +1845,7 @@ public sealed class DecisionTreeClassifier<TItem>
 /// item type with a <see cref="CompositeFeatureSource{TItem}"/>, and keep the domain out of the
 /// model.
 /// </remarks>
-public sealed class DecisionTreeClassifier : ITextClassifier
+public sealed class DecisionTreeClassifier : ITextClassifier, IReinforceableTextClassifier
 {
     private readonly DecisionTreeClassifier<SearchDocument> _inner;
 

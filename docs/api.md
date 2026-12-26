@@ -234,7 +234,7 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `BlendContext` | record | — | Evidence supplied for one prediction, instead of being configured as a source on the blend. |
 | `BlendPrediction` | record | — | The outcome of a BlendTextClassifier prediction with its evidence mass. |
 | `BlendTextClassifier` | class | `IContextualTextClassifier`, `IExplainableTextClassifier`, `IIncrementalTextClassifier`, `ITextClassifier` | Blends any number of text classifiers, then optionally injects candidate categories and log-prior bonuses. |
-| `CalibratedClassifier` | class | `IExplainableTextClassifier`, `ITextClassifier` | Wraps an ITextClassifier with a fitted temperature, so Predict returns the calibrated distribution and PredictBest the same top category. |
+| `CalibratedClassifier` | class | `IContextualTextClassifier`, `IExplainableTextClassifier`, `IIncrementalTextClassifier`, `IReinforceableTextClassifier`, `ITermWeightedClassifier`,… | Wraps an ITextClassifier with a fitted temperature, so Predict returns the calibrated distribution and PredictBest the same top category. |
 | `CalibrationSample` | record | — | One validation observation for calibration: the distribution a model produced and the category that was actually right. |
 | `CandidateLane` | record | — | One source of categories no model learned, and the weight of its evidence. |
 | `CentroidClassifier` | class | `IAsyncTextClassifier`, `IExplainableTextClassifier`, `IIncrementalAsyncTextClassifier`, `IIncrementalTextClassifier`, `ITextClassifier` | Text wrapper over the generic nearest-centroid model: embeds documents with an IEmbeddingProvider, computes one centroid per Category, and classifies a text by… |
@@ -243,13 +243,13 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `ClassificationInterval` | record struct | — | A percentile confidence interval. |
 | `ClassificationModelSerializer` | class | — | Saves and loads trained text classifiers in a versioned, dependency-free binary format. |
 | `CompositeFeatureSource<TItem>` | class | `IFeatureSource` | Combines several feature sources by union: an item carries every feature any source reports. |
-| `ConformalClassifier<TInner>` | class | `IExplainableTextClassifier`, `ITextClassifier` | Wraps an ITextClassifier with split-conformal calibration: at prediction time it returns the smallest set of categories whose confidence reaches the requested… |
+| `ConformalClassifier<TInner>` | class | `IContextualTextClassifier`, `IExplainableTextClassifier`, `IIncrementalTextClassifier`, `IReinforceableTextClassifier`, `ITermWeightedClassifier`,… | Wraps an ITextClassifier with split-conformal calibration: at prediction time it returns the smallest set of categories whose confidence reaches the requested… |
 | `CorpusCluster` | record | — | One terminal region of a corpus division: its document ids, the features that best represent it, and the depth at which it was found. |
 | `CorpusDivider` | class | — | The text convenience over CorpusDivider: divides a SearchDocument corpus by the terms of Text. |
 | `CorpusDivider<TItem>` | class | — | Divides an unlabelled corpus over any feature space into two recursively: at each node it asks the feature whose presence splits the items into the two most… |
 | `CorpusDividerOptions` | record | — | Tunable knobs for CorpusDivider; the defaults keep the tree shallow enough to read and bound the vocabulary the split search compares. |
 | `CorpusDivision` | class | — | The tree and terminal clusters produced by CorpusDivider. |
-| `CorrectingTextClassifier` | class | `ITextClassifier` | ITextClassifier decorator that corrects selected unknown terms before classifying, predicting on both the original and the corrected text and keeping the… |
+| `CorrectingTextClassifier` | class | `IContextualTextClassifier`, `IIncrementalTextClassifier`, `IReinforceableTextClassifier`, `ITermWeightedClassifier`, `ITextClassifier` | ITextClassifier decorator that corrects selected unknown terms before classifying, predicting on both the original and the corrected text and keeping the… |
 | `CrossValidationFold` | record | — | One fold of a cross-validation split. |
 | `CrossValidationFoldResult` | record | — | The score of one fold. |
 | `CrossValidationOptions` | record | — | Options for Evaluate. |
@@ -259,7 +259,7 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `DecisionExplanation` | record | — | The path an item took through a tree, and the leaf it reached. |
 | `DecisionLeaf` | record | `DecisionTreeNode` | A leaf: the category the tree predicts and the smoothed class distribution behind it. |
 | `DecisionSplitMetrics` | record | — | The measurements behind one chosen split. |
-| `DecisionTreeClassifier` | class | `ITextClassifier` | The text convenience over DecisionTreeClassifier: a SearchDocument classifier that reads Text and implements ITextClassifier. |
+| `DecisionTreeClassifier` | class | `IReinforceableTextClassifier`, `ITextClassifier` | The text convenience over DecisionTreeClassifier: a SearchDocument classifier that reads Text and implements ITextClassifier. |
 | `DecisionTreeClassifier<TItem>` | class | — | A supervised classifier over any feature space: at each node it asks the feature whose presence best separates the training labels, so the most discriminative… |
 | `DecisionTreeNode` | record | — | A node of a trained decision tree: either a question or a leaf. |
 | `DecisionTreeOptions` | record | — | Tunable knobs for DecisionTreeClassifier; the defaults stop a tree before it memorizes the training corpus. |
@@ -281,7 +281,7 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `FuzzyPatternTsetlinOptions` | record | — | Tunable knobs for FuzzyPatternTsetlinClassifier. |
 | `IdfMode` | enum | — | How term evidence is scaled by corpus rarity during classification. Term frequency is always counted from the training corpus; this knob decides whether (and… |
 | `LeadingTokenPrior` | class | `TokenPositionPrior` | A log-prior from the first tokens of a text. |
-| `LinearClassifier` | class | `ITermWeightedClassifier`, `ITextClassifier` | The text convenience over LinearClassifier: a SearchDocument model over Text. |
+| `LinearClassifier` | class | `IReinforceableTextClassifier`, `ITermWeightedClassifier`, `ITextClassifier` | The text convenience over LinearClassifier: a SearchDocument model over Text. |
 | `LinearClassifier<TItem>` | class | — | A multinomial logistic regression over the same IFeatureSource seam as the question trees, trained with AdaGrad and a deterministic shuffle. |
 | `LinearClassifierOptions` | record | — | Tunable knobs for LinearClassifier: the AdaGrad pass, the vocabulary floor, and the abstention threshold. |
 | `LinearFeatureWeight` | record | — | One feature and the weight the linear model gives it for a category. |
@@ -317,7 +317,7 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `RecordingClassifier` | class | `ITextClassifier` | ITextClassifier decorator that remembers the last prediction of the wrapped classifier, so a result can be attributed to its strongest signal. |
 | `SplitCriterion` | enum | — | How a candidate split is scored when a decision tree chooses its next question. |
 | `SynchronizedTextClassifier` | class | `IAsyncTextClassifier`, `IContextualTextClassifier`, `IDisposable`, `IIncrementalAsyncTextClassifier`, `IIncrementalTextClassifier`,… | Wraps an ITextClassifier so that concurrent prediction and concurrent mutation stop being the caller's problem: any number of Predict and PredictBest calls may… |
-| `SynonymTextClassifier` | class | `ITextClassifier` | ITextClassifier decorator that canonicalizes terms in both training and query text using a SynonymTokenizer, so a wrapped classifier sees one form per synonym… |
+| `SynonymTextClassifier` | class | `IContextualTextClassifier`, `IIncrementalTextClassifier`, `IReinforceableTextClassifier`, `ITermWeightedClassifier`, `ITextClassifier` | ITextClassifier decorator that canonicalizes terms in both training and query text using a SynonymTokenizer, so a wrapped classifier sees one form per synonym… |
 | `TemperatureCalibrator` | class | — | A one-parameter post-hoc calibrator: it divides the log-probabilities by a temperature fitted on a validation set to minimize log-loss. |
 | `TemporalPrior` | class | `ITemporalPriorSource`, `ITextPriorSource` | A temporal prior built from past assignments: how often each category was accepted at a given weekday and block of the day, with Dirichlet smoothing for rare… |
 | `TermImportance` | record | — | How much one term's presence contributes to a classifier's score. |

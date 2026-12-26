@@ -1241,7 +1241,7 @@ public sealed class LinearClassifier<TItem>
 /// The text convenience over <see cref="LinearClassifier{TItem}"/>: a
 /// <see cref="SearchDocument"/> model over <see cref="SearchDocument.Text"/>.
 /// </summary>
-public sealed class LinearClassifier : ITextClassifier, ITermWeightedClassifier
+public sealed class LinearClassifier : ITextClassifier, IReinforceableTextClassifier, ITermWeightedClassifier
 {
     private readonly LinearClassifier<SearchDocument> _inner;
 

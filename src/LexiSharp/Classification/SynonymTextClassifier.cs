@@ -8,7 +8,9 @@ namespace LexiSharp.Classification;
 /// text using a <see cref="SynonymTokenizer"/>, so a wrapped classifier sees one form per
 /// synonym group without being retrained for each alias.
 /// </summary>
-public sealed class SynonymTextClassifier : ITextClassifier
+public sealed class SynonymTextClassifier
+    : ITextClassifier, IIncrementalTextClassifier, IReinforceableTextClassifier,
+      IContextualTextClassifier, ITermWeightedClassifier, IClassifierDecorator
 {
     private readonly ITextClassifier _inner;
     private readonly SynonymTokenizer _tokenizer;
@@ -48,17 +50,48 @@ public sealed class SynonymTextClassifier : ITextClassifier
         foreach (SearchDocument document in documents)
         {
             ArgumentNullException.ThrowIfNull(document);
-
-            rewritten.Add(new SearchDocument(
-                document.Id,
-                Canonicalize(document.Text),
-                document.Fields,
-                document.Category,
-                document.TextFields));
+            rewritten.Add(CanonicalizeDocument(document));
         }
 
         _inner.Train(rewritten);
     }
+
+    ITextClassifier IClassifierDecorator.InnerClassifier => _inner;
+
+    /// <inheritdoc />
+    public void Learn(SearchDocument document)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        RequireIncremental().Learn(CanonicalizeDocument(document));
+    }
+
+    /// <inheritdoc />
+    public void Unlearn(SearchDocument document)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        RequireIncremental().Unlearn(CanonicalizeDocument(document));
+    }
+
+    /// <inheritdoc />
+    public void Reinforce(string text, string category, double weight = 1.0)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        RequireReinforceable().Reinforce(Canonicalize(text), category, weight);
+    }
+
+    /// <inheritdoc />
+    public void Unreinforce(string text, string category, double weight = 1.0)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        RequireReinforceable().Unreinforce(Canonicalize(text), category, weight);
+    }
+
+    /// <inheritdoc />
+    public void ForgetReinforcement() => RequireReinforceable().ForgetReinforcement();
+
+    /// <inheritdoc />
+    public double TermWeight(string category, string term) =>
+        RequireTermWeighted().TermWeight(category, term);
 
     /// <inheritdoc />
     public IReadOnlyList<ClassificationResult> Predict(
@@ -68,8 +101,72 @@ public sealed class SynonymTextClassifier : ITextClassifier
         _inner.Predict(Canonicalize(text), limit, excludedCategories);
 
     /// <inheritdoc />
+    public IReadOnlyList<ClassificationResult> Predict(
+        string text,
+        BlendContext context,
+        int limit = 3,
+        IReadOnlySet<string>? excludedCategories = null)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        ArgumentNullException.ThrowIfNull(context);
+
+        if (!ClassifierCapabilities.IsContextual(_inner)
+            || _inner is not IContextualTextClassifier contextual)
+        {
+            throw new NotSupportedException(
+                $"{_inner.GetType().Name} does not implement {nameof(IContextualTextClassifier)}.");
+        }
+
+        return contextual.Predict(Canonicalize(text), context, limit, excludedCategories);
+    }
+
+    /// <inheritdoc />
     public string? PredictBest(string text, IReadOnlySet<string>? excludedCategories = null) =>
         _inner.PredictBest(Canonicalize(text), excludedCategories);
+
+    private SearchDocument CanonicalizeDocument(SearchDocument document) =>
+        new(
+            document.Id,
+            Canonicalize(document.Text),
+            document.Fields,
+            document.Category,
+            document.TextFields);
+
+    private IIncrementalTextClassifier RequireIncremental()
+    {
+        if (ClassifierCapabilities.IsIncremental(_inner)
+            && _inner is IIncrementalTextClassifier incremental)
+        {
+            return incremental;
+        }
+
+        throw new NotSupportedException(
+            $"{_inner.GetType().Name} does not implement {nameof(IIncrementalTextClassifier)}.");
+    }
+
+    private IReinforceableTextClassifier RequireReinforceable()
+    {
+        if (ClassifierCapabilities.IsReinforceable(_inner)
+            && _inner is IReinforceableTextClassifier reinforceable)
+        {
+            return reinforceable;
+        }
+
+        throw new NotSupportedException(
+            $"{_inner.GetType().Name} does not implement {nameof(IReinforceableTextClassifier)}.");
+    }
+
+    private ITermWeightedClassifier RequireTermWeighted()
+    {
+        if (ClassifierCapabilities.IsTermWeighted(_inner)
+            && _inner is ITermWeightedClassifier weighted)
+        {
+            return weighted;
+        }
+
+        throw new NotSupportedException(
+            $"{_inner.GetType().Name} does not implement {nameof(ITermWeightedClassifier)}.");
+    }
 
     private string Canonicalize(string text)
     {

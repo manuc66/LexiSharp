@@ -85,7 +85,7 @@ namespace LexiSharp.Classification;
 /// </remarks>
 public sealed class SynchronizedTextClassifier
     : IIncrementalTextClassifier, IIncrementalAsyncTextClassifier, IReinforceableTextClassifier,
-      IContextualTextClassifier, IWeightedPredictor, IDisposable
+      IContextualTextClassifier, ITermWeightedClassifier, IWeightedPredictor, IDisposable
 {
     private readonly ITextClassifier _inner;
 
@@ -104,8 +104,14 @@ public sealed class SynchronizedTextClassifier
     /// <summary>Whether the wrapped classifier implements <see cref="IIncrementalTextClassifier"/>.</summary>
     public bool SupportsIncremental => ClassifierCapabilities.IsIncremental(_inner);
 
+    /// <summary>Whether the wrapped classifier implements <see cref="IReinforceableTextClassifier"/>.</summary>
+    public bool SupportsReinforceable => ClassifierCapabilities.IsReinforceable(_inner);
+
     /// <summary>Whether the wrapped classifier implements <see cref="IContextualTextClassifier"/>.</summary>
     public bool SupportsContext => ClassifierCapabilities.IsContextual(_inner);
+
+    /// <summary>Whether the wrapped classifier implements <see cref="ITermWeightedClassifier"/>.</summary>
+    public bool SupportsTermWeighted => ClassifierCapabilities.IsTermWeighted(_inner);
 
     /// <summary>Whether the wrapped classifier implements <see cref="IAsyncTextClassifier"/>.</summary>
     public bool SupportsAsync => ClassifierCapabilities.IsAsync(_inner);
@@ -170,8 +176,11 @@ public sealed class SynchronizedTextClassifier
 
     private IIncrementalTextClassifier AsIncremental()
     {
-        if (_inner is IIncrementalTextClassifier incremental)
+        if (ClassifierCapabilities.IsIncremental(_inner)
+            && _inner is IIncrementalTextClassifier incremental)
+        {
             return incremental;
+        }
 
         throw new NotSupportedException(
             $"{_inner.GetType().Name} does not implement {nameof(IIncrementalTextClassifier)}.");
@@ -342,11 +351,35 @@ public sealed class SynchronizedTextClassifier
 
     private IReinforceableTextClassifier AsReinforceable()
     {
-        if (_inner is IReinforceableTextClassifier reinforceable)
+        if (ClassifierCapabilities.IsReinforceable(_inner)
+            && _inner is IReinforceableTextClassifier reinforceable)
+        {
             return reinforceable;
+        }
 
         throw new NotSupportedException(
             $"{_inner.GetType().Name} does not implement {nameof(IReinforceableTextClassifier)}.");
+    }
+
+    /// <summary>
+    /// Forwards a term weight to the wrapped classifier when it implements
+    /// <see cref="ITermWeightedClassifier"/>.
+    /// </summary>
+    /// <param name="category">The category whose coefficient is read.</param>
+    /// <param name="term">The feature whose coefficient is read.</param>
+    /// <exception cref="NotSupportedException">
+    /// The wrapped classifier is not an <see cref="ITermWeightedClassifier"/>.
+    /// </exception>
+    public double TermWeight(string category, string term)
+    {
+        if (ClassifierCapabilities.IsTermWeighted(_inner)
+            && _inner is ITermWeightedClassifier weighted)
+        {
+            return weighted.TermWeight(category, term);
+        }
+
+        throw new NotSupportedException(
+            $"{_inner.GetType().Name} does not implement {nameof(ITermWeightedClassifier)}.");
     }
 
     /// <inheritdoc />
@@ -413,7 +446,8 @@ public sealed class SynchronizedTextClassifier
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        if (_inner is not IContextualTextClassifier contextual)
+        if (!ClassifierCapabilities.IsContextual(_inner)
+            || _inner is not IContextualTextClassifier contextual)
         {
             throw new NotSupportedException(
                 $"{_inner.GetType().Name} does not implement {nameof(IContextualTextClassifier)}.");

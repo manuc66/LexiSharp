@@ -1,4 +1,5 @@
 using System.Formats.Tar;
+using System.Globalization;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
@@ -16,7 +17,12 @@ internal enum ClassificationTextMode
 }
 
 /// <summary>One labelled document of the 20 Newsgroups corpus.</summary>
-internal sealed record ClassificationDocument(string Id, string Text, string Category);
+/// <param name="Timestamp">The parsed <c>Date</c> header, when present and readable; never part of the text.</param>
+internal sealed record ClassificationDocument(
+    string Id,
+    string Text,
+    string Category,
+    DateTimeOffset? Timestamp = null);
 
 /// <summary>The train/test split of the 20 Newsgroups corpus, after header removal and deduplication.</summary>
 internal sealed record ClassificationCorpus(
@@ -128,6 +134,40 @@ internal static class TwentyNewsgroups
         return body.Length == 0 ? subject : subject + "\n" + body;
     }
 
+    /// <summary>
+    /// Reads the message's <c>Date</c> header as a UTC instant, or null when the header is absent
+    /// or cannot be parsed. The header is metadata only and never reaches the classifier.
+    /// </summary>
+    internal static DateTimeOffset? ParseTimestamp(string raw)
+    {
+        ArgumentNullException.ThrowIfNull(raw);
+
+        string normalized = raw.Replace("\r\n", "\n", StringComparison.Ordinal);
+        int separator = normalized.IndexOf("\n\n", StringComparison.Ordinal);
+        string headers = separator >= 0 ? normalized[..separator] : normalized;
+
+        foreach (string line in headers.Split('\n'))
+        {
+            if (!line.StartsWith("Date:", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            string value = line["Date:".Length..].Trim();
+
+            if (DateTimeOffset.TryParse(
+                    value,
+                    CultureInfo.InvariantCulture,
+                    DateTimeStyles.AllowWhiteSpaces | DateTimeStyles.AssumeUniversal,
+                    out DateTimeOffset parsed))
+            {
+                return parsed.ToUniversalTime();
+            }
+
+            return null;
+        }
+
+        return null;
+    }
+
     /// <summary>Extracts a gzipped tar into <paramref name="destinationRoot"/>, refusing traversal.</summary>
     /// <param name="archivePath">The <c>.tar.gz</c> file.</param>
     /// <param name="destinationRoot">Directory the entries are written under.</param>
@@ -175,13 +215,18 @@ internal static class TwentyNewsgroups
                          .EnumerateFiles(categoryDirectory)
                          .OrderBy(path => path, StringComparer.Ordinal))
             {
-                string text = ParseMessage(File.ReadAllText(file), mode);
+                string raw = File.ReadAllText(file);
+                string text = ParseMessage(raw, mode);
 
                 if (text.Length == 0)
                     continue;
 
                 string name = Path.GetFileName(file);
-                documents.Add(new ClassificationDocument(category + "/" + name, text, category));
+                documents.Add(new ClassificationDocument(
+                    category + "/" + name,
+                    text,
+                    category,
+                    ParseTimestamp(raw)));
             }
         }
 

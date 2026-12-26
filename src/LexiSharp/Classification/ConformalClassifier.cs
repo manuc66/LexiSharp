@@ -20,7 +20,10 @@ namespace LexiSharp.Classification;
 /// back to a probability threshold of <c>1 - α</c> instead of throwing.
 /// </para>
 /// </remarks>
-public sealed class ConformalClassifier<TInner> : ITextClassifier, IExplainableTextClassifier
+public sealed class ConformalClassifier<TInner>
+    : ITextClassifier, IExplainableTextClassifier, IIncrementalTextClassifier,
+      IReinforceableTextClassifier, IContextualTextClassifier, ITermWeightedClassifier,
+      IClassifierDecorator
     where TInner : ITextClassifier
 {
     private readonly TInner _inner;
@@ -127,6 +130,8 @@ public sealed class ConformalClassifier<TInner> : ITextClassifier, IExplainableT
 
     /// <summary>The wrapped classifier.</summary>
     public TInner Inner => _inner;
+
+    ITextClassifier IClassifierDecorator.InnerClassifier => _inner;
 
     /// <summary>The miscoverage level.</summary>
     public double Alpha => _alpha;
@@ -261,11 +266,60 @@ public sealed class ConformalClassifier<TInner> : ITextClassifier, IExplainableT
     public void Train(IEnumerable<SearchDocument> documents) => _inner.Train(documents);
 
     /// <inheritdoc />
+    public void Learn(SearchDocument document)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        RequireIncremental().Learn(document);
+    }
+
+    /// <inheritdoc />
+    public void Unlearn(SearchDocument document)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        RequireIncremental().Unlearn(document);
+    }
+
+    /// <inheritdoc />
+    public void Reinforce(string text, string category, double weight = 1.0) =>
+        RequireReinforceable().Reinforce(text, category, weight);
+
+    /// <inheritdoc />
+    public void Unreinforce(string text, string category, double weight = 1.0) =>
+        RequireReinforceable().Unreinforce(text, category, weight);
+
+    /// <inheritdoc />
+    public void ForgetReinforcement() => RequireReinforceable().ForgetReinforcement();
+
+    /// <inheritdoc />
+    public double TermWeight(string category, string term) =>
+        RequireTermWeighted().TermWeight(category, term);
+
+    /// <inheritdoc />
     public IReadOnlyList<ClassificationResult> Predict(
         string text,
         int limit = 3,
         IReadOnlySet<string>? excludedCategories = null) =>
         _inner.Predict(text, limit, excludedCategories);
+
+    /// <inheritdoc />
+    public IReadOnlyList<ClassificationResult> Predict(
+        string text,
+        BlendContext context,
+        int limit = 3,
+        IReadOnlySet<string>? excludedCategories = null)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        ArgumentNullException.ThrowIfNull(context);
+
+        if (!ClassifierCapabilities.IsContextual(_inner)
+            || _inner is not IContextualTextClassifier contextual)
+        {
+            throw new NotSupportedException(
+                $"{_inner.GetType().Name} does not implement {nameof(IContextualTextClassifier)}.");
+        }
+
+        return contextual.Predict(text, context, limit, excludedCategories);
+    }
 
     /// <summary>
     /// Returns the conformal prediction set for <paramref name="text"/>: the categories whose
@@ -323,5 +377,41 @@ public sealed class ConformalClassifier<TInner> : ITextClassifier, IExplainableT
         }
 
         return null;
+    }
+
+    private IIncrementalTextClassifier RequireIncremental()
+    {
+        if (ClassifierCapabilities.IsIncremental(_inner)
+            && _inner is IIncrementalTextClassifier incremental)
+        {
+            return incremental;
+        }
+
+        throw new NotSupportedException(
+            $"{_inner.GetType().Name} does not implement {nameof(IIncrementalTextClassifier)}.");
+    }
+
+    private IReinforceableTextClassifier RequireReinforceable()
+    {
+        if (ClassifierCapabilities.IsReinforceable(_inner)
+            && _inner is IReinforceableTextClassifier reinforceable)
+        {
+            return reinforceable;
+        }
+
+        throw new NotSupportedException(
+            $"{_inner.GetType().Name} does not implement {nameof(IReinforceableTextClassifier)}.");
+    }
+
+    private ITermWeightedClassifier RequireTermWeighted()
+    {
+        if (ClassifierCapabilities.IsTermWeighted(_inner)
+            && _inner is ITermWeightedClassifier weighted)
+        {
+            return weighted;
+        }
+
+        throw new NotSupportedException(
+            $"{_inner.GetType().Name} does not implement {nameof(ITermWeightedClassifier)}.");
     }
 }

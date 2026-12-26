@@ -23,7 +23,9 @@ namespace LexiSharp.Classification;
 /// <c>minimumGain</c> (default 0.05) to be used.
 /// </para>
 /// </remarks>
-public sealed class CorrectingTextClassifier : ITextClassifier
+public sealed class CorrectingTextClassifier
+    : ITextClassifier, IIncrementalTextClassifier, IReinforceableTextClassifier,
+      IContextualTextClassifier, ITermWeightedClassifier, IClassifierDecorator
 {
     private static readonly SearchValues<char> IdentifierSeparators =
         SearchValues.Create("/\\~.:-_");
@@ -74,6 +76,37 @@ public sealed class CorrectingTextClassifier : ITextClassifier
     /// <inheritdoc />
     public void Train(IEnumerable<SearchDocument> documents) => _inner.Train(documents);
 
+    ITextClassifier IClassifierDecorator.InnerClassifier => _inner;
+
+    /// <inheritdoc />
+    public void Learn(SearchDocument document)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        RequireIncremental().Learn(document);
+    }
+
+    /// <inheritdoc />
+    public void Unlearn(SearchDocument document)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        RequireIncremental().Unlearn(document);
+    }
+
+    /// <inheritdoc />
+    public void Reinforce(string text, string category, double weight = 1.0) =>
+        RequireReinforceable().Reinforce(text, category, weight);
+
+    /// <inheritdoc />
+    public void Unreinforce(string text, string category, double weight = 1.0) =>
+        RequireReinforceable().Unreinforce(text, category, weight);
+
+    /// <inheritdoc />
+    public void ForgetReinforcement() => RequireReinforceable().ForgetReinforcement();
+
+    /// <inheritdoc />
+    public double TermWeight(string category, string term) =>
+        RequireTermWeighted().TermWeight(category, term);
+
     /// <inheritdoc />
     public IReadOnlyList<ClassificationResult> Predict(
         string text,
@@ -82,14 +115,58 @@ public sealed class CorrectingTextClassifier : ITextClassifier
     {
         ArgumentNullException.ThrowIfNull(text);
 
+        return PredictCore(
+            text,
+            limit,
+            excludedCategories,
+            candidate => _inner.Predict(candidate, limit, excludedCategories));
+    }
+
+    /// <inheritdoc />
+    public IReadOnlyList<ClassificationResult> Predict(
+        string text,
+        BlendContext context,
+        int limit = 3,
+        IReadOnlySet<string>? excludedCategories = null)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        ArgumentNullException.ThrowIfNull(context);
+
+        if (!ClassifierCapabilities.IsContextual(_inner)
+            || _inner is not IContextualTextClassifier contextual)
+        {
+            throw new NotSupportedException(
+                $"{_inner.GetType().Name} does not implement {nameof(IContextualTextClassifier)}.");
+        }
+
+        return PredictCore(
+            text,
+            limit,
+            excludedCategories,
+            candidate => contextual.Predict(candidate, context, limit, excludedCategories));
+    }
+
+    /// <inheritdoc />
+    public string? PredictBest(string text, IReadOnlySet<string>? excludedCategories = null)
+    {
+        IReadOnlyList<ClassificationResult> results = Predict(text, limit: 1, excludedCategories);
+        return results.Count > 0 ? results[0].Category : null;
+    }
+
+    private IReadOnlyList<ClassificationResult> PredictCore(
+        string text,
+        int limit,
+        IReadOnlySet<string>? excludedCategories,
+        Func<string, IReadOnlyList<ClassificationResult>> predict)
+    {
         (string corrected, bool changed) = Correct(text);
         if (!changed)
         {
-            return _inner.Predict(text, limit, excludedCategories);
+            return predict(text);
         }
 
-        IReadOnlyList<ClassificationResult> originalResults = _inner.Predict(text, limit, excludedCategories);
-        IReadOnlyList<ClassificationResult> correctedResults = _inner.Predict(corrected, limit, excludedCategories);
+        IReadOnlyList<ClassificationResult> originalResults = predict(text);
+        IReadOnlyList<ClassificationResult> correctedResults = predict(corrected);
 
         if (correctedResults.Count == 0)
         {
@@ -106,11 +183,40 @@ public sealed class CorrectingTextClassifier : ITextClassifier
             : originalResults;
     }
 
-    /// <inheritdoc />
-    public string? PredictBest(string text, IReadOnlySet<string>? excludedCategories = null)
+    private IIncrementalTextClassifier RequireIncremental()
     {
-        IReadOnlyList<ClassificationResult> results = Predict(text, limit: 1, excludedCategories);
-        return results.Count > 0 ? results[0].Category : null;
+        if (ClassifierCapabilities.IsIncremental(_inner)
+            && _inner is IIncrementalTextClassifier incremental)
+        {
+            return incremental;
+        }
+
+        throw new NotSupportedException(
+            $"{_inner.GetType().Name} does not implement {nameof(IIncrementalTextClassifier)}.");
+    }
+
+    private IReinforceableTextClassifier RequireReinforceable()
+    {
+        if (ClassifierCapabilities.IsReinforceable(_inner)
+            && _inner is IReinforceableTextClassifier reinforceable)
+        {
+            return reinforceable;
+        }
+
+        throw new NotSupportedException(
+            $"{_inner.GetType().Name} does not implement {nameof(IReinforceableTextClassifier)}.");
+    }
+
+    private ITermWeightedClassifier RequireTermWeighted()
+    {
+        if (ClassifierCapabilities.IsTermWeighted(_inner)
+            && _inner is ITermWeightedClassifier weighted)
+        {
+            return weighted;
+        }
+
+        throw new NotSupportedException(
+            $"{_inner.GetType().Name} does not implement {nameof(ITermWeightedClassifier)}.");
     }
 
     private (string Text, bool Changed) Correct(string text)

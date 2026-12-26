@@ -415,4 +415,93 @@ public class ClassificationEvalTests
             TimeSpan.Zero,
             TimeSpan.Zero));
     }
+
+    [Fact]
+    public void ParseTimestamp_ReadsTheDateHeaderAsUtc()
+    {
+        const string raw =
+            "From: someone@example.com\n" +
+            "Date: Mon, 15 Jan 1996 12:34:56 -0500\n" +
+            "Subject: title\n" +
+            "\n" +
+            "Body.\n";
+
+        DateTimeOffset? timestamp = TwentyNewsgroups.ParseTimestamp(raw);
+
+        Assert.NotNull(timestamp);
+        Assert.Equal(new DateTimeOffset(1996, 1, 15, 17, 34, 56, TimeSpan.Zero), timestamp);
+        Assert.DoesNotContain("Date:", TwentyNewsgroups.ParseMessage(raw), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ParseTimestamp_WithoutAValidDate_ReturnsNull()
+    {
+        Assert.Null(TwentyNewsgroups.ParseTimestamp("Subject: title\n\nBody\n"));
+        Assert.Null(TwentyNewsgroups.ParseTimestamp("Date: not a date\n\nBody\n"));
+    }
+
+    [Fact]
+    public void ChronologicalHoldOut_KeepsTheLatestDocumentsPerCategoryInValidation()
+    {
+        DateTimeOffset start = new(1996, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var documents = new List<ClassificationDocument>();
+
+        for (int i = 0; i < 10; i++)
+        {
+            documents.Add(new ClassificationDocument(
+                $"a{i}", "alpha", "A", start.AddDays(i)));
+            documents.Add(new ClassificationDocument(
+                $"b{i}", "beta", "B", start.AddDays(20 - i)));
+        }
+
+        ClassificationSplit split = ClassificationEvaluation.ChronologicalHoldOut(documents, 0.2);
+
+        Assert.Equal(16, split.Fit.Count);
+        Assert.Equal(4, split.Validation.Count);
+        Assert.Contains(split.Validation, document => document.Id == "a9");
+        Assert.Contains(split.Validation, document => document.Id == "a8");
+        Assert.Contains(split.Validation, document => document.Id == "b1");
+        Assert.Contains(split.Validation, document => document.Id == "b0");
+        Assert.DoesNotContain(split.Validation, document => document.Id == "a0");
+        Assert.DoesNotContain(split.Validation, document => document.Id == "b9");
+    }
+
+    [Fact]
+    public void ChronologicalHoldOut_WithoutTimestamps_ThrowsInsteadOfFallingBackToOrder()
+    {
+        var documents = new[]
+        {
+            new ClassificationDocument("a", "alpha", "A"),
+            new ClassificationDocument("b", "alpha", "A"),
+            new ClassificationDocument("c", "beta", "B"),
+            new ClassificationDocument("d", "beta", "B"),
+        };
+
+        Assert.Throws<InvalidOperationException>(
+            () => ClassificationEvaluation.ChronologicalHoldOut(documents, 0.5));
+    }
+
+    [Fact]
+    public void ArticleOrderHoldOut_KeepsTheLargestArticleIdsPerCategoryInValidation()
+    {
+        var documents = new[]
+        {
+            new ClassificationDocument("A/10", "alpha", "A"),
+            new ClassificationDocument("A/40", "alpha", "A"),
+            new ClassificationDocument("A/20", "alpha", "A"),
+            new ClassificationDocument("A/30", "alpha", "A"),
+            new ClassificationDocument("B/9", "beta", "B"),
+            new ClassificationDocument("B/1", "beta", "B"),
+            new ClassificationDocument("B/5", "beta", "B"),
+            new ClassificationDocument("B/7", "beta", "B"),
+        };
+
+        ClassificationSplit split = ClassificationEvaluation.ArticleOrderHoldOut(documents, 0.5);
+
+        Assert.Equal(4, split.Fit.Count);
+        Assert.Equal(4, split.Validation.Count);
+        Assert.Equal(
+            ["A/30", "A/40", "B/7", "B/9"],
+            split.Validation.Select(d => d.Id).OrderBy(id => id, StringComparer.Ordinal));
+    }
 }

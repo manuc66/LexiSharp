@@ -47,14 +47,35 @@ internal static class TsetlinClassificationCommand
         }
         else
         {
-            ClassificationSplit split = ClassificationEvaluation.HoldOut(
+            if (options.SplitMode == ClassificationSplitMode.Chronological)
+            {
+                int missingDates = train.Count(document => document.Timestamp is null);
+                if (missingDates > 0)
+                {
+                    Console.Error.WriteLine(
+                        $"classification-tsetlin: chronological split needs a Date header; " +
+                        $"{missingDates}/{train.Count} documents are missing one in the prepared 20 Newsgroups " +
+                        "archive. Use --split article-order for the explicit article-id proxy or --split holdout.");
+                    return 2;
+                }
+            }
+
+            if (options.SplitMode == ClassificationSplitMode.ArticleOrder)
+            {
+                Console.WriteLine(
+                    "Article-order split: ordering by numeric article id per category; " +
+                    "this is a time proxy, not parsed timestamps.");
+            }
+
+            ClassificationSplit split = ClassificationSplitModes.Split(
                 train,
-                options.ValidationFraction);
+                options.ValidationFraction,
+                options.SplitMode);
             train = split.Fit.ToList();
             test = split.Validation.ToList();
-            evaluationLabel = string.Create(
-                CultureInfo.InvariantCulture,
-                $"validation holdout ({options.ValidationFraction:P0} of train, stratified)");
+            evaluationLabel = ClassificationSplitModes.Describe(
+                options.SplitMode,
+                options.ValidationFraction);
         }
 
         if (train.Count == 0 || test.Count == 0)
@@ -523,6 +544,17 @@ internal static class TsetlinClassificationCommand
                     i++;
                     break;
 
+                case "--split" when i + 1 < args.Length:
+                    if (!ClassificationSplitModes.TryParse(args[i + 1], out ClassificationSplitMode splitMode))
+                    {
+                        Console.Error.WriteLine("classification-tsetlin: --split expects 'holdout', 'chronological' or 'article-order'.");
+                        return false;
+                    }
+
+                    options.SplitMode = splitMode;
+                    i++;
+                    break;
+
                 case "--export-matrix" when i + 1 < args.Length:
                     options.ExportMatrixDir = args[++i];
                     break;
@@ -612,6 +644,8 @@ internal static class TsetlinClassificationCommand
         public string? ExportMatrixDir { get; set; }
 
         public double ValidationFraction { get; set; } = 0.15;
+
+        public ClassificationSplitMode SplitMode { get; set; } = ClassificationSplitMode.HoldOut;
 
         public ClassificationTextMode TextMode { get; set; } = ClassificationTextMode.SubjectAndBody;
 

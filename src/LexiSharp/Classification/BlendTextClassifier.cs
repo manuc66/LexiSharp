@@ -513,7 +513,8 @@ public sealed class BlendTextClassifier : ITextClassifier, IIncrementalTextClass
 
                 foreach (TextClassifierLane lane in _lanes)
                 {
-                    if (lane.Classifier is ITermWeightedClassifier weighted)
+                    if (ClassifierCapabilities.IsTermWeighted(lane.Classifier)
+                        && lane.Classifier is ITermWeightedClassifier weighted)
                     {
                         double contribution = lane.Weight * weighted.TermWeight(bestCategory, token);
                         aggregate += contribution;

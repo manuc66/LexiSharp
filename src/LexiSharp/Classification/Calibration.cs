@@ -189,7 +189,10 @@ public sealed class TemperatureCalibrator
 /// the model did not see, and retraining the inner model does not refit it. Fit it again with
 /// <see cref="Fit(ITextClassifier, IEnumerable{SearchDocument})"/> after a retrain.
 /// </remarks>
-public sealed class CalibratedClassifier : ITextClassifier, IExplainableTextClassifier
+public sealed class CalibratedClassifier
+    : ITextClassifier, IExplainableTextClassifier, IIncrementalTextClassifier,
+      IReinforceableTextClassifier, IContextualTextClassifier, ITermWeightedClassifier,
+      IClassifierDecorator
 {
     private readonly ITextClassifier _inner;
     private readonly TemperatureCalibrator _calibrator;
@@ -210,6 +213,8 @@ public sealed class CalibratedClassifier : ITextClassifier, IExplainableTextClas
     public double Temperature => _calibrator.Temperature;
 
     internal ITextClassifier Inner => _inner;
+
+    ITextClassifier IClassifierDecorator.InnerClassifier => _inner;
 
     /// <summary>Fits a temperature on validation documents and wraps the classifier with it.</summary>
     /// <param name="classifier">A trained classifier.</param>
@@ -241,6 +246,35 @@ public sealed class CalibratedClassifier : ITextClassifier, IExplainableTextClas
     public void Train(IEnumerable<SearchDocument> documents) => _inner.Train(documents);
 
     /// <inheritdoc />
+    public void Learn(SearchDocument document)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        RequireIncremental().Learn(document);
+    }
+
+    /// <inheritdoc />
+    public void Unlearn(SearchDocument document)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        RequireIncremental().Unlearn(document);
+    }
+
+    /// <inheritdoc />
+    public void Reinforce(string text, string category, double weight = 1.0) =>
+        RequireReinforceable().Reinforce(text, category, weight);
+
+    /// <inheritdoc />
+    public void Unreinforce(string text, string category, double weight = 1.0) =>
+        RequireReinforceable().Unreinforce(text, category, weight);
+
+    /// <inheritdoc />
+    public void ForgetReinforcement() => RequireReinforceable().ForgetReinforcement();
+
+    /// <inheritdoc />
+    public double TermWeight(string category, string term) =>
+        RequireTermWeighted().TermWeight(category, term);
+
+    /// <inheritdoc />
     public IReadOnlyList<ClassificationResult> Predict(
         string text,
         int limit = 3,
@@ -251,8 +285,49 @@ public sealed class CalibratedClassifier : ITextClassifier, IExplainableTextClas
         if (limit <= 0)
             return Array.Empty<ClassificationResult>();
 
-        var calibrated = _calibrator.Calibrate(
-            _inner.Predict(text, limit: int.MaxValue, excludedCategories));
+        return CalibratePage(
+            _inner.Predict(text, limit: int.MaxValue, excludedCategories),
+            limit);
+    }
+
+    /// <inheritdoc />
+    public IReadOnlyList<ClassificationResult> Predict(
+        string text,
+        BlendContext context,
+        int limit = 3,
+        IReadOnlySet<string>? excludedCategories = null)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        ArgumentNullException.ThrowIfNull(context);
+
+        if (limit <= 0)
+            return Array.Empty<ClassificationResult>();
+
+        if (!ClassifierCapabilities.IsContextual(_inner)
+            || _inner is not IContextualTextClassifier contextual)
+        {
+            throw new NotSupportedException(
+                $"{_inner.GetType().Name} does not implement {nameof(IContextualTextClassifier)}.");
+        }
+
+        return CalibratePage(
+            contextual.Predict(text, context, limit: int.MaxValue, excludedCategories),
+            limit);
+    }
+
+    /// <inheritdoc />
+    public string? PredictBest(string text, IReadOnlySet<string>? excludedCategories = null)
+    {
+        IReadOnlyList<ClassificationResult> results = Predict(text, limit: 1, excludedCategories);
+
+        return results.Count > 0 ? results[0].Category : null;
+    }
+
+    private IReadOnlyList<ClassificationResult> CalibratePage(
+        IReadOnlyList<ClassificationResult> predictions,
+        int limit)
+    {
+        IReadOnlyList<ClassificationResult> calibrated = _calibrator.Calibrate(predictions);
 
         if (calibrated.Count <= limit)
             return calibrated;
@@ -265,12 +340,40 @@ public sealed class CalibratedClassifier : ITextClassifier, IExplainableTextClas
         return page;
     }
 
-    /// <inheritdoc />
-    public string? PredictBest(string text, IReadOnlySet<string>? excludedCategories = null)
+    private IIncrementalTextClassifier RequireIncremental()
     {
-        IReadOnlyList<ClassificationResult> results = Predict(text, limit: 1, excludedCategories);
+        if (ClassifierCapabilities.IsIncremental(_inner)
+            && _inner is IIncrementalTextClassifier incremental)
+        {
+            return incremental;
+        }
 
-        return results.Count > 0 ? results[0].Category : null;
+        throw new NotSupportedException(
+            $"{_inner.GetType().Name} does not implement {nameof(IIncrementalTextClassifier)}.");
+    }
+
+    private IReinforceableTextClassifier RequireReinforceable()
+    {
+        if (ClassifierCapabilities.IsReinforceable(_inner)
+            && _inner is IReinforceableTextClassifier reinforceable)
+        {
+            return reinforceable;
+        }
+
+        throw new NotSupportedException(
+            $"{_inner.GetType().Name} does not implement {nameof(IReinforceableTextClassifier)}.");
+    }
+
+    private ITermWeightedClassifier RequireTermWeighted()
+    {
+        if (ClassifierCapabilities.IsTermWeighted(_inner)
+            && _inner is ITermWeightedClassifier weighted)
+        {
+            return weighted;
+        }
+
+        throw new NotSupportedException(
+            $"{_inner.GetType().Name} does not implement {nameof(ITermWeightedClassifier)}.");
     }
 
     /// <summary>Delegates an explanation to the wrapped classifier when it supports one.</summary>

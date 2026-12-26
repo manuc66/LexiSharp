@@ -49,7 +49,30 @@ internal static class ClassificationStackingCommand
         for (int i = 0; i < categories.Length; i++)
             categoryIndex[categories[i]] = i;
 
-        ClassificationSplit outer = ClassificationEvaluation.HoldOut(train, options.ValidationFraction);
+        if (options.SplitMode == ClassificationSplitMode.Chronological)
+        {
+            int missingDates = train.Count(document => document.Timestamp is null);
+            if (missingDates > 0)
+            {
+                Console.Error.WriteLine(
+                    $"classification-stacking: chronological split needs a Date header; " +
+                    $"{missingDates}/{train.Count} documents are missing one in the prepared 20 Newsgroups " +
+                    "archive. Use --split article-order for the explicit article-id proxy or --split holdout.");
+                return 2;
+            }
+        }
+
+        if (options.SplitMode == ClassificationSplitMode.ArticleOrder)
+        {
+            Console.WriteLine(
+                "Article-order split: ordering by numeric article id per category; " +
+                "this is a time proxy, not parsed timestamps.");
+        }
+
+        ClassificationSplit outer = ClassificationSplitModes.Split(
+            train,
+            options.ValidationFraction,
+            options.SplitMode);
 
         if (outer.Fit.Count == 0 || outer.Validation.Count == 0)
         {
@@ -90,6 +113,8 @@ internal static class ClassificationStackingCommand
             $"Base models: {baseModels} (TM default C={TsetlinMachineOptions.Default.ClausesPerClass}, " +
             $"T={TsetlinMachineOptions.Default.VoteMargin}); {options.Folds}-fold out-of-fold meta training; " +
             $"meta CV {options.MetaFolds} folds; outer validation read once per seed; official test is not evaluated."));
+        Console.WriteLine(
+            $"Outer split: {ClassificationSplitModes.Describe(options.SplitMode, options.ValidationFraction)}");
         Console.WriteLine($"Seeds: {string.Join(',', options.Seeds)}");
         Console.WriteLine();
 
@@ -819,6 +844,17 @@ internal static class ClassificationStackingCommand
                     i++;
                     break;
 
+                case "--split" when i + 1 < args.Length:
+                    if (!ClassificationSplitModes.TryParse(args[i + 1], out ClassificationSplitMode splitMode))
+                    {
+                        Console.Error.WriteLine("classification-stacking: --split expects 'holdout', 'chronological' or 'article-order'.");
+                        return false;
+                    }
+
+                    options.SplitMode = splitMode;
+                    i++;
+                    break;
+
                 case "--folds" when i + 1 < args.Length
                     && CommandParsing.TryPositiveInt(args[i + 1], out int folds):
                     options.Folds = folds;
@@ -889,6 +925,8 @@ internal static class ClassificationStackingCommand
         public int PerClass { get; set; } = 0;
 
         public double ValidationFraction { get; set; } = 0.15;
+
+        public ClassificationSplitMode SplitMode { get; set; } = ClassificationSplitMode.HoldOut;
 
         public int Folds { get; set; } = 3;
 

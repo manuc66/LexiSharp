@@ -2,6 +2,25 @@
 
 ### Added
 
+- **Capability forwarding on classification decorators and the default models.**
+  `LinearClassifier` and `DecisionTreeClassifier` now advertise
+  `IReinforceableTextClassifier` (they already had the methods; they deliberately stay out of
+  `IIncrementalTextClassifier`, whose corpus-parity contract a correction ledger does not meet).
+  `CalibratedClassifier`, `ConformalClassifier`, `CorrectingTextClassifier` and
+  `SynonymTextClassifier` now forward incremental learning, reinforcement, contextual prediction
+  and term weights when their inner model supports them, throwing a clear
+  `NotSupportedException` otherwise; `SynchronizedTextClassifier` exposes `SupportsReinforceable`,
+  `SupportsTermWeighted` and `TermWeight`. `ClassifierCapabilities` probes recurse through the
+  decorators so a wrapper never claims a capability its inner lacks. Tests:
+  `tests/LexiSharp.Tests/DecoratorCapabilityTests.cs`; `PublicApiBaseline.txt` updated.
+- **Split selection for classification benchmarks.** `classification-tsetlin` and
+  `classification-stacking` accept `--split holdout|chronological|article-order` (default
+  `holdout`). `chronological` orders by the message `Date` header and refuses to run when dates
+  are missing; the prepared `20news-bydate` archive in the harness strips `Date`, so
+  `article-order` is the explicit per-category numeric article-id proxy for a time-like suffix.
+  The split is reported by name in the benchmark output; the official test split is never read
+  by these options.
+
 - **Opt-in per-choice exponential decay in `QueryFeedbackHistory`.** Constructing the history with
   a `RecencyPolicy` gives every `(query, document)` pair its own `(mass, last_at)` clock:
   `Record(query, documentId, reward, at)` decays the signed reward mass from the pair's previous

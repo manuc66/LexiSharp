@@ -148,6 +148,124 @@ internal static class ClassificationEvaluation
     }
 
     /// <summary>
+    /// Splits a labelled corpus into a chronological fit prefix and validation suffix, stratified
+    /// by category. Within each category, documents are ordered by <see cref="ClassificationDocument.Timestamp"/>
+    /// (oldest first), then by ordinal <see cref="ClassificationDocument.Id"/>; the latest
+    /// <paramref name="validationFraction"/> documents are held out. Every document must carry a
+    /// parsed timestamp: the prepared 20 Newsgroups archive strips the <c>Date</c> header, so a
+    /// caller that sees missing timestamps must not mistake an ordinal fallback for chronology.
+    /// </summary>
+    /// <param name="documents">The training corpus to split.</param>
+    /// <param name="validationFraction">Share of each category kept for validation, in (0, 1).</param>
+    public static ClassificationSplit ChronologicalHoldOut(
+        IReadOnlyList<ClassificationDocument> documents,
+        double validationFraction)
+    {
+        ArgumentNullException.ThrowIfNull(documents);
+
+        if (validationFraction <= 0 || validationFraction >= 1)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(validationFraction),
+                "The validation fraction must be in (0, 1).");
+        }
+
+        int missing = documents.Count(document => document.Timestamp is null);
+        if (missing > 0)
+        {
+            throw new InvalidOperationException(
+                $"Chronological split needs a parsed Date header on every document; {missing}/{documents.Count} are missing.");
+        }
+
+        return SplitByKey(
+            documents,
+            validationFraction,
+            document => document.Timestamp!.Value,
+            document => document.Id);
+    }
+
+    /// <summary>
+    /// Splits a labelled corpus by the numeric article id at the end of <see cref="ClassificationDocument.Id"/>,
+    /// stratified by category. This is an explicit proxy for time when the corpus artifact has no
+    /// <c>Date</c> headers: later article numbers in a newsgroup's local sequence are treated as
+    /// later, and the split is named article-order rather than chronological everywhere it is reported.
+    /// </summary>
+    /// <param name="documents">The training corpus to split.</param>
+    /// <param name="validationFraction">Share of each category kept for validation, in (0, 1).</param>
+    public static ClassificationSplit ArticleOrderHoldOut(
+        IReadOnlyList<ClassificationDocument> documents,
+        double validationFraction)
+    {
+        ArgumentNullException.ThrowIfNull(documents);
+
+        if (validationFraction <= 0 || validationFraction >= 1)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(validationFraction),
+                "The validation fraction must be in (0, 1).");
+        }
+
+        return SplitByKey(
+            documents,
+            validationFraction,
+            document => ArticleNumber(document.Id),
+            document => document.Id);
+    }
+
+    private static int ArticleNumber(string id)
+    {
+        int slash = id.LastIndexOf('/');
+        string name = slash >= 0 ? id[(slash + 1)..] : id;
+
+        return int.TryParse(
+            name,
+            System.Globalization.NumberStyles.None,
+            System.Globalization.CultureInfo.InvariantCulture,
+            out int number)
+            ? number
+            : int.MaxValue;
+    }
+
+    private static ClassificationSplit SplitByKey<TKey>(
+        IReadOnlyList<ClassificationDocument> documents,
+        double validationFraction,
+        Func<ClassificationDocument, TKey> key,
+        Func<ClassificationDocument, string> tieBreak)
+        where TKey : IComparable<TKey>
+    {
+        var fit = new List<ClassificationDocument>(documents.Count);
+        var validation = new List<ClassificationDocument>();
+
+        foreach (var group in documents
+                     .GroupBy(document => document.Category, StringComparer.Ordinal)
+                     .OrderBy(group => group.Key, StringComparer.Ordinal))
+        {
+            var ordered = group
+                .OrderBy(key)
+                .ThenBy(tieBreak, StringComparer.Ordinal)
+                .ToList();
+
+            int validationCount = (int)Math.Round(
+                ordered.Count * validationFraction,
+                MidpointRounding.AwayFromZero);
+
+            validationCount = ordered.Count >= 2
+                ? Math.Clamp(validationCount, 1, ordered.Count - 1)
+                : 0;
+
+            for (int i = 0; i < ordered.Count; i++)
+            {
+                if (i < ordered.Count - validationCount)
+                    fit.Add(ordered[i]);
+                else
+                    validation.Add(ordered[i]);
+            }
+        }
+
+        return new ClassificationSplit(fit, validation);
+    }
+
+    /// <summary>
     /// Picks the candidate with the highest score; ties are broken by the ordinal key so the
     /// selection is deterministic. The score is the caller's validation metric, never a test one.
     /// </summary>
