@@ -194,17 +194,50 @@ public sealed class FeedbackAwareTextSearchEngine<TPayload> : IContextualSearchE
     /// serves the search with no history.
     /// </summary>
     public IReadOnlyList<SearchResult> Search(string query, SearchOptions? options = null, CancellationToken cancellationToken = default) =>
-        Search(query, options, default!, payloadSupplied: false);
+        Search(query, options, default!, payloadSupplied: false, now: null);
 
     /// <inheritdoc />
     public IReadOnlyList<SearchResult> Search(string query, SearchOptions? options, TPayload payload) =>
-        Search(query, options, payload, payloadSupplied: true);
+        Search(query, options, payload, payloadSupplied: true, now: null);
+
+    /// <summary>
+    /// Searches with no payload at <paramref name="now"/>, the instant a decaying history is
+    /// projected to. A non-decaying history ignores it.
+    /// </summary>
+    /// <param name="query">The query to search.</param>
+    /// <param name="now">The instant the feedback strengths are evaluated at.</param>
+    /// <param name="options">The search options; null uses <see cref="SearchOptions.Default"/>.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>The ranked page.</returns>
+    public IReadOnlyList<SearchResult> Search(
+        string query,
+        DateTimeOffset now,
+        SearchOptions? options = null,
+        CancellationToken cancellationToken = default) =>
+        Search(query, options, default!, payloadSupplied: false, now);
+
+    /// <summary>
+    /// Searches for the payload's owner at <paramref name="now"/>, the instant a decaying history
+    /// is projected to. A non-decaying history ignores it.
+    /// </summary>
+    /// <param name="query">The query to search.</param>
+    /// <param name="now">The instant the feedback strengths are evaluated at.</param>
+    /// <param name="options">The search options; null uses <see cref="SearchOptions.Default"/>.</param>
+    /// <param name="payload">The caller's request-scoped context.</param>
+    /// <returns>The ranked page.</returns>
+    public IReadOnlyList<SearchResult> Search(
+        string query,
+        DateTimeOffset now,
+        SearchOptions? options,
+        TPayload payload) =>
+        Search(query, options, payload, payloadSupplied: true, now);
 
     private IReadOnlyList<SearchResult> Search(
         string query,
         SearchOptions? options,
         TPayload payload,
-        bool payloadSupplied)
+        bool payloadSupplied,
+        DateTimeOffset? now)
     {
         ArgumentNullException.ThrowIfNull(query);
 
@@ -227,6 +260,7 @@ public sealed class FeedbackAwareTextSearchEngine<TPayload> : IContextualSearchE
         }
 
         var histories = _historiesFor(payload);
+        EnsureInstantWhenDecaying(histories, now);
 
         // With a candidate pool the page is cut after the boost, so the inner engine must not
         // apply Offset or MinimumScore: a boosted document can enter the page from the skipped
@@ -293,7 +327,9 @@ public sealed class FeedbackAwareTextSearchEngine<TPayload> : IContextualSearchE
                 if (history is null || history.Count == 0 || weight == 0)
                     continue;
 
-                var scores = history.GetFuzzyAssociationScores(query, _minSimilarity, pageIds);
+                var scores = now is { } instant
+                    ? history.GetFuzzyAssociationScores(query, instant, _minSimilarity, pageIds)
+                    : history.GetFuzzyAssociationScores(query, _minSimilarity, pageIds);
 
                 foreach (var kvp in scores)
                 {
@@ -371,6 +407,8 @@ public sealed class FeedbackAwareTextSearchEngine<TPayload> : IContextualSearchE
         if (histories is null || histories.Count == 0)
             return false;
 
+        EnsureInstantWhenDecaying(histories, now: null);
+
         foreach (var (history, _) in histories)
             history?.Record(query, documentId);
 
@@ -388,10 +426,76 @@ public sealed class FeedbackAwareTextSearchEngine<TPayload> : IContextualSearchE
         if (histories is null || histories.Count == 0)
             return false;
 
+        EnsureInstantWhenDecaying(histories, now: null);
+
         foreach (var (history, _) in histories)
             history?.Record(query, documentId, reward);
 
         return true;
+    }
+
+    /// <summary>
+    /// Records that the payload's owner chose <paramref name="documentId"/> for
+    /// <paramref name="query"/> at <paramref name="at"/>. A non-decaying history ignores the
+    /// instant.
+    /// </summary>
+    /// <param name="payload">The caller's request-scoped context.</param>
+    /// <param name="query">The query that was answered.</param>
+    /// <param name="documentId">The chosen document.</param>
+    /// <param name="at">The instant the choice happened.</param>
+    /// <returns><c>false</c> when the selector mapped this payload to no history.</returns>
+    public bool Learn(TPayload payload, string query, string documentId, DateTimeOffset at)
+    {
+        var histories = _historiesFor(payload);
+
+        if (histories is null || histories.Count == 0)
+            return false;
+
+        foreach (var (history, _) in histories)
+            history?.Record(query, documentId, at);
+
+        return true;
+    }
+
+    /// <summary>
+    /// Records that the payload's owner chose <paramref name="documentId"/> for
+    /// <paramref name="query"/> at <paramref name="at"/> with an explicit reward.
+    /// </summary>
+    /// <param name="payload">The caller's request-scoped context.</param>
+    /// <param name="query">The query that was answered.</param>
+    /// <param name="documentId">The chosen document.</param>
+    /// <param name="reward">The finite reward to add; negative records a rejection.</param>
+    /// <param name="at">The instant the choice happened.</param>
+    /// <returns><c>false</c> when the selector mapped this payload to no history.</returns>
+    public bool Learn(TPayload payload, string query, string documentId, double reward, DateTimeOffset at)
+    {
+        var histories = _historiesFor(payload);
+
+        if (histories is null || histories.Count == 0)
+            return false;
+
+        foreach (var (history, _) in histories)
+            history?.Record(query, documentId, reward, at);
+
+        return true;
+    }
+
+    internal static void EnsureInstantWhenDecaying(
+        IReadOnlyList<(QueryFeedbackHistory History, double Weight)>? histories,
+        DateTimeOffset? now)
+    {
+        if (now is not null || histories is null)
+            return;
+
+        foreach (var (history, _) in histories)
+        {
+            if (history?.DecayPolicy is not null)
+            {
+                throw new InvalidOperationException(
+                    "This FeedbackAwareTextSearchEngine consults a decaying QueryFeedbackHistory, which needs " +
+                    "the evaluation instant: use the Search/Learn overload that takes a DateTimeOffset.");
+            }
+        }
     }
 
     /// <inheritdoc />

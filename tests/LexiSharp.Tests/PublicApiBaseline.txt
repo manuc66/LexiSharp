@@ -3878,7 +3878,7 @@ T|LexiSharp.Ranking.FeedbackBoostMode|enum||System.IComparable,System.IConvertib
 T|LexiSharp.Ranking.NdcgGain|enum||System.IComparable,System.IConvertible,System.IFormattable,System.ISpanFormattable
 T|LexiSharp.Ranking.ProximityMode|enum||System.IComparable,System.IConvertible,System.IFormattable,System.ISpanFormattable
 T|LexiSharp.Ranking.ProximityReranker|class||LexiSharp.Core.IReranker
-T|LexiSharp.Ranking.QueryFeedbackHistory|class||
+T|LexiSharp.Ranking.QueryFeedbackHistory|class||System.IDisposable
 T|LexiSharp.Ranking.QueryLikelihoodScorer|class||LexiSharp.Core.IScoreExplainer,LexiSharp.Core.ITermOverlapScorer,LexiSharp.Core.ITextScorer
 T|LexiSharp.Ranking.QueryTermWeighting|enum||System.IComparable,System.IConvertible,System.IFormattable,System.ISpanFormattable
 T|LexiSharp.Ranking.RankedTextSearchEngine|class||LexiSharp.Core.IExplainableSearchEngine,LexiSharp.Core.IFacetedSearchEngine,LexiSharp.Core.IQueryCostProbe,LexiSharp.Core.IQuerySyntaxSupport,LexiSharp.Core.IScoreBoundSearchEngine,LexiSharp.Core.ITextSearchEngine

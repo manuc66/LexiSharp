@@ -1,3 +1,4 @@
+using LexiSharp.Adaptive;
 using LexiSharp.Core;
 using LexiSharp.Ranking;
 using Xunit;
@@ -210,6 +211,85 @@ public class FeedbackAwareTextSearchEngineTests
             () => new FeedbackAwareTextSearchEngine(engine, history, candidatePool: -1));
         Assert.Throws<ArgumentOutOfRangeException>(
             () => new FeedbackAwareTextSearchEngine(engine, history, boostMode: (FeedbackBoostMode)99));
+    }
+
+    [Fact]
+    public void DecayingHistory_TimestampedLearnAndSearch_ProjectsToNow()
+    {
+        var t0 = new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero);
+        var halfLife = TimeSpan.FromDays(10);
+        var history = new QueryFeedbackHistory(
+            tokenizer: null,
+            new RecencyPolicy(halfLife, TimeSpan.FromDays(365)));
+
+        var inner = new PagedEngine(("doc-1", 100), ("doc-2", 50));
+        var engine = new FeedbackAwareTextSearchEngine(
+            inner, history, maxBoost: 120, minSimilarity: 0.1);
+
+        engine.Learn("test query about invoices", "doc-2", t0);
+
+        // Fresh click strength 0.5 x maxBoost 120 = 60: doc-2 overtakes doc-1's 100.
+        var fresh = engine.Search("test query about invoices", t0, new SearchOptions(Limit: 2));
+        Assert.Equal("doc-2", fresh[0].DocumentId);
+        Assert.Equal(110, fresh[0].Score);
+
+        // Three half-lives later the same click is too weak to overtake.
+        var aged = engine.Search("test query about invoices", t0 + (halfLife * 3));
+        Assert.Equal("doc-1", aged[0].DocumentId);
+        Assert.True(aged.Single(r => r.DocumentId == "doc-2").Score < 60);
+    }
+
+    [Fact]
+    public void DecayingHistory_ExplicitRewardAndTimestamp_ReachesTheHistory()
+    {
+        var t0 = new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero);
+        var history = new QueryFeedbackHistory(
+            tokenizer: null,
+            new RecencyPolicy(TimeSpan.FromDays(10), TimeSpan.FromDays(365)));
+        var engine = new FeedbackAwareTextSearchEngine(new InMemoryTestEngine(), history);
+
+        engine.Learn("my query", "doc-1", 2.0, t0);
+
+        var pairs = history.SnapshotTimed();
+        Assert.Single(pairs);
+        Assert.Equal(2.0, pairs[0].Weight);
+        Assert.Equal(t0, pairs[0].At);
+    }
+
+    [Fact]
+    public void DecayingHistory_UntimedMembers_ThrowBeforeMutatingAnyChannel()
+    {
+        var history = new QueryFeedbackHistory(
+            tokenizer: null,
+            new RecencyPolicy(TimeSpan.FromDays(10), TimeSpan.FromDays(365)));
+        var plain = new QueryFeedbackHistory();
+        var engine = new FeedbackAwareTextSearchEngine(
+            new InMemoryTestEngine(),
+            new[] { (plain, 1.0), (history, 1.0) },
+            maxBoost: 5);
+
+        Assert.Throws<InvalidOperationException>(() => engine.Search("test query"));
+        Assert.Throws<InvalidOperationException>(() => engine.Learn("test query", "doc-1"));
+        Assert.Throws<InvalidOperationException>(() => engine.Learn("test query", "doc-1", 1.0));
+        Assert.Throws<InvalidOperationException>(() => engine.Learn("test query", "doc-1", 1));
+
+        // The non-decaying channel was validated before either channel was written.
+        Assert.Empty(plain.GetAssociations("test query"));
+    }
+
+    [Fact]
+    public void NonDecayingHistory_TimestampedMembers_IgnoreTheInstant()
+    {
+        var t0 = new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero);
+        var history = new QueryFeedbackHistory();
+        var engine = new FeedbackAwareTextSearchEngine(
+            new PagedEngine(("doc-1", 100), ("doc-2", 50)), history, maxBoost: 60);
+
+        engine.Learn("test query", "doc-2", t0.AddYears(-10));
+
+        var results = engine.Search("test query", t0.AddYears(10));
+        Assert.Equal("doc-2", results[0].DocumentId);
+        Assert.Equal(110, results[0].Score);
     }
 
     private sealed class InMemoryTestEngine : ITextSearchEngine

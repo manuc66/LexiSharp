@@ -1,3 +1,4 @@
+using LexiSharp.Adaptive;
 using LexiSharp.Core;
 using LexiSharp.Ranking;
 using Xunit;
@@ -203,6 +204,60 @@ public class ContextualFeedbackEngineTests
         Assert.Equal(
             list.OrderByDescending(a => a.Strength).Select(a => a.DocumentId),
             scores.OrderByDescending(kvp => kvp.Value).Select(kvp => kvp.Key));
+    }
+
+    [Fact]
+    public void DecayingHistory_TimestampedSearchAndLearn_UsePayloadAndNow()
+    {
+        var t0 = new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero);
+        var halfLife = TimeSpan.FromDays(10);
+        var anaHistory = new QueryFeedbackHistory(
+            tokenizer: null,
+            new RecencyPolicy(halfLife, TimeSpan.FromDays(365)));
+
+        var engine = new FeedbackAwareTextSearchEngine<Viewer>(
+            new FixedEngine(("a", 100), ("b", 99.9)),
+            viewer => viewer?.Id == "ana" ? anaHistory : null,
+            maxBoost: 100);
+
+        Assert.True(engine.Learn(new Viewer("ana"), "quarterly report", "b", 2.0, t0));
+
+        var fresh = engine.Search("quarterly report", t0, new SearchOptions(Limit: 2), new Viewer("ana"));
+        Assert.Equal("b", fresh[0].DocumentId);
+
+        var aged = engine.Search(
+            "quarterly report",
+            t0 + (halfLife * 12),
+            new SearchOptions(Limit: 2),
+            new Viewer("ana"));
+        Assert.Equal("a", aged[0].DocumentId);
+
+        Assert.Throws<InvalidOperationException>(() =>
+            engine.Search("quarterly report", null, new Viewer("ana")));
+        Assert.Throws<InvalidOperationException>(() =>
+            engine.Learn(new Viewer("ana"), "quarterly report", "b"));
+    }
+
+    [Fact]
+    public void DecayingHistory_NoPayloadTimestampedSearch_UsesNow()
+    {
+        var t0 = new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero);
+        var history = new QueryFeedbackHistory(
+            tokenizer: null,
+            new RecencyPolicy(TimeSpan.FromDays(10), TimeSpan.FromDays(365)));
+
+        var engine = new FeedbackAwareTextSearchEngine<Viewer>(
+            new FixedEngine(("a", 100), ("b", 99.9)),
+            _ => history,
+            maxBoost: 100);
+
+        Assert.True(engine.Learn(new Viewer("ana"), "quarterly report", "b", t0));
+
+        var fresh = engine.Search("quarterly report", t0);
+        Assert.Equal("b", fresh[0].DocumentId);
+
+        var aged = engine.Search("quarterly report", t0 + TimeSpan.FromDays(100));
+        Assert.Equal("a", aged[0].DocumentId);
     }
 
     [Fact]

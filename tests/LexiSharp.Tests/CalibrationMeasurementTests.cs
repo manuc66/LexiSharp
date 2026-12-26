@@ -1,4 +1,5 @@
 using System.Text.Json;
+using LexiSharp.Adaptive;
 using LexiSharp.Core;
 using LexiSharp.Eval;
 using LexiSharp.Expansion;
@@ -884,6 +885,164 @@ public class CalibrationMeasurementTests
     }
 
     /// <summary>
+    /// The decaying feedback mode on SciFact, over events with synthetic ages. Two measurements:
+    /// the repeated-query case at equal fresh boost (does recalibrating <c>maxBoost</c> reproduce
+    /// the historical mode?), and the case the mode exists for — ten old clicks on a wrong
+    /// document (180 days ago) against one fresh correction, where the historical additive history
+    /// still favors the stale document and decay is supposed to let the recent one win.
+    /// </summary>
+    [Fact]
+    public void FeedbackHistory_Decay_OnSciFact()
+    {
+        var data = TryLoadSciFact(_output);
+        if (data is null) return;
+        var (documents, queries, qrels) = data.Value;
+
+        var tokenizer = new Tokenizer();
+        var index = new InMemoryTextIndex(tokenizer);
+        index.Index(documents.Select(d =>
+            new SearchDocument(d.Id, string.IsNullOrEmpty(d.Title) ? d.Text : d.Title + " " + d.Text)));
+
+        var baseEngine = new RankedTextSearchEngine(index, new Bm25Scorer(1.5, 0.75), tokenizer);
+
+        var judged = queries.Where(query => qrels.ContainsKey(query.Id)).ToList();
+        int split = judged.Count / 2;
+        var test = judged.Skip(split).ToList();
+
+        double baseline = ComputeNdcg(baseEngine, test, qrels, 10);
+        var now = new DateTimeOffset(2026, 6, 1, 0, 0, 0, TimeSpan.Zero);
+        var oldAt = now.AddDays(-180);
+
+        // One fresh association per judged test query, read at the same instant. Decayed maxBoost
+        // 10 is the fresh strength 0.5 times 10, the historical mode's 1.0 times 5.
+        var immediate = new QueryFeedbackHistory(
+            tokenizer,
+            new RecencyPolicy(TimeSpan.FromDays(30), TimeSpan.FromDays(3650)));
+        int immediateCount = 0;
+
+        foreach (var (qid, qtext) in test)
+        {
+            string? chosen = LowestRankedRelevant(baseEngine, qtext, qrels[qid]);
+
+            if (chosen is null) continue;
+
+            immediate.Record(qtext, chosen, 1.0, now);
+            immediateCount++;
+        }
+
+        var immediateEngine = new FeedbackAwareTextSearchEngine(
+            baseEngine, immediate, maxBoost: 10.0, minSimilarity: 0.3);
+        double immediateNdcg = ComputeNdcgAt(immediateEngine, test, qrels, 10, now);
+        _output.WriteLine(
+            $"base full test nDCG@10 = {baseline:F4}; fresh one-association per query "
+            + $"({immediateCount} recorded, decayed maxBoost 10): nDCG {immediateNdcg:F4} "
+            + $"({immediateNdcg - baseline:+0.0000;-0.0000})");
+
+        // The correction scenario: only queries whose base top-1 is wrong have a stale choice to
+        // correct. Old choice = ten clicks on that wrong top-1 180 days ago; fresh choice = one
+        // click on the lowest-ranked relevant document now.
+        var corrected = new List<(string Id, string Text)>();
+        var stale = new Dictionary<string, string>(StringComparer.Ordinal);
+        var fresh = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        foreach (var (qid, qtext) in test)
+        {
+            var top = baseEngine.Search(qtext, new SearchOptions(Limit: 1));
+
+            if (top.Count == 0 || qrels[qid].Contains(top[0].DocumentId))
+                continue;
+
+            string? chosen = LowestRankedRelevant(baseEngine, qtext, qrels[qid]);
+
+            if (chosen is null) continue;
+
+            corrected.Add((qid, qtext));
+            stale[qid] = top[0].DocumentId;
+            fresh[qid] = chosen;
+        }
+
+        if (corrected.Count == 0)
+        {
+            _output.WriteLine("No test query has a wrong base top-1; the correction scenario is empty.");
+            return;
+        }
+
+        double subsetBaseline = ComputeNdcg(baseEngine, corrected, qrels, 10);
+        _output.WriteLine(
+            $"Correction subset: {corrected.Count}/{test.Count} test queries with a wrong base top-1; "
+            + $"base nDCG@10 = {subsetBaseline:F4}");
+
+        var plainHistory = new QueryFeedbackHistory(tokenizer);
+
+        foreach (var (qid, qtext) in corrected)
+        {
+            for (int i = 0; i < 10; i++)
+                plainHistory.Record(qtext, stale[qid]);
+
+            plainHistory.Record(qtext, fresh[qid]);
+        }
+
+        var plainEngine = new FeedbackAwareTextSearchEngine(
+            baseEngine, plainHistory, maxBoost: 5.0, minSimilarity: 0.3);
+        double plainNdcg = ComputeNdcg(plainEngine, corrected, qrels, 10);
+        double plainFullNdcg = ComputeNdcg(plainEngine, test, qrels, 10);
+        var (plainImp, plainReg) = Compare(baseEngine, plainEngine, corrected, qrels, 10);
+        _output.WriteLine(
+            $"  undecayed (10 stale @ -180d, 1 fresh @ now), maxBoost 5: subset nDCG {plainNdcg:F4} "
+            + $"({plainNdcg - subsetBaseline:+0.0000;-0.0000}), +{plainImp} / -{plainReg}; "
+            + $"full test nDCG {plainFullNdcg:F4} ({plainFullNdcg - baseline:+0.0000;-0.0000})");
+
+        foreach (int days in new[] { 7, 30, 90, 365 })
+        {
+            var halfLife = TimeSpan.FromDays(days);
+            var history = new QueryFeedbackHistory(
+                tokenizer,
+                new RecencyPolicy(halfLife, TimeSpan.FromDays(3650)));
+
+            foreach (var (qid, qtext) in corrected)
+            {
+                for (int i = 0; i < 10; i++)
+                    history.Record(qtext, stale[qid], 1.0, oldAt);
+
+                history.Record(qtext, fresh[qid], 1.0, now);
+            }
+
+            var engine = new FeedbackAwareTextSearchEngine(
+                baseEngine, history, maxBoost: 10.0, minSimilarity: 0.3);
+            double ndcg = ComputeNdcgAt(engine, corrected, qrels, 10, now);
+            var (improvements, regressions) = CompareAt(baseEngine, engine, corrected, qrels, 10, now);
+            double fullNdcg = ComputeNdcgAt(engine, test, qrels, 10, now);
+
+            _output.WriteLine(
+                $"  decayed H={days,3}d, maxBoost 10: subset nDCG {ndcg:F4} "
+                + $"({ndcg - subsetBaseline:+0.0000;-0.0000}), +{improvements} / -{regressions}; "
+                + $"full test nDCG {fullNdcg:F4} ({fullNdcg - baseline:+0.0000;-0.0000})");
+        }
+
+        // Control: same decayed policy and scale, but both batches recorded at the same instant.
+        var sameTime = new QueryFeedbackHistory(
+            tokenizer,
+            new RecencyPolicy(TimeSpan.FromDays(30), TimeSpan.FromDays(3650)));
+
+        foreach (var (qid, qtext) in corrected)
+        {
+            for (int i = 0; i < 10; i++)
+                sameTime.Record(qtext, stale[qid], 1.0, now);
+
+            sameTime.Record(qtext, fresh[qid], 1.0, now);
+        }
+
+        var sameTimeEngine = new FeedbackAwareTextSearchEngine(
+            baseEngine, sameTime, maxBoost: 10.0, minSimilarity: 0.3);
+        double sameTimeNdcg = ComputeNdcgAt(sameTimeEngine, corrected, qrels, 10, now);
+        double sameTimeFullNdcg = ComputeNdcgAt(sameTimeEngine, test, qrels, 10, now);
+        _output.WriteLine(
+            $"  control decayed H= 30d, no age gap: subset nDCG {sameTimeNdcg:F4} "
+            + $"({sameTimeNdcg - subsetBaseline:+0.0000;-0.0000}); full test nDCG {sameTimeFullNdcg:F4} "
+            + $"({sameTimeFullNdcg - baseline:+0.0000;-0.0000})");
+    }
+
+    /// <summary>
     /// The relevant document the base engine ranks lowest — the one a click would have to correct.
     /// </summary>
     private static string? LowestRankedRelevant(RankedTextSearchEngine engine, string query, HashSet<string> relevant)
@@ -1159,6 +1318,60 @@ public class CalibrationMeasurementTests
             n++;
         }
         _output.WriteLine($"{label}: nDCG@10 = {ndcg / n:F4}, Improvements = {improvements}, Regressions = {regressions} (of {n})");
+    }
+
+    /// <summary>nDCG@k for a decaying feedback engine evaluated at a supplied instant.</summary>
+    private static double ComputeNdcgAt(
+        FeedbackAwareTextSearchEngine engine,
+        List<(string Id, string Text)> queries,
+        Dictionary<string, HashSet<string>> qrels,
+        int k,
+        DateTimeOffset now)
+    {
+        double sum = 0;
+        int n = 0;
+
+        foreach (var (qid, qtext) in queries)
+        {
+            var results = engine.Search(qtext, now, new SearchOptions(Limit: k))
+                .Select(r => r.DocumentId)
+                .ToList();
+
+            sum += NdcgForQuery(results, qrels[qid], k);
+            n++;
+        }
+
+        return n > 0 ? sum / n : 0;
+    }
+
+    /// <summary>Improved / regressed queries for a decaying feedback engine evaluated at <paramref name="now"/>.</summary>
+    private static (int Improvements, int Regressions) CompareAt(
+        ITextSearchEngine baseline,
+        FeedbackAwareTextSearchEngine candidate,
+        List<(string Id, string Text)> queries,
+        Dictionary<string, HashSet<string>> qrels,
+        int k,
+        DateTimeOffset now)
+    {
+        int improvements = 0, regressions = 0;
+
+        foreach (var (qid, qtext) in queries)
+        {
+            var baseResults = baseline.Search(qtext, new SearchOptions(Limit: k))
+                .Select(r => r.DocumentId)
+                .ToList();
+            var candidateResults = candidate.Search(qtext, now, new SearchOptions(Limit: k))
+                .Select(r => r.DocumentId)
+                .ToList();
+
+            double baseQuery = NdcgForQuery(baseResults, qrels[qid], k);
+            double candidateQuery = NdcgForQuery(candidateResults, qrels[qid], k);
+
+            if (candidateQuery > baseQuery + 1e-9) improvements++;
+            if (candidateQuery < baseQuery - 1e-9) regressions++;
+        }
+
+        return (improvements, regressions);
     }
 
     private static double ComputeNdcg(ITextSearchEngine engine, List<(string Id, string Text)> queries,

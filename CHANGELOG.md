@@ -2,6 +2,31 @@
 
 ### Added
 
+- **Opt-in per-choice exponential decay in `QueryFeedbackHistory`.** Constructing the history with
+  a `RecencyPolicy` gives every `(query, document)` pair its own `(mass, last_at)` clock:
+  `Record(query, documentId, reward, at)` decays the signed reward mass from the pair's previous
+  instant, adds the reward, and a read with `now` exposes the bounded strength
+  `sign(x)(1 - 2^-|x|)` in `[-1, 1]`. The 0…1 max-normalized mode is the default and is
+  unchanged; in the decaying mode there is no per-query max division, so old queries and old
+  single-document choices actually fade, including in `GetFuzzyAssociationScores`. Timestamps are
+  caller-supplied (`Record`, `Seed`, `GetAssociations`, `GetFuzzyAssociations`,
+  `GetFuzzyAssociationScores`), untimed members throw on a decaying history, and
+  `SnapshotTimed`/`RestoreTimed` persist the instants (`Restore(entries, at)` adopts an old
+  untimed snapshot at one instant). Both feedback decorators now carry the instant through
+  `Search(query, now, ...)` and `Learn(query, documentId, at)` (payload overloads on
+  `FeedbackAwareTextSearchEngine<TPayload>`) and reject untimed calls on a decaying history before
+  touching any channel. `QueryFeedbackHistory` is thread-safe (concurrent readers, exclusive
+  writers, detached snapshots) and implements `IDisposable` to release its lock. A fresh click
+  reads `0.5` instead of the historical `1.0`, so recalibrate
+  `maxBoost` for the engine. On SciFact, a fresh one-association-per-query decayed history at
+  `maxBoost: 10` reproduces the historical `0.6891`; in a synthetic-age correction scenario (ten
+  wrong clicks 180 days old vs one fresh correct click) decayed `H = 30d` reads 0.3753 on the
+  73-query subset against 0.2668 undecayed and 0.2550 base, with the detail table and limits in
+  `docs/ranking.md`. Integration tests cover per-pair clocks, signed decay, `maxAge`, fuzzy
+  absolute strengths, ordering, snapshot round-trip, engine timestamp wiring and the unchanged
+  default path (`tests/LexiSharp.Tests/QueryFeedbackHistoryDecayTests.cs`,
+  `CalibrationMeasurementTests.FeedbackHistory_Decay_OnSciFact`).
+
 - **Frozen Linear baseline record** (`docs/linear-baseline-freeze.md`, tag
   `linear-baseline-freeze-2026-12-25`): pins implementation commit `41ee7ca`, `LinearClassifier`
   defaults and preprocessing (Epochs 20, lr 0.1, L2 1e-4, min document frequency 2, seed 7,

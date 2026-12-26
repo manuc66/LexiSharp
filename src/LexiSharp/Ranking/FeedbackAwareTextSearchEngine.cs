@@ -158,11 +158,29 @@ public sealed class FeedbackAwareTextSearchEngine : ITextSearchEngine, IQueryCos
         _inner.Search(query, options, cancellationToken);
 
     /// <summary>
+    /// Searches at <paramref name="now"/>, the instant a decaying feedback history is projected
+    /// to. A non-decaying history ignores it.
+    /// </summary>
+    /// <param name="query">The query to search.</param>
+    /// <param name="now">The instant the feedback strengths are evaluated at.</param>
+    /// <param name="options">The search options; null uses <see cref="SearchOptions.Default"/>.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>The ranked page.</returns>
+    public IReadOnlyList<SearchResult> Search(
+        string query,
+        DateTimeOffset now,
+        SearchOptions? options = null,
+        CancellationToken cancellationToken = default) =>
+        _inner.Search(query, now, options, cancellationToken);
+
+    /// <summary>
     /// Records that <paramref name="documentId"/> was chosen for <paramref name="query"/>, so a
     /// future similar query boosts it.
     /// </summary>
     public void Learn(string query, string documentId)
     {
+        FeedbackAwareTextSearchEngine<Unit>.EnsureInstantWhenDecaying(_histories, now: null);
+
         foreach (var (history, _) in _histories)
             history.Record(query, documentId);
     }
@@ -174,6 +192,8 @@ public sealed class FeedbackAwareTextSearchEngine : ITextSearchEngine, IQueryCos
     /// </summary>
     public void Learn(string query, string documentId, double reward)
     {
+        FeedbackAwareTextSearchEngine<Unit>.EnsureInstantWhenDecaying(_histories, now: null);
+
         foreach (var (history, _) in _histories)
             history.Record(query, documentId, reward);
     }
@@ -188,7 +208,54 @@ public sealed class FeedbackAwareTextSearchEngine : ITextSearchEngine, IQueryCos
         if (historyIndex < 0 || historyIndex >= _histories.Count)
             throw new ArgumentOutOfRangeException(nameof(historyIndex));
 
+        var single = new[] { _histories[historyIndex] };
+        FeedbackAwareTextSearchEngine<Unit>.EnsureInstantWhenDecaying(single, now: null);
         _histories[historyIndex].History.Record(query, documentId, reward);
+    }
+
+    /// <summary>
+    /// Records that <paramref name="documentId"/> was chosen for <paramref name="query"/> at
+    /// <paramref name="at"/>. A non-decaying history ignores the instant.
+    /// </summary>
+    /// <param name="query">The query that was answered.</param>
+    /// <param name="documentId">The chosen document.</param>
+    /// <param name="at">The instant the choice happened.</param>
+    public void Learn(string query, string documentId, DateTimeOffset at)
+    {
+        foreach (var (history, _) in _histories)
+            history.Record(query, documentId, at);
+    }
+
+    /// <summary>
+    /// Records that <paramref name="documentId"/> was chosen for <paramref name="query"/> at
+    /// <paramref name="at"/> with an explicit reward. A non-decaying history ignores the instant.
+    /// </summary>
+    /// <param name="query">The query that was answered.</param>
+    /// <param name="documentId">The chosen document.</param>
+    /// <param name="reward">The finite reward to add; negative records a rejection.</param>
+    /// <param name="at">The instant the choice happened.</param>
+    public void Learn(string query, string documentId, double reward, DateTimeOffset at)
+    {
+        foreach (var (history, _) in _histories)
+            history.Record(query, documentId, reward, at);
+    }
+
+    /// <summary>
+    /// Records a timestamped choice against a single channel, identified by its index in
+    /// <see cref="Histories"/>.
+    /// </summary>
+    /// <param name="query">The query that was answered.</param>
+    /// <param name="documentId">The chosen document.</param>
+    /// <param name="historyIndex">The channel index in <see cref="Histories"/>.</param>
+    /// <param name="reward">The finite reward to add.</param>
+    /// <param name="at">The instant the choice happened.</param>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="historyIndex"/> is out of range.</exception>
+    public void Learn(string query, string documentId, int historyIndex, double reward, DateTimeOffset at)
+    {
+        if (historyIndex < 0 || historyIndex >= _histories.Count)
+            throw new ArgumentOutOfRangeException(nameof(historyIndex));
+
+        _histories[historyIndex].History.Record(query, documentId, reward, at);
     }
 
     /// <inheritdoc />

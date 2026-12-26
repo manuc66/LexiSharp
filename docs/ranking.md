@@ -755,6 +755,65 @@ this compose with a boosted or hybrid engine rather than replace one.
 `Snapshot` and `Restore` persist the history with its counters intact — a query answered five
 times is stored as five, not as one.
 
+### Recency: each choice decays on its own clock
+
+The default history keeps every click forever, normalized by the strongest document under the
+query. To let old choices fade, construct it with a `RecencyPolicy`:
+
+```csharp
+using LexiSharp.Adaptive;
+using LexiSharp.Ranking;
+
+var history = new QueryFeedbackHistory(
+    tokenizer: null,
+    new RecencyPolicy(
+        halfLife: TimeSpan.FromDays(30),
+        maxAge: TimeSpan.FromDays(365)));
+
+// Each interaction carries the instant it happened.
+history.Record("quarterly report", "doc-1", reward: 1.0, at: observedAt);
+
+// Each read carries the instant to evaluate at.
+var associations = history.GetAssociations("quarterly report", now);
+```
+
+Every `(query, document)` pair owns `(x, last_at)`: a signed accumulated reward already decayed to
+its own `last_at`. `Record(..., at)` decays `x` by `2^(-(at - last_at) / halfLife)`, adds the
+reward (negative is still a rejection), and advances `last_at`; adding another document to the same
+query does not refresh it. A read projects `x` to `now` and exposes
+
+`Strength = sign(x) · (1 - 2^-|x|)`
+
+in `[-1, 1]`. There is **no** per-query max division in this mode: a query never used for months
+actually loses its strength, including a query with only one document, and the same holds in
+`GetFuzzyAssociationScores`, where old associations compete on absolute strength with fresh ones.
+`MaxAge` expires each pair on its own clock.
+
+The price is an explicit scale: one fresh click is `0.5`, two are `0.75`, and a half-life of
+silence halves the mass (not the already-saturated strength). Tune `maxBoost` for that scale if you
+drive the engine with it. The mode is opt-in; the constructor without a policy keeps the historical
+additive, max-normalized `Strength` unchanged.
+
+Instants are caller-supplied, not read from a hidden clock. For a given pair, `at` must not run
+backwards (`ArgumentOutOfRangeException`); a read before that pair's last observation sees its mass
+at the last observation rather than amplifying it. Untimed members (`Record(query, doc)`,
+`GetAssociations(query)`, fuzzy reads without `now`, `Snapshot()`, `Restore(entries)`) throw on a
+decaying history. Use `SnapshotTimed()` / `RestoreTimed(entries)` to persist the masses and their
+instants; `Restore(entries, at)` adopts an old untimed snapshot at a single chosen instant. The
+`Seed` overloads also accept instants.
+
+`FeedbackAwareTextSearchEngine` carries the instant through `Search(query, now, ...)` and the
+`Learn(query, documentId, at)` overloads (with reward and single-channel variants);
+`FeedbackAwareTextSearchEngine<TPayload>` takes `Search(query, now, options, payload)` and
+`Learn(payload, query, documentId, at)`. A non-decaying history ignores the instant, so the same
+call site serves both modes. Calling an untimed member while any selected history decays throws
+`InvalidOperationException` before mutating any channel.
+
+`QueryFeedbackHistory` is thread-safe: reads take a shared lock and may run concurrently, while
+`Record`, `Seed`, `Forget` and `Restore` take the exclusive writer lock. `Snapshot` returns
+detached dictionaries, so a caller can serialise it after the lock is released; `SnapshotTimed`
+already returns copied tuples. The history implements `IDisposable` to release its lock.
+
 ### When the history belongs to a user
 
 One history per engine is the right shape when the history is about the corpus — a set of canonical
@@ -827,6 +886,36 @@ The limits are the measurement's: one corpus, one scorer configuration, binary r
 that are judged-relevant documents rather than real clicks (which are sometimes wrong), and a
 file-order split. The `CalibrationMeasurementTests.FeedbackHistory_Associations_OnSciFact` test
 reproduces the table with `dotnet test --filter`.
+
+#### Decaying feedback, measured
+
+The corpus has no timestamps, so this measurement assigns synthetic ages to test the mechanism,
+not to claim a field result. On SciFact, same BM25 index and held-out 150 queries:
+
+- **Scale calibration.** One fresh association per test query, read at the same instant, with a
+  decayed `halfLife: 30d` and `maxBoost: 10` reads **0.6891** — identical to the historical mode's
+  `0.6891` at `maxBoost: 5`, because a fresh decayed click has strength 0.5 instead of 1.0.
+- **Stale versus fresh.** The 73/150 held-out queries whose base top-1 is wrong get ten unit
+  clicks on that wrong document 180 days before `now`, then one unit click on the lowest-ranked
+  relevant document at `now`. Base nDCG@10 on that subset is **0.2550**; full test is **0.6297**.
+
+| history mode | subset nDCG@10 | Δ subset | improved / worse | full nDCG@10 | Δ full |
+|---|---:|---:|---:|---:|---:|
+| undecayed, `maxBoost: 5` | 0.2668 | +0.0118 | +8 / -0 | 0.6354 | +0.0058 |
+| decayed, `H = 7d`, `maxBoost: 10` | 0.3753 | +0.1203 | +28 / -0 | 0.6882 | +0.0586 |
+| decayed, `H = 30d`, `maxBoost: 10` | 0.3753 | +0.1203 | +28 / -0 | 0.6882 | +0.0586 |
+| decayed, `H = 90d`, `maxBoost: 10` | 0.2944 | +0.0394 | +19 / -0 | 0.6488 | +0.0192 |
+| decayed, `H = 365d`, `maxBoost: 10` | 0.2944 | +0.0394 | +19 / -0 | 0.6488 | +0.0192 |
+| control: `H = 30d`, no age gap | 0.2944 | +0.0394 | +19 / -0 | 0.6488 | +0.0192 |
+
+With a half-life shorter than the gap (7d or 30d) the stale mass is weak enough that the fresh
+correction wins; at 90d or 365d the ten old clicks 180 days later still outweigh one fresh click,
+so the gain falls back. The control — same decaying policy and both batches recorded at `now` —
+matches the 90d row: the gain comes from the age gap, not from the saturation curve alone. The
+measurement is one corpus, synthetic ages, synthetic "wrong old choice" clicks, and a fixed
+`maxBoost` scale; it says the mechanism behaves as intended, not what a real click log would gain.
+`CalibrationMeasurementTests.FeedbackHistory_Decay_OnSciFact` reproduces it with
+`dotnet test --filter`.
 
 ## Boosting on the search, not only on the document
 
