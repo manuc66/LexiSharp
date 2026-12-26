@@ -70,6 +70,30 @@ public class ParentExpandingContextPackerTests
     }
 
     [Fact]
+    public void AZeroScoreChunkDoesNotSuppressALaterLiveChunkOfTheSameParent()
+    {
+        // The inner packer skips a hit scoring exactly 0 or non-finite as "not a match". Expanding
+        // such a hit must not claim its parent first, or the later valid chunk of the same parent is
+        // swallowed and the whole parent disappears from the packed context.
+        var packer = new ParentExpandingContextPacker(
+            new ContextPacker(),
+            _ => "the whole parent text");
+
+        PackedContext pack = packer.Pack(
+            [
+                ChunkHit("a.md#0", 0, "zero chunk", "a.md", 0, 10),
+                ChunkHit("a.md#1", double.NaN, "nan chunk", "a.md", 11, 9),
+                ChunkHit("a.md#2", 2, "live chunk", "a.md", 21, 10),
+            ],
+            new ContextPackOptions(Budget: 1000));
+
+        var item = Assert.Single(pack.Items);
+        Assert.Equal("a.md", item.DocumentId);
+        Assert.Equal("the whole parent text", item.Text);
+        Assert.Equal(2, item.Score);
+    }
+
+    [Fact]
     public void AResolverMiss_KeepsTheChunkAndItsSpan()
     {
         var packer = new ParentExpandingContextPacker(new ContextPacker(), _ => null);

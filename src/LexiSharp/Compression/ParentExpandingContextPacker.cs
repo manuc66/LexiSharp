@@ -69,6 +69,12 @@ public sealed class ParentExpandingContextPacker : IContextPacker
 
         foreach (SearchResult hit in rankedHits)
         {
+            // A hit the inner packer will reject as "not a match" (score 0 or non-finite) must not
+            // claim its parent first: otherwise a later valid chunk of the same parent is skipped by
+            // expandedParents and the whole parent disappears from the packed context.
+            if (!double.IsFinite(hit.Score) || hit.Score == 0)
+                continue;
+
             string sourceId = ChunkProvenance.SourceId(hit);
 
             if (expandedParents.Contains(sourceId))
