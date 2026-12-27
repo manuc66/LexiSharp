@@ -46,6 +46,9 @@ internal static class FusionOptimizerCommand
         int resamples = RetrievalBootstrap.DefaultResamples;
         double[]? weights = null;
         bool excludeQueryDocument = false;
+        double gateAlpha = 0.05;
+        double maxLatencyRatio = 1.10;
+        string? gateJsonPath = null;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -72,12 +75,22 @@ internal static class FusionOptimizerCommand
                 case "--exclude-query-doc":
                     excludeQueryDocument = true;
                     break;
+                case "--gate-alpha" when i + 1 < args.Length:
+                    gateAlpha = double.Parse(args[++i], CultureInfo.InvariantCulture);
+                    break;
+                case "--max-latency-ratio" when i + 1 < args.Length:
+                    maxLatencyRatio = double.Parse(args[++i], CultureInfo.InvariantCulture);
+                    break;
+                case "--gate-json" when i + 1 < args.Length:
+                    gateJsonPath = args[++i];
+                    break;
                 case "--help":
                 case "-h":
                     Console.WriteLine(
                         "usage: fusion-optimize [--dataset nfcorpus|scifact|arguana|fiqa] [--data DIR]\n"
                         + "                       [--limit N] [--folds N] [--weights w1,w2,...]\n"
-                        + "                       [--resamples N] [--exclude-query-doc]");
+                        + "                       [--resamples N] [--exclude-query-doc]\n"
+                        + "                       [--gate-alpha A] [--max-latency-ratio R] [--gate-json PATH]");
                     return 0;
                 default:
                     Console.Error.WriteLine($"Unknown argument '{args[i]}'.");
@@ -318,13 +331,29 @@ internal static class FusionOptimizerCommand
             row => row.Name,
             row => row.Name == BaselineName
                 ? PairedGate.Decide(row)
-                : PairedGate.DecideWithLatency(row, MeanLatency(ordered.First(result => result.Name == row.Name)), baseLatency),
+                : PairedGate.DecideWithLatency(
+                    row,
+                    MeanLatency(ordered.First(result => result.Name == row.Name)),
+                    baseLatency,
+                    gateAlpha,
+                    0.0,
+                    maxLatencyRatio),
             StringComparer.Ordinal);
         string[] accepted = [.. gate.Where(pair => pair.Key != BaselineName && pair.Value == GateDecision.Accept).Select(pair => pair.Key)];
         string[] rejected = [.. gate.Where(pair => pair.Key != BaselineName && pair.Value == GateDecision.Reject).Select(pair => pair.Key)];
         Console.WriteLine(
             $"Paired gate (Holm, alpha 0.05): accepted [{string.Join(", ", accepted)}], " +
             $"rejected [{string.Join(", ", rejected)}], rest inconclusive.");
+
+        if (gateJsonPath is not null)
+        {
+            var latencies = ordered
+                .Where(result => result.Name != BaselineName)
+                .ToDictionary(result => result.Name, MeanLatency, StringComparer.Ordinal);
+            File.WriteAllText(
+                gateJsonPath,
+                PairedGate.ToJson(rows, gateAlpha, 0.0, baseLatency, latencies, maxLatencyRatio));
+        }
 
         return 0;
     }

@@ -93,7 +93,10 @@ internal static class PairedGate
     public static string ToJson(
         IReadOnlyList<BootstrapRow> rows,
         double alpha = 0.05,
-        double minDelta = 0.0)
+        double minDelta = 0.0,
+        double baselineLatencyMilliseconds = 0,
+        IReadOnlyDictionary<string, double>? candidateLatencies = null,
+        double maxLatencyRatio = 1.10)
     {
         ArgumentNullException.ThrowIfNull(rows);
 
@@ -109,7 +112,10 @@ internal static class PairedGate
                 deltaLower = row.DeltaLower,
                 deltaUpper = row.DeltaUpper,
                 adjustedP = row.AdjustedPValue,
-                decision = Decide(row, alpha, minDelta).ToString(),
+                decision = (candidateLatencies is not null
+                    && candidateLatencies.TryGetValue(row.Name, out double latency)
+                    ? DecideWithLatency(row, latency, baselineLatencyMilliseconds, alpha, minDelta, maxLatencyRatio)
+                    : Decide(row, alpha, minDelta)).ToString(),
             }).ToArray(),
         };
 
