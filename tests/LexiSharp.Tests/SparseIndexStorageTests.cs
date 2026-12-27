@@ -97,6 +97,18 @@ public class SparseIndexStorageTests
     }
 
     [Fact]
+    public void SingleByteMutationsAreRejectedAsInvalidData()
+    {
+        byte[] valid = SparseIndexStorage.Save(Entries());
+        for (int i = 0; i < valid.Length; i += Math.Max(1, valid.Length / 31))
+        {
+            byte[] mutated = valid.ToArray();
+            mutated[i] ^= 0x40;
+            Assert.Throws<InvalidDataException>(() => SparseIndexStorage.Load(mutated));
+        }
+    }
+
+    [Fact]
     public void SaveRejectsNonStorableEntriesAndDuplicateIds()
     {
         Assert.Throws<ArgumentException>(() => SparseIndexStorage.Save([new SparseIndexEntry(new SearchDocument("d", "t"), new Dictionary<string, float> { ["a"] = -1f })]));
