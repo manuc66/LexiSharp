@@ -436,10 +436,14 @@ public sealed class NaiveBayesClassifier
             string? bestTerm = null;
             double bestScore = double.NegativeInfinity;
 
-            // Candidate terms: those that appear in at least one document of this class.
-            foreach (var term in classDocTerms.Keys)
+            // Candidate terms: those that appear in at least one document of this class. Walk them
+            // in ordinal order rather than dictionary insertion order: the fallback best term and
+            // the selected set's iteration order (which the scoring loop sums over, so it decides
+            // floating-point rounding and exact-tie ranking) must not depend on whether the model
+            // was trained in one batch or learned document by document.
+            foreach (string term in classDocTerms.Keys.Order(StringComparer.Ordinal))
             {
-                int dfInClass = classDocTerms.TryGetValue(term, out int d) ? d : 0;
+                int dfInClass = classDocTerms[term];
                 if (dfInClass <= 0)
                     continue;
 
@@ -455,7 +459,9 @@ public sealed class NaiveBayesClassifier
 
                 double score = Math.Abs(Math.Log(pInClass / pInComplement));
 
-                if (score > bestScore)
+                if (score > bestScore
+                    || (score == bestScore && // NOSONAR:S1244 (tie-break on an exact score tie)
+                        (bestTerm is null || string.CompareOrdinal(term, bestTerm) < 0)))
                 {
                     bestScore = score;
                     bestTerm = term;

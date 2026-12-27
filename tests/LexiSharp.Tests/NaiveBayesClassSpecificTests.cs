@@ -96,6 +96,33 @@ public class NaiveBayesClassSpecificTests
         Assert.DoesNotContain("gamma", classifier.SelectedTerms("A"));
     }
 
+    // When no term clears the threshold, the fallback keeps the single best-scoring term. Terms
+    // that tie must pick by ordinal order, not by the order the dictionary happened to insert
+    // them, or learning the same corpus one document at a time selects a different term (and
+    // sums class scores in a different order) than a batch Train.
+    [Fact]
+    public void ClassSpecific_FallbackBestTerm_DoesNotDependOnLearningOrder()
+    {
+        var options = new NaiveBayesOptions { ClassSpecific = true, ClassSpecificThreshold = 100.0 };
+        var alpha = new SearchDocument("a1", "alpha", Category: "A");
+        var beta = new SearchDocument("a2", "beta", Category: "A");
+        var gamma = new SearchDocument("b1", "gamma", Category: "B");
+
+        var batch = new NaiveBayesClassifier(options: options);
+        batch.Train(new[] { alpha, beta, gamma });
+
+        var incremental = new NaiveBayesClassifier(options: options);
+        incremental.Learn(beta);
+        incremental.Learn(alpha);
+        incremental.Learn(gamma);
+
+        Assert.Equal(new[] { "alpha" }, batch.SelectedTerms("A"));
+        Assert.Equal(new[] { "alpha" }, incremental.SelectedTerms("A"));
+        Assert.Equal(
+            batch.Predict("alpha beta", limit: 5).Select(r => (r.Category, r.Probability)),
+            incremental.Predict("alpha beta", limit: 5).Select(r => (r.Category, r.Probability)));
+    }
+
     [Fact]
     public void ClassSpecific_ThresholdZero_KeepsAllTerms()
     {
