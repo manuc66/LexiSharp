@@ -16,6 +16,7 @@ internal static class FilterSelectivityLane
     {
         int documents = args.Length > 0 && int.TryParse(args[0], CultureInfo.InvariantCulture, out int n) ? n : 5000;
         int queries = args.Length > 1 && int.TryParse(args[1], CultureInfo.InvariantCulture, out int q) ? q : 100;
+        bool segment = args.Length > 2 && string.Equals(args[2], "segment", StringComparison.OrdinalIgnoreCase);
         var random = new Random(20261227);
         var docs = new List<SearchDocument>(documents);
 
@@ -28,8 +29,10 @@ internal static class FilterSelectivityLane
             }));
         }
 
-        var engine = new RankedTextSearchEngine(new InMemoryTextIndex(), new Bm25Scorer());
-        engine.Index(docs);
+        var memory = new InMemoryTextIndex();
+        memory.Index(docs);
+        IReadOnlyTextIndex index = segment ? new SegmentTextIndex(SegmentWriter.Write(memory)) : memory;
+        var engine = new RankedTextSearchEngine(index, new Bm25Scorer());
         var queryTexts = Enumerable.Range(0, queries)
             .Select(_ => string.Join(' ', Enumerable.Range(0, 8).Select(__ => $"t{random.Next(1000)}")))
             .ToList();
@@ -64,7 +67,7 @@ internal static class FilterSelectivityLane
 
             microseconds.Sort();
             Console.WriteLine(
-                $"filter-selectivity {label,-10} p50 {microseconds[microseconds.Count / 2],8:0.0} µs " +
+                $"filter-selectivity {(segment ? "segment" : "memory"),-7} {label,-10} p50 {microseconds[microseconds.Count / 2],8:0.0} µs " +
                 $"p95 {microseconds[(int)(microseconds.Count * 0.95)],8:0.0} µs");
         }
     }

@@ -2631,12 +2631,16 @@ p50 in µs:
 | 1 % | 204.6 | 196.8 |
 | 0.1 % | 183.8 | 173.9 |
 
-Verdict: on this small-document in-memory corpus the filter predicate itself dominates the cost
-(about 450 µs at 100 %) and the no-filter rows move with host noise; the sweep does **not** show a
-clear latency win from skipping in-memory postings at 1 %, only reduced rejected posting work and
-segment decode avoidance measured elsewhere. The pushdown is kept for correctness-preserving
-capability and future selective/segment workloads; the lane can be re-run with
-`dotnet run --project bench/LexiSharp.Benchmarks -c Release -- filter-selectivity`.
+The same lane in `segment` mode (`... -- filter-selectivity 5000 100 segment`) exposes the case the
+in-memory snapshot hides: reading a segment needs document decoding for gates. p50 before → after:
+no filter 431.1 → 430.4 µs, 100 % 2,561.6 → **1,748.5**, 10 % 1,079.7 → **973.8**, 1 % 898.2 →
+876.5, 0.1 % 867.8 → **499.6**.
+
+Verdict: the in-memory contender is dominated by the filter predicate (~450 µs at 100 %) and its
+no-filter rows move with host noise; the segment sweep shows a real reduction at high selectivity
+(100 %/10 %) and at 0.1 % (fewer document decodes), no net loss, and unchanged no-filter latency.
+The pushdown is kept with the fallback for implementations that cannot push; reproduce with
+`dotnet run --project bench/LexiSharp.Benchmarks -c Release -- filter-selectivity` (append `segment`).
 
 ## Sparse engine lane (`sparse-engine`): where a learned-sparse query spends its time
 
