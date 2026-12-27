@@ -1505,6 +1505,23 @@ the 16-bit score budget, whereas NFCorpus's 25-term queries (scores ~4,000) stay
 and match (0.3601 vs 0.3594). This is why the external nDCG check is quoted on NFCorpus and the
 SciFact figures above are the C# lane's own.
 
+### Replication — ArguAna
+
+SPLADE-v3 vectors (same encoder, truncate 256, top-256): 8,674 documents, 22,995 terms,
+2,144,638 postings (247.2/document), 1,406 queries (248 in-vocabulary terms per query on the
+300-query judged slice used for the lanes). `sparse-block` ceiling at 8/32/128 documents:
+insertion **69.9 / 3.9 / 0.0 %**, k-means cluster **66.3 / 4.0 / 0.0 %** (clustering does not help
+at 8 on this corpus). `sparse-bmp` sparse layout, cluster order, 300 judged queries: b=8 visits
+26.2 % of blocks, p50 **1.065 ms float / 1.026 ms uint8** against exhaustive **3.748 / 4.414 ms**,
+nDCG@10 0.3576 float / 0.3587 uint8, top-10 overlap 0.997 quantization, **0 mismatches**, 1.000
+float overlap; b=32 visits 93.8 % and is slower than exhaustive (4.5 / 4.4 ms), so only small
+blocks pay here. `sparse-planner` on 1,406 queries: posting fold p50 **0.798 ms**, bm8 **2.377 ms**,
+bm32 **2.704 ms**; the posting fold is the oracle winner on 1,404/1,406 queries. `SparseBlockMax
+SearchEngine` with `Auto` therefore chooses the posting fallback on b=8/32 (p50 **0.827 / 0.826 ms**
+against 0.730 ms for the dedicated `SparseTextSearchEngine`, **0 mismatches, maxΔscore 0**): the
+adaptive plan validates on a third real corpus, with ~13 % fallback overhead rather than a 3×
+block-max regression. `ciff2pisa` remains an external check (binary not installed locally).
+
 ## Public block-max engine (`sparse-block-max`): the shipped class on real vectors
 
 The lanes above measure prototypes and ceilings. `sparse-block-max` builds the public
