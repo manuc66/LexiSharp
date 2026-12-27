@@ -108,6 +108,36 @@ public class SparseIndexStorageTests
         }
     }
 
+    private sealed class EmptyProvider : ISparseEmbeddingProvider
+    {
+        public Task<IReadOnlyDictionary<string, float>> GetSparseEmbeddingAsync(
+            string text, EmbeddingUse use, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyDictionary<string, float>>(new Dictionary<string, float>());
+    }
+
+    [Fact]
+    public void EngineExportOrderedRoundtripsThroughLxspInInsertionOrder()
+    {
+        var entries = new List<SparseIndexEntry>
+        {
+            new(new SearchDocument("d2", "two"), new Dictionary<string, float> { ["b"] = 2f }),
+            new(new SearchDocument("d1", "one"), new Dictionary<string, float> { ["a"] = 1f }),
+            new(new SearchDocument("d2", "two replaced"), new Dictionary<string, float> { ["c"] = 3f }),
+        };
+        var engine = new SparseTextSearchEngine(new EmptyProvider());
+        engine.Import(entries);
+
+        var ordered = engine.ExportOrdered();
+        Assert.Equal(["d2", "d1"], ordered.Select(entry => entry.Document.Id));
+        Assert.Equal("two replaced", ordered[0].Document.Text);
+
+        byte[] bytes = SparseIndexStorage.Save(ordered);
+        var loaded = SparseIndexStorage.Load(bytes);
+        Assert.Equal(ordered.Select(e => e.Document.Id), loaded.Select(e => e.Document.Id));
+        Assert.Equal(3f, loaded[0].Weights["c"]);
+        Assert.Equal(1f, loaded[1].Weights["a"]);
+    }
+
     [Fact]
     public void SaveRejectsNonStorableEntriesAndDuplicateIds()
     {
