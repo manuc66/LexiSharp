@@ -918,6 +918,7 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
         bool needsDocument = options.HasFilters
             || options.ExcludedDocumentIds is not null
             || facets is not null;
+        using OrdinalEligibility? eligibility = OrdinalEligibility.Rent(options, index);
 
         // Asked once per query rather than once per candidate: a plan whose finalisation is the
         // identity skips the call, which is 6.8 % of a head query when it runs per candidate.
@@ -935,11 +936,11 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
 
             // An empty filter list and no exclusions make PassesFilters answer without reading the
             // document, so the common case is the same answer with none of the resolution.
-            if (needsDocument)
+            if (eligibility is not null && !eligibility.IsEligible(candidate))
+                return;
+
+            if (facets is not null)
             {
-                // The accumulator hands out ordinals for the candidates it has just scored, so the
-                // index resolves every one of them. A null here is a broken candidate set, and naming
-                // it beats a dereference on the result path.
                 var document = index.DocumentAt(candidate)
                     ?? throw new InvalidOperationException(
                         $"the accumulator produced candidate {candidate}, which the index cannot resolve");
@@ -947,7 +948,7 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
                 if (!options.PassesFilters(document))
                     return;
 
-                facets?.Count(document);
+                facets.Count(document);
             }
 
             top.Add(score, candidate, resolved: null, ordinal: ordinal);
@@ -1100,7 +1101,7 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
             // safe.
             if (spanIndex is ISpanPostingArrayIndex arrayIndex && ShouldUseCursorPass(spanIndex, reachable))
             {
-                var sink = new DocumentScoreSink(spanIndex, plan, options, facets, top, cancellationToken);
+                using var sink = new DocumentScoreSink(spanIndex, plan, options, facets, top, cancellationToken);
 
                 if (plan.TryScoreSpanDocuments(arrayIndex, terms, query, sink))
                     return (sink.Counts, scoreStarted);
@@ -1267,7 +1268,7 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
         // accumulator below is then the answer, unchanged.
         if (index is IPostingArrayIndex arrayIndex && ShouldUseCursorPass(index, reachableDocuments))
         {
-            var sink = new DocumentScoreSink(index, accumulating, options, facets, top, cancellationToken);
+            using var sink = new DocumentScoreSink(index, accumulating, options, facets, top, cancellationToken);
 
             if (accumulating.TryScoreDocuments(arrayIndex, sink))
                 return sink.Counts;
@@ -1361,11 +1362,12 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
         SearchOptions options,
         FacetCollector? facets,
         TopRankedWindow top,
-        CancellationToken cancellationToken) : IDocumentScoreSink
+        CancellationToken cancellationToken) : IDocumentScoreSink, IDisposable
     {
         private readonly bool _needsDocument = options.HasFilters
             || options.ExcludedDocumentIds is not null
             || facets is not null;
+        private readonly OrdinalEligibility? _eligibility = OrdinalEligibility.Rent(options, index);
 
         /// <summary>Documents that reached the window.</summary>
         public long Ordinal { get; private set; }
@@ -1387,7 +1389,10 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
             if (double.IsNaN(score) || double.IsInfinity(score) || score == 0 || score < options.MinimumScore)
                 return;
 
-            if (_needsDocument)
+            if (_eligibility is not null && !_eligibility.IsEligible(ordinal))
+                return;
+
+            if (facets is not null)
             {
                 var document = index.DocumentAt(ordinal)
                     ?? throw new InvalidOperationException(
@@ -1396,12 +1401,14 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
                 if (!options.PassesFilters(document))
                     return;
 
-                facets?.Count(document);
+                facets.Count(document);
             }
 
             top.Add(score, ordinal, resolved: null, ordinal: Ordinal);
             Ordinal++;
         }
+
+        public void Dispose() => _eligibility?.Dispose();
     }
 
     /// <summary>
