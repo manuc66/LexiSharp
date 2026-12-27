@@ -5,11 +5,15 @@ name: Mutation testing
 # cost is per mutant and each one replays the tests that cover it. A weekly run is the honest
 # cadence until the scope has been measured to fit.
 #
-# Four scopes, one config each, because they have different baselines and different owners:
-#   bm25        Ranking/Bm25Scorer.cs with the BM25 and RankedTextSearchEngine suites
-#   levenshtein Similarity/LevenshteinDistance.cs with the Levenshtein tests (examples + properties)
-#   drift       Adaptive/DriftMonitor.cs with the drift-monitor tests
-#   recency     Adaptive/RecencyPolicy.cs with the recency-policy tests
+# Scopes, one config each, because they have different baselines and different owners:
+#   bm25            Ranking/Bm25Scorer.cs with the BM25 and RankedTextSearchEngine suites
+#   levenshtein     Similarity/LevenshteinDistance.cs with the Levenshtein tests
+#   drift           Adaptive/DriftMonitor.cs with the drift-monitor tests
+#   recency         Adaptive/RecencyPolicy.cs with the recency-policy tests
+#   filters         FilterExpression/FilterString/QueryJson with the filter suites
+#   query-tools     suggestions, wildcards, regex and synonyms with their suites
+#   http-boundaries structured HTTP JSON endpoints and shared query models
+#   mcp-boundaries  MCP JSON argument parser with McpServerTests
 # Each was measured at under five minutes, so the matrix fits inside the hour. This is the ceiling:
 # a fifth scope adds wall time without adding signal, and the next useful step is a harness split
 # for the MessagePack loader, not another file.
@@ -77,6 +81,10 @@ jobs:
             config: stryker-config.filters.json
           - scope: query-tools
             config: stryker-config.query-tools.json
+          - scope: http-boundaries
+            config: stryker-config.http-boundaries.json
+          - scope: mcp-boundaries
+            config: stryker-config.mcp-boundaries.json
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 

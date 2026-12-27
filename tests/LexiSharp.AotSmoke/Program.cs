@@ -41,6 +41,20 @@ Check(hits.Count > 0 && hits[0].Document.Text.Length > 0, "core: the hit carries
 Check(engine.Search("cuisine").Any(r => r.DocumentId == "3"), "core: a single-term query finds its document");
 Check(index.GetStatistics().DocumentCount == 3, "core: the statistics count what was indexed");
 
+// --- Boundary isolation: JSON polymorphism belongs to the MCP/HTTP boundaries, never the core.
+var coreAssembly = typeof(SearchDocument).Assembly;
+#pragma warning disable IL2026 // absence remains true even if trimming drops unrelated references
+string[] jsonSubTypesReferences = coreAssembly.GetReferencedAssemblies()
+    .Where(reference => reference.Name is not null
+        && reference.Name.StartsWith("JsonSubTypes", StringComparison.Ordinal))
+    .Select(reference => reference.Name!)
+    .ToArray();
+#pragma warning restore IL2026
+
+Check(
+    jsonSubTypesReferences.Length == 0,
+    "core: no JsonSubTypes assembly reference (JSON polymorphism lives at MCP/HTTP boundaries)");
+
 // --- The Postgres package: the jsonb read path, which is where the source-generated context
 // --- replaced the reflection serializer. Needs a server; skipped without one, exactly as the
 // --- integration suite is.

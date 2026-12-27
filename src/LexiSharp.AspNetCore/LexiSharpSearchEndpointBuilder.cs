@@ -89,4 +89,27 @@ public static class LexiSharpSearchEndpointBuilder
                 CancellationToken cancellationToken) =>
                 LexiSharpJsonSearchEndpoint.Handle(index, request, cancellationToken));
     }
+
+    /// <summary>
+    /// Maps a <c>POST</c> structured facet-value search route backed by a
+    /// <see cref="LexiSharpIndex{TDocument}"/> resolved from the application services.
+    /// </summary>
+    /// <param name="endpoints">The route builder of the application or a convention group.</param>
+    /// <param name="pattern">Route pattern, default <c>/search/facet-values</c>.</param>
+    public static IEndpointConventionBuilder MapLexiSharpJsonFacetValues<TDocument>(
+        this IEndpointRouteBuilder endpoints,
+        string pattern = "/search/facet-values")
+        where TDocument : class
+    {
+        ArgumentNullException.ThrowIfNull(endpoints);
+        ArgumentException.ThrowIfNullOrWhiteSpace(pattern);
+
+        return endpoints.MapPost(
+            pattern,
+            (
+                LexiSharpIndex<TDocument> index,
+                LexiSharpJsonFacetValuesRequest request,
+                CancellationToken cancellationToken) =>
+                LexiSharpJsonFacetValuesEndpoint.Handle(index, request, cancellationToken));
+    }
 }

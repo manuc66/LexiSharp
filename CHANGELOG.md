@@ -2,6 +2,14 @@
 
 ### Added
 
+- **HTTP facet-value search, boundary mutation scopes and AOT isolation guard.**
+  `MapLexiSharpJsonFacetValues<TDocument>()` maps `POST /search/facet-values` with
+  `LexiSharpJsonFacetValuesRequest` / `LexiSharpJsonFacetValuesResponse` and
+  `LexiSharpJsonFacetValuesEndpoint.Handle` (filters/`where`, paging, alpha/count sort, totals and
+  has-more), closing the HTTP/MCP parity gap. Added Stryker scopes `http-boundaries` and
+  `mcp-boundaries` for the new JSON boundary code; `LexiSharp.AotSmoke` and
+  `BoundaryIsolationTests` now assert that the core assembly neither references JsonSubTypes nor
+  exposes generated converter types.
 - **Structured search controls, stricter filters and first-class tool/HTTP JSON surfaces.**
   - `SearchOptions.Sort` / `SearchAfter`, `ISortedSearchEngine`, `SearchPage`, `SearchOptions.Distinct`,
     facet statistics (`FacetBucket.DistinctCount`, `NumericFacetBucket.Min`/`Max`), facet value

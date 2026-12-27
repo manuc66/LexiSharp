@@ -785,6 +785,9 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `LexiSharpJsonContextEndpoint` | class | — | The testable heart of the structured JSON context endpoint: an HTTP-agnostic function from an index and a LexiSharpJsonContextRequest to an IResult. |
 | `LexiSharpJsonContextRequest` | record | — | JSON body of a structured POST /context request: the query, character budget and candidate count of the GET route plus an optional filter string or structured… |
 | `LexiSharpJsonExistsFilter` | record | `LexiSharpJsonQueryFilter` | An exists leaf in a structured JSON filter. |
+| `LexiSharpJsonFacetValuesEndpoint` | class | — | The testable heart of the structured facet-value JSON endpoint: an HTTP-agnostic function from an index and a LexiSharpJsonFacetValuesRequest to an IResult. |
+| `LexiSharpJsonFacetValuesRequest` | record | — | JSON body of a structured facet-value search: searches within the values of one facet over the whole match set and returns matching values and counts in the… |
+| `LexiSharpJsonFacetValuesResponse` | record | — | The payload of a successful facet-value search response. |
 | `LexiSharpJsonHistogramFacet` | record | `LexiSharpJsonNumericFacet` | A histogram numeric facet in a JSON search request. |
 | `LexiSharpJsonNotFilter` | record | `LexiSharpJsonQueryFilter` | A logical NOT in a structured JSON filter. |
 | `LexiSharpJsonNumericFacet` | record | — | Numeric facet request accepted by NumericFacets. |

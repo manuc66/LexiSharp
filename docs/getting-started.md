@@ -217,6 +217,12 @@ and `nextCursor` (the cursor for `searchAfter` on a sorted page). Invalid fields
 with a typed `LexiSharpSearchError` naming the offending field; `LexiSharpJsonSearchEndpoint.Handle`
 is the direct testable handler.
 
+For searching within one facet's values, `MapLexiSharpJsonFacetValues<TDocument>()` maps
+`POST /search/facet-values` with a `LexiSharpJsonFacetValuesRequest` (`query`, `field`, optional
+`text`, `limit`, `sort` `alpha`/`count`, `filter`, `where`, `parseQuerySyntax`). It returns the
+matching values with counts plus `totalMatched`, `totalValues` and `hasMore`; the default route is
+`/search/facet-values`.
+
 ### Context route (`GET /context`)
 
 The same package exposes a one-call RAG context route over the same index:

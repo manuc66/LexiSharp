@@ -1,0 +1,28 @@
+{
+  "stryker-config": {
+    "project": "LexiSharp.AspNetCore.csproj",
+    "mutate": [
+      "**/LexiSharpJsonSearchEndpoint.cs",
+      "**/LexiSharpJsonContextEndpoint.cs",
+      "**/LexiSharpJsonFacetValuesEndpoint.cs",
+      "**/StructuredQueryJson.cs"
+    ],
+    "test-case-filter": "FullyQualifiedName~AspNetCore",
+    "ignore-mutations": [
+      "string"
+    ],
+    "configuration": "Release",
+    "concurrency": 2,
+    "additional-timeout": 30000,
+    "reporters": [
+      "html",
+      "json",
+      "progress"
+    ],
+    "thresholds": {
+      "high": 85,
+      "low": 70,
+      "break": 50
+    }
+  }
+}

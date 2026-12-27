@@ -1,0 +1,25 @@
+{
+  "stryker-config": {
+    "project": "LexiSharp.Cli.csproj",
+    "mutate": [
+      "**/McpQueryJson.cs"
+    ],
+    "test-case-filter": "FullyQualifiedName~McpServerTests",
+    "ignore-mutations": [
+      "string"
+    ],
+    "configuration": "Release",
+    "concurrency": 2,
+    "additional-timeout": 30000,
+    "reporters": [
+      "html",
+      "json",
+      "progress"
+    ],
+    "thresholds": {
+      "high": 85,
+      "low": 70,
+      "break": 50
+    }
+  }
+}
