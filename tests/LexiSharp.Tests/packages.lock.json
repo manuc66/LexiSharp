@@ -485,10 +485,7 @@
         }
       },
       "lexisharp": {
-        "type": "Project",
-        "dependencies": {
-          "JsonSubTypes.Text.Json": "[1.0.0-rc.5, )"
-        }
+        "type": "Project"
       },
       "lexisharp.apidocs": {
         "type": "Project"
@@ -511,6 +508,7 @@
       "lexisharp.cli": {
         "type": "Project",
         "dependencies": {
+          "JsonSubTypes.Text.Json": "[1.0.0-rc.5, )",
           "LexiSharp": "[1.6.0, )",
           "LexiSharp.StaticEmbeddings": "[1.6.0, )"
         }

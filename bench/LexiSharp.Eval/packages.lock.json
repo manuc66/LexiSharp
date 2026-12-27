@@ -17,11 +17,6 @@
         "resolved": "3.0.0",
         "contentHash": "0fee9Ydsd6zmq2ofM5cKeV/CzvEjzPbgwuqWyU3+imlDgbGA6DjnxTK13Gb0IyS9PPYdGphq+mILBcQvF+Z95A=="
       },
-      "JsonSubTypes.Text.Json": {
-        "type": "Transitive",
-        "resolved": "1.0.0-rc.5",
-        "contentHash": "d5CZ4QnD0mAWcKUIa01PTe5M3nUrXI8nwqNQHN5CBK0DUJAp/uwIFB1db10lbmEtMrGqy5slOql0EmWpu9QPoA=="
-      },
       "MessagePack": {
         "type": "Transitive",
         "resolved": "4.1.2",
@@ -197,10 +192,7 @@
         "contentHash": "hyJB4UlpAi19Xr9AXzu2NuagKC4lPfHObNMEAA0HmqFz2rX7wKgzeYzO/jM/eBHDhnUGFFEjk5cOoJaxqg5J4A=="
       },
       "lexisharp": {
-        "type": "Project",
-        "dependencies": {
-          "JsonSubTypes.Text.Json": "[1.0.0-rc.5, )"
-        }
+        "type": "Project"
       },
       "lexisharp.messagepack": {
         "type": "Project",

@@ -297,12 +297,13 @@ notifications. Tools:
 
 | Tool | Arguments | Result |
 |---|---|---|
-| `search` | `query`; optional `top_k`, `max_chars`, `mode` (`hybrid`/`lexical`/`semantic`, only with a model; defaults to hybrid with a model, lexical without) | ranked ids, scores, normalized snippets, metadata fields and — in hybrid mode — per-lane RRF contributions |
+| `search` | `query`; optional `top_k`, `offset`, `max_chars`, `mode` (`hybrid`/`lexical`/`semantic`, only with a model; defaults to hybrid with a model, lexical without), `filter`, `where`, `sort`, `search_after`, `distinct`, `facets`, `numeric_facets`, `parse_query_syntax` | ranked ids, scores, normalized snippets, metadata fields and — in hybrid mode — per-lane RRF contributions; lexical mode adds `facets`, `numeric_facets` and `next_cursor` |
 | `context` | `query`; optional `budget` (characters, default 1200), `top_k`, `mode` (as for `search`) | one-call packed context under the budget: numbered passages with source/chunk/character provenance, plus `used_chars`, `count` and `sources` metadata |
 | `fetch` | `id`; optional `max_chars` (no truncation when omitted) | full document text and metadata |
 | `similar` | `id` or `text` (exclusive); optional `top_k`, `max_chars` — only listed with `--model` | dense-only neighbours of a document (itself excluded) or of arbitrary text |
 | `explain` | `id`, `query` | BM25 per-term breakdown (term, tf, df, idf, score) plus the lexical/semantic contributions that placed the document in the hybrid ranking |
-| `facets` | `query`; optional `fields` (defaults to every metadata field in the corpus) | value counts per field over the lexical matches |
+| `facets` | `query`; optional `fields` (defaults to every metadata field in the corpus), `filter`, `where`, `numeric_facets`, `parse_query_syntax` | value counts per field and numeric ranges/min-max over the lexical matches |
+| `facet_values` | `query`, `field`; optional `text`, `limit`, `sort` (`alpha`/`count`), `filter`, `where`, `parse_query_syntax` | matching facet values with counts, `total_matched`, `total_values` and `has_more` |
 | `stats` | none | corpus size, analyzer, default `top_k`, whether a model is loaded, and its identity/signature |
 
 Every successful tool call returns both a human-readable `content` text block and a

@@ -604,45 +604,24 @@ internal sealed class McpServer
         string mode = ResolveMode(input);
         bool parseSyntax = ResolveParseQuerySyntax(input, query);
         IReadOnlyList<string>? facetFields = input.OptionalStringArray("facets");
-        IReadOnlyList<NumericFacetSpec>? numericFacetSpecs = ReadNumericFacetSpecs(input.OptionalElement("numeric_facets"));
+        IReadOnlyList<NumericFacetRequest>? numericFacetRequests = ReadNumericFacetRequests(input.OptionalElement("numeric_facets"));
         IReadOnlyList<SortField>? sort = ReadSortFields(input.OptionalElement("sort"));
-        QueryFilter? where = ReadStructuredFilter(input.OptionalElement("where"));
+        FilterExpression? where = ReadStructuredFilter(input.OptionalElement("where"));
         string? filterText = input.OptionalString("filter");
         string? searchAfter = input.OptionalString("search_after");
         string? distinct = input.OptionalString("distinct");
 
         if (mode != "lexical"
             && (sort is not null || searchAfter is not null || distinct is not null
-                || facetFields is not null || numericFacetSpecs is not null))
+                || facetFields is not null || numericFacetRequests is not null))
         {
             throw new McpRpcException(
                 -32602,
                 "Invalid params: sort, search_after, distinct, facets and numeric_facets are only supported in lexical mode.");
         }
 
-        var request = new QueryRequest
-        {
-            Query = query,
-            Filter = filterText,
-            Where = where,
-            Sort = sort,
-            SearchAfter = searchAfter,
-            Distinct = distinct,
-            Limit = topK,
-            Offset = offset,
-            ParseQuerySyntax = parseSyntax,
-        };
-
-        SearchOptions options;
-
-        try
-        {
-            options = request.ToSearchOptions();
-        }
-        catch (Exception exception) when (exception is ArgumentException or FormatException)
-        {
-            throw new McpRpcException(-32602, "Invalid params: " + exception.Message);
-        }
+        SearchOptions options = BuildMcpSearchOptions(
+            filterText, where, topK, offset, parseSyntax, sort, searchAfter, distinct);
 
         var entries = new List<(SearchResult Result, IReadOnlyDictionary<string, double>? Contributions)>();
         string usedMode = mode;
@@ -656,7 +635,7 @@ internal sealed class McpServer
                     query,
                     options,
                     facetFields,
-                    ToNumericRequests(numericFacetSpecs),
+                    numericFacetRequests,
                     CancellationToken.None);
                 faceted = lexicalRun.Result;
                 nextCursor = lexicalRun.NextCursor;
@@ -709,7 +688,7 @@ internal sealed class McpServer
         if (faceted is not null && facetFields is not null)
             payload["facets"] = SerializeFacetBuckets(faceted.Buckets);
 
-        if (faceted is not null && numericFacetSpecs is not null)
+        if (faceted is not null && numericFacetRequests is not null)
             payload["numeric_facets"] = SerializeNumericBuckets(faceted.NumericBuckets);
 
         if (nextCursor is not null)
@@ -1107,7 +1086,7 @@ internal sealed class McpServer
         string query = input.RequireString("query");
         bool parseSyntax = ResolveParseQuerySyntax(input, query);
         IReadOnlyList<string>? requestedFields = input.OptionalStringArray("fields");
-        IReadOnlyList<NumericFacetSpec>? numericSpecs = ReadNumericFacetSpecs(input.OptionalElement("numeric_facets"));
+        IReadOnlyList<NumericFacetRequest>? numericRequests = ReadNumericFacetRequests(input.OptionalElement("numeric_facets"));
         IReadOnlyList<string> fields;
 
         if (requestedFields is not null)
@@ -1130,31 +1109,18 @@ internal sealed class McpServer
             fields = inferred.ToList();
         }
 
-        var request = new QueryRequest
-        {
-            Query = query,
-            Filter = input.OptionalString("filter"),
-            Where = ReadStructuredFilter(input.OptionalElement("where")),
-            Limit = 1,
-            ParseQuerySyntax = parseSyntax,
-        };
-
-        SearchOptions options;
-
-        try
-        {
-            options = request.ToSearchOptions();
-        }
-        catch (Exception exception) when (exception is ArgumentException or FormatException)
-        {
-            throw new McpRpcException(-32602, "Invalid params: " + exception.Message);
-        }
+        SearchOptions options = BuildMcpSearchOptions(
+            input.OptionalString("filter"),
+            ReadStructuredFilter(input.OptionalElement("where")),
+            limit: 1,
+            offset: 0,
+            parseSyntax);
 
         FacetedSearchResult faceted = _lexical.SearchWithNumericFacets(
             query,
             options,
             fields,
-            ToNumericRequests(numericSpecs));
+            numericRequests);
         var buckets = SerializeFacetBuckets(faceted.Buckets);
         var text = new StringBuilder();
         text.Append("Facets for \"").Append(query).Append("\":");
@@ -1186,7 +1152,7 @@ internal sealed class McpServer
             ["facets"] = buckets,
         };
 
-        if (numericSpecs is not null)
+        if (numericRequests is not null)
         {
             payload["numeric_facets"] = SerializeNumericBuckets(faceted.NumericBuckets);
 
@@ -1225,25 +1191,12 @@ internal sealed class McpServer
             _ => throw new McpRpcException(-32602, "Invalid params: 'sort' must be 'alpha' or 'count'."),
         };
         bool parseSyntax = ResolveParseQuerySyntax(input, query);
-        var request = new QueryRequest
-        {
-            Query = query,
-            Filter = input.OptionalString("filter"),
-            Where = ReadStructuredFilter(input.OptionalElement("where")),
-            Limit = 1,
-            ParseQuerySyntax = parseSyntax,
-        };
-
-        SearchOptions options;
-
-        try
-        {
-            options = request.ToSearchOptions();
-        }
-        catch (Exception exception) when (exception is ArgumentException or FormatException)
-        {
-            throw new McpRpcException(-32602, "Invalid params: " + exception.Message);
-        }
+        SearchOptions options = BuildMcpSearchOptions(
+            input.OptionalString("filter"),
+            ReadStructuredFilter(input.OptionalElement("where")),
+            limit: 1,
+            offset: 0,
+            parseSyntax);
 
         FacetValueSearchResult page = ((IFacetedSearchEngine)_lexical).SearchFacetValuesPage(
             query,
@@ -1359,36 +1312,32 @@ internal sealed class McpServer
         return result;
     }
 
-    private static IReadOnlyList<NumericFacetRequest>? ToNumericRequests(IReadOnlyList<NumericFacetSpec>? specs)
+    private static SearchOptions BuildMcpSearchOptions(
+        string? filterText,
+        FilterExpression? where,
+        int limit,
+        int offset,
+        bool parseSyntax,
+        IReadOnlyList<SortField>? sort = null,
+        string? searchAfter = null,
+        string? distinct = null)
     {
-        if (specs is null)
-            return null;
-
-        var requests = new List<NumericFacetRequest>(specs.Count);
-
-        foreach (NumericFacetSpec spec in specs)
-        {
-            try
-            {
-                requests.Add(spec.ToRequest());
-            }
-            catch (ArgumentException exception)
-            {
-                throw new McpRpcException(-32602, "Invalid params: " + exception.Message);
-            }
-        }
-
-        return requests;
-    }
-
-    private static IReadOnlyList<NumericFacetSpec>? ReadNumericFacetSpecs(JsonElement? element)
-    {
-        if (element is null)
-            return null;
-
         try
         {
-            return QueryJson.Read($"{{\"v\":1,\"numericFacets\":{element.Value.GetRawText()}}}").NumericFacets;
+            FilterExpression? filter = string.IsNullOrWhiteSpace(filterText)
+                ? null
+                : FilterString.Parse(filterText);
+
+            if (where is not null)
+                filter = filter is null ? where : FilterExpression.And(filter, where);
+
+            return new SearchOptions(Limit: limit, Offset: offset, ParseQuerySyntax: parseSyntax)
+            {
+                Filter = filter,
+                Sort = sort,
+                SearchAfter = searchAfter,
+                Distinct = distinct,
+            };
         }
         catch (Exception exception) when (exception is ArgumentException or FormatException)
         {
@@ -1396,16 +1345,28 @@ internal sealed class McpServer
         }
     }
 
-    private static QueryFilter? ReadStructuredFilter(JsonElement? element)
+    private static IReadOnlyList<NumericFacetRequest>? ReadNumericFacetRequests(JsonElement? element)
+    {
+        try
+        {
+            return McpJson.ReadNumericFacetRequests(element);
+        }
+        catch (ArgumentException exception)
+        {
+            throw new McpRpcException(-32602, "Invalid params: " + exception.Message);
+        }
+    }
+
+    private static FilterExpression? ReadStructuredFilter(JsonElement? element)
     {
         if (element is null)
             return null;
 
         try
         {
-            return QueryJson.Read($"{{\"v\":1,\"where\":{element.Value.GetRawText()}}}").Where;
+            return McpJson.ReadFilter(element.Value);
         }
-        catch (Exception exception) when (exception is ArgumentException or FormatException)
+        catch (ArgumentException exception)
         {
             throw new McpRpcException(-32602, "Invalid params: " + exception.Message);
         }
@@ -1413,14 +1374,11 @@ internal sealed class McpServer
 
     private static IReadOnlyList<SortField>? ReadSortFields(JsonElement? element)
     {
-        if (element is null)
-            return null;
-
         try
         {
-            return QueryJson.Read($"{{\"v\":1,\"sort\":{element.Value.GetRawText()}}}").Sort;
+            return McpJson.ReadSortFields(element);
         }
-        catch (Exception exception) when (exception is ArgumentException or FormatException)
+        catch (ArgumentException exception)
         {
             throw new McpRpcException(-32602, "Invalid params: " + exception.Message);
         }

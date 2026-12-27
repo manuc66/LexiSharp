@@ -23,11 +23,6 @@
         "resolved": "10.0.14",
         "contentHash": "YlTamXppEQls6DYWt7RdUuwWDb0lyw/vXCaGeQpLCpsLmfwGuCkOz/vIGgMTV7ECsJcavkCOkxZXv9s8rdAHkQ=="
       },
-      "JsonSubTypes.Text.Json": {
-        "type": "Transitive",
-        "resolved": "1.0.0-rc.5",
-        "contentHash": "d5CZ4QnD0mAWcKUIa01PTe5M3nUrXI8nwqNQHN5CBK0DUJAp/uwIFB1db10lbmEtMrGqy5slOql0EmWpu9QPoA=="
-      },
       "Microsoft.ML.OnnxRuntime.Managed": {
         "type": "Transitive",
         "resolved": "1.32.0",
@@ -42,10 +37,7 @@
         "contentHash": "hyJB4UlpAi19Xr9AXzu2NuagKC4lPfHObNMEAA0HmqFz2rX7wKgzeYzO/jM/eBHDhnUGFFEjk5cOoJaxqg5J4A=="
       },
       "lexisharp": {
-        "type": "Project",
-        "dependencies": {
-          "JsonSubTypes.Text.Json": "[1.0.0-rc.5, )"
-        }
+        "type": "Project"
       }
     }
   }
