@@ -66,6 +66,13 @@ public static class Program
             return;
         }
 
+        // Prototype planner measurements on the same vector set. See SparsePlannerLane.
+        if (args.Length > 0 && args[0] == "sparse-planner")
+        {
+            SparseBlockLane.RunPlanner(args[1..]);
+            return;
+        }
+
         // Prefix expansion against an ordered vocabulary and against the whole-vocabulary walk.
         // See VocabularyLane.
         if (args.Length > 0 && args[0] == "prefix-expansion")
