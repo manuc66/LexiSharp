@@ -278,4 +278,29 @@ public class PostgresIdentifierValidationTests
             Unused,
             new PostgresIndexOptions { TextSearchConfig = "simple\n" }));
     }
+
+    /// <summary>
+    /// The SQL builders that take options without an engine constructor validate at the statement
+    /// sink as well. <c>TsvExpression</c> is public, so it cannot rely on a caller having checked
+    /// <c>IsValid</c>; <c>QualifiedTableName</c> is what every statement sink now calls.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(RejectedNames))]
+    public void StatementBuildersRejectAnInvalidIdentifier(string name)
+    {
+        Assert.Throws<ArgumentException>(() => SafeIdentifier.QualifiedTableName(name, "ok"));
+        Assert.Throws<ArgumentException>(() => SafeIdentifier.QualifiedTableName("ok", name));
+        Assert.Throws<ArgumentException>(() => PostgresSchema.TsvExpression(
+            new PostgresIndexOptions { TextSearchConfig = name }, "@content"));
+    }
+
+    [Fact]
+    public void StatementBuildersQuoteValidatedIdentifiers()
+    {
+        Assert.Equal("\"public\".\"lexisharp_documents\"", SafeIdentifier.QualifiedTableName("public", "lexisharp_documents"));
+        Assert.Contains(
+            "to_tsvector('unaccent', unaccent(@content))",
+            PostgresSchema.TsvExpression(new PostgresIndexOptions { TextSearchConfig = "unaccent" }, "@content").Sql,
+            StringComparison.Ordinal);
+    }
 }

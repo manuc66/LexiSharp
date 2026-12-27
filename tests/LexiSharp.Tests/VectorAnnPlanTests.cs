@@ -76,7 +76,7 @@ public class VectorAnnPlanTests
 
         Assert.Equal(
             engine.BuildSearchSql("embedding", filters.Fragment),
-            VectorAnnBenchmark.SearchStatement(options, filters.Fragment));
+            VectorAnnBenchmark.SearchStatement(options, filters));
     }
 
     /// <summary>
