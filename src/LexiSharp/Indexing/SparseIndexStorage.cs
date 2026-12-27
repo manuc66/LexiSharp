@@ -209,6 +209,11 @@ internal static class SparseIndexStorage
 
         int headerBytes = BinaryPrimitives.ReadInt32LittleEndian(payload[8..]);
 
+        if (BinaryPrimitives.ReadInt32LittleEndian(payload[12..]) != 0
+            || BinaryPrimitives.ReadInt32LittleEndian(payload[16..]) != 0
+            || BinaryPrimitives.ReadInt32LittleEndian(payload[20..]) != 0)
+            throw new InvalidDataException("Sparse index header flags or block layout are unsupported in v1 entry storage.");
+
         if (headerBytes != HeaderBytes || BinaryPrimitives.ReadInt32LittleEndian(payload[60..]) != SectionCount)
             throw new InvalidDataException("Sparse index header is invalid.");
 

@@ -161,6 +161,17 @@ public class SparseIndexStorageTests
     }
 
     [Fact]
+    public void UnsupportedHeaderFlagsAreRejectedEvenWithValidCrc()
+    {
+        byte[] bytes = SparseIndexStorage.Save(Entries());
+        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(12), 1);
+        byte[] headAndTable = [.. bytes.AsSpan(0, 56), .. bytes.AsSpan(64, 120)];
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(56), SegmentJournal.Crc32(headAndTable));
+
+        Assert.Throws<InvalidDataException>(() => SparseIndexStorage.Load(bytes));
+    }
+
+    [Fact]
     public void SaveRejectsNonStorableEntriesAndDuplicateIds()
     {
         Assert.Throws<ArgumentException>(() => SparseIndexStorage.Save([new SparseIndexEntry(new SearchDocument("d", "t"), new Dictionary<string, float> { ["a"] = -1f })]));
