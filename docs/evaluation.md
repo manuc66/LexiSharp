@@ -2037,4 +2037,5 @@ candidate mean latency exceeds `maxLatencyRatio × baseline` (plain ratio, not a
 `ToJson(rows, alpha, minDelta, baselineLatency, candidateLatencies, maxLatencyRatio)` emits a
 versioned (`v:1`) report; `fusion-optimize` exposes `--gate-alpha`, `--max-latency-ratio` and
 `--gate-json` over its out-of-fold outcomes. Per-query wall time is carried by
-`BenchmarkQueryResult.LatencyMilliseconds` when the harness measures it (null for precomputed runs).
+`BenchmarkQueryResult.LatencyMilliseconds` when the harness measures it (null for precomputed runs)
+and by `QueryOutcome.LatencyMilliseconds` in both the evaluation harness and `fusion-optimize`.

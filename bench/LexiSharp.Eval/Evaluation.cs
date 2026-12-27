@@ -788,6 +788,7 @@ internal static class Evaluation
         {
             EvaluatedQuery evaluated = queries[i];
 
+            long latencyStarted = Stopwatch.GetTimestamp();
             IReadOnlyList<SearchResult> hits = engine.Search(
                 evaluated.Query.Text,
                 // The rounding is a reproduction of what the reference writes down, not a scoring
@@ -800,6 +801,7 @@ internal static class Evaluation
                 .WithScoreRounding(scoreRounding
                     ? ScoreRounding.FourDecimals
                     : ScoreRounding.None));
+            double latencyMilliseconds = Stopwatch.GetElapsedTime(latencyStarted).TotalMilliseconds;
 
             // Rounding merges scores that were distinct into a tie, and a run file is read back by a
             // tool whose tie-break is part of the published number. Measuring the engine's order
@@ -850,7 +852,10 @@ internal static class Evaluation
                     relevantRetrieved,
                     relevant.Length,
                     recall[i],
-                    ndcg[i]);
+                    ndcg[i])
+                {
+                    LatencyMilliseconds = latencyMilliseconds,
+                };
             }
         }
 
