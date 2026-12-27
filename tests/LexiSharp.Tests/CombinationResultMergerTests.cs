@@ -63,6 +63,19 @@ public class CombinationResultMergerTests
     }
 
     [Fact]
+    public void CombSum_DuplicateWithinOneEngine_CountsOnce()
+    {
+        var merged = new CombSumResultMerger().Merge(new[]
+        {
+            List(R(Doc1, 10), R(Doc1, 5)),
+        }, "q");
+
+        SearchResult only = Assert.Single(merged);
+        Assert.Equal("1", only.DocumentId);
+        Assert.Equal(1.0, only.Score, 6);
+    }
+
+    [Fact]
     public void CombSum_AllNonPositive_ReturnsEmpty()
     {
         var merger = new CombSumResultMerger();
@@ -120,6 +133,19 @@ public class CombinationResultMergerTests
         // The negative return does not count as agreement: hit count stays 1.
         Assert.Single(merged);
         Assert.Equal(1.0, merged[0].Score, 6);
+    }
+
+    [Fact]
+    public void CombMNZ_DuplicateWithinOneEngine_IsNotExtraAgreement()
+    {
+        var merged = new CombMNZResultMerger().Merge(new[]
+        {
+            List(R(Doc1, 10), R(Doc1, 5)),
+        }, "q");
+
+        SearchResult only = Assert.Single(merged);
+        Assert.Equal("1", only.DocumentId);
+        Assert.Equal(1.0, only.Score, 6);
     }
 
     [Fact]

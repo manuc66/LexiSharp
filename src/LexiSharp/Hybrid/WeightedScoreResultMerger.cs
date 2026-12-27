@@ -185,10 +185,17 @@ public sealed class WeightedScoreResultMerger : IContextualResultMerger, IContex
         double weight,
         ScoreNormalization normalization)
     {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
         foreach (var result in results)
         {
             // A per-engine score that is NaN or infinite never poisons the blend.
             if (!double.IsFinite(result.Score))
+                continue;
+
+            // One engine contributes a document at most once: a duplicate entry in its list must
+            // not double-count that engine's vote.
+            if (!seen.Add(result.DocumentId))
                 continue;
 
             double contribution = weight * normalization.Apply(result.Score);

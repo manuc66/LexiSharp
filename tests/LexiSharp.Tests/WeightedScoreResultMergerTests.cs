@@ -99,6 +99,18 @@ public class WeightedScoreResultMergerTests
     }
 
     [Fact]
+    public void Merge_DuplicateWithinOneEngine_CountsOnce()
+    {
+        var engine = new[] { R("a", 10.0), R("a", 5.0) };
+
+        SearchResult only = Assert.Single(new WeightedScoreResultMerger()
+            .Merge(new[] { engine }, "query"));
+
+        Assert.Equal("a", only.DocumentId);
+        Assert.Equal(1.0, only.Score, 9);
+    }
+
+    [Fact]
     public void Merge_NanOrInfiniteScores_DoNotPoisonTheBlend()
     {
         var engineA = new[] { R("a", 2.0), R("b", double.PositiveInfinity) };

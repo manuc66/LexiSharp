@@ -59,9 +59,16 @@ public sealed class CombMNZResultMerger : IContextualResultMerger
 
         foreach (var engineResults in perEngineResults)
         {
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+
             foreach (var result in engineResults)
             {
                 if (!double.IsFinite(result.Score) || result.Score <= 0)
+                    continue;
+
+                // The multiplier is the number of engines that returned the document, not the
+                // number of entries inside one engine's list.
+                if (!seen.Add(result.DocumentId))
                     continue;
 
                 hitCounts[result.DocumentId] = hitCounts.GetValueOrDefault(result.DocumentId) + 1;

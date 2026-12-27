@@ -73,9 +73,14 @@ public sealed class CombSumResultMerger : IContextualResultMerger
                     ? contextual.Measure(results, context)
                     : _normalizer.Measure(results);
 
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+
             foreach (var result in results)
             {
                 if (!double.IsFinite(result.Score) || result.Score <= 0)
+                    continue;
+
+                if (!seen.Add(result.DocumentId))
                     continue;
 
                 double normalized = normalization.Apply(result.Score);
