@@ -71,6 +71,7 @@ are listed first.
 | `IKnowledgeGraphBridge` | — | Contracts for connecting the engines to a knowledge graph — the GraphRAG seam. LexiSharp never runs a model or a graph itself: relation extraction is the model… | [guide](reference.md) |
 | `IListableSearchEngine` | — | Optional capability of a ITextSearchEngine that can enumerate the identifiers of the documents it currently holds, without materializing the full documents. | [guide](reference.md) |
 | `INamedEntityRecognizer` | — | Optional ML/NER seam for named entities. | [guide](reference.md) |
+| `IProvenanceGraphBridge` | `IKnowledgeGraphBridge` | Optional bridge capability returning facts with provenance and validity. | [guide](reference.md) |
 | `IQueryCostEstimator` | — | Picks which of several engines a RoutedSearchEngine should run a query on. | [guide](reference.md) |
 | `IQueryCostProbe` | — | Optional capability of an ITextSearchEngine that can estimate, cheaply and without running a search, how many documents a query is likely to touch — the signal… | [guide](reference.md) |
 | `IQueryRouter` | — | Picks which route (engine + optional filters) a RoutingSearchEngine should run a query on — a semantic/intent decision, as opposed to IQueryCostEstimator which… | [guide](reference.md) |
@@ -465,6 +466,8 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `SearchRoute` | record | — | A named route a RoutingSearchEngine can run: an engine plus optional metadata filters AND-ed onto the caller's own filters when this route is selected. |
 | `SearchTrace` | class | — | Collects a TraceStep per document per stage, so a ranking can be explained end to end: which engine scored a document, what each merger contributed, what the… |
 | `SignificanceTests` | class | — | Non-parametric significance tests for paired samples. |
+| `SourcedGraphFact` | record | — | A graph fact with its source document and optional validity window. |
+| `SourcedGraphResults` | record | — | Graph facts with provenance returned beside the unchanged search page. |
 | `SparseEmbeddingProviderExtensions` | class | — | Backwards-compatible call shape: embeds text as a Passage. |
 | `StageRetrievalMetrics` | record | — | Aggregated measurements for one pipeline stage of one engine. |
 | `SyncContextualEvidenceScorerAdapter` | class | `IAsyncContextualEvidenceScorer` | Adapts a synchronous IContextualEvidenceScorer to IAsyncContextualEvidenceScorer by running it on the calling thread inside a completed task. Useful for reusing… |

@@ -134,6 +134,38 @@ public sealed class GraphAwareSearchEngine : IGraphSearchEngine
     }
 
     /// <summary>
+    /// Like <see cref="SearchWithGraphFacts"/>, but when the bridge implements
+    /// <see cref="IProvenanceGraphBridge"/> returns facts with their source and validity, filtered
+    /// to <paramref name="asOf"/> when given. Other bridges keep the plain facts path.
+    /// </summary>
+    public SourcedGraphResults SearchWithSourcedGraphFacts(
+        string query,
+        DateTimeOffset? asOf = null,
+        SearchOptions? options = null)
+    {
+        GraphHydratedResults hydrated = SearchWithGraphFacts(query, options);
+
+        if (_bridge is not IProvenanceGraphBridge provenance)
+        {
+            return new SourcedGraphResults(
+                hydrated.Results,
+                Array.Empty<SourcedGraphFact>(),
+                hydrated.CommunitySummaries);
+        }
+
+        var entities = DistinctEntities(hydrated.Facts);
+        var facts = provenance
+            .QuerySourcedFactsAsync(entities, asOf, _maxHops, CancellationToken.None)
+            .GetAwaiter()
+            .GetResult();
+
+        if (asOf is { } instant)
+            facts = [.. facts.Where(fact => fact.ActiveAt(instant))];
+
+        return new SourcedGraphResults(hydrated.Results, facts, hydrated.CommunitySummaries);
+    }
+
+    /// <summary>
     /// The seed entities of a set of triplets: every distinct non-blank subject and object, in
     /// first-appearance order.
     /// </summary>
