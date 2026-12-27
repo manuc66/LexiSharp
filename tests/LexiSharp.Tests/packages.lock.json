@@ -115,8 +115,8 @@
       },
       "JsonSubTypes.Text.Json": {
         "type": "Transitive",
-        "resolved": "1.0.0-rc.5",
-        "contentHash": "d5CZ4QnD0mAWcKUIa01PTe5M3nUrXI8nwqNQHN5CBK0DUJAp/uwIFB1db10lbmEtMrGqy5slOql0EmWpu9QPoA=="
+        "resolved": "1.0.0",
+        "contentHash": "4gQ3fA3s2kDG0EkV+9vcYJ+StEU8ebDdR7Hu/8whwT26rWcZBEYS7o1VLfvhg8B9LqwbIeVIYVT0fTP+fs55Vw=="
       },
       "MessagePack": {
         "type": "Transitive",
@@ -493,7 +493,7 @@
       "lexisharp.aspnetcore": {
         "type": "Project",
         "dependencies": {
-          "JsonSubTypes.Text.Json": "[1.0.0-rc.5, )",
+          "JsonSubTypes.Text.Json": "[1.0.0, )",
           "LexiSharp": "[1.6.0, )"
         }
       },
@@ -509,7 +509,7 @@
       "lexisharp.cli": {
         "type": "Project",
         "dependencies": {
-          "JsonSubTypes.Text.Json": "[1.0.0-rc.5, )",
+          "JsonSubTypes.Text.Json": "[1.0.0, )",
           "LexiSharp": "[1.6.0, )",
           "LexiSharp.StaticEmbeddings": "[1.6.0, )"
         }

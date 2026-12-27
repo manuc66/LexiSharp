@@ -19,7 +19,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="JsonSubTypes.Text.Json" Version="1.0.0-rc.5" />
+    <PackageReference Include="JsonSubTypes.Text.Json" Version="1.0.0" />
   </ItemGroup>
 
   <ItemGroup>
