@@ -34,6 +34,16 @@ public class SparseIndexStorageTests
     }
 
     [Fact]
+    public void StreamOverloadsRoundtrip()
+    {
+        using var stream = new MemoryStream();
+        SparseIndexStorage.Save(Entries(), stream);
+        stream.Position = 0;
+        var loaded = SparseIndexStorage.Load(stream);
+        Assert.Equal(2, loaded.Count);
+    }
+
+    [Fact]
     public void EmptyCorpusRoundtrips()
     {
         byte[] bytes = SparseIndexStorage.Save([]);

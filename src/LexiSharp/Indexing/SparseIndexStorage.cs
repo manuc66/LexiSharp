@@ -18,6 +18,24 @@ internal static class SparseIndexStorage
 
     private static readonly byte[] Magic = "LXSP"u8.ToArray();
 
+    public static void Save(IEnumerable<SparseIndexEntry> entries, Stream destination)
+    {
+        ArgumentNullException.ThrowIfNull(destination);
+        byte[] bytes = Save(entries);
+        destination.Write(bytes, 0, bytes.Length);
+    }
+
+    public static IReadOnlyList<SparseIndexEntry> Load(Stream source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        if (source is MemoryStream memory && memory.TryGetBuffer(out ArraySegment<byte> segment))
+            return Load(segment.AsSpan());
+
+        using var buffer = new MemoryStream();
+        source.CopyTo(buffer);
+        return Load(buffer.GetBuffer().AsSpan(0, (int)buffer.Length));
+    }
+
     public static byte[] Save(IEnumerable<SparseIndexEntry> entries)
     {
         ArgumentNullException.ThrowIfNull(entries);
