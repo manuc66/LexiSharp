@@ -453,4 +453,361 @@ internal static class SparseIndexStorage
 
     private static int CompareUtf8(string left, string right) =>
         Encoding.UTF8.GetBytes(left).AsSpan().SequenceCompareTo(Encoding.UTF8.GetBytes(right));
+    public static byte[] SaveBlockMax(SparseBlockMaxSearchEngine engine)
+    {
+        ArgumentNullException.ThrowIfNull(engine);
+        var snapshot = engine.ExportStorageSnapshot();
+        bool uint8 = snapshot.Options.Precision == SparseBlockPrecision.Uint8;
+        uint flags = 1u | (uint8 ? 2u : 0u) | ((uint)(int)snapshot.Options.Plan << 2);
+        byte[] docBytes = WriteDocuments([.. snapshot.Documents]);
+        byte[] termBytes = WriteTermNames(snapshot.TermNames);
+        byte[] layoutBytes = WriteBlockMaxLayout(snapshot, uint8);
+        byte[] orderBytes = WriteOrder(snapshot.Order);
+        return WriteContainer(
+            flags,
+            snapshot.Options.BlockSize,
+            (int)snapshot.Options.Order,
+            snapshot.Documents.Length,
+            snapshot.TermNames.Length,
+            snapshot.PostingPositions.Length,
+            snapshot.BlockIds.Length,
+            snapshot.QuantizationMaxWeight,
+            [docBytes, termBytes, [], layoutBytes, orderBytes]);
+    }
+
+    public static SparseBlockMaxSearchEngine LoadBlockMax(
+        ReadOnlySpan<byte> payload, ISparseEmbeddingProvider provider)
+    {
+        ArgumentNullException.ThrowIfNull(provider);
+        var header = ReadContainer(payload, out byte[][] sections);
+        if ((header.Flags & 1) == 0)
+            throw new InvalidDataException("LXSP payload has no stored block-max layout.");
+        if (header.BlockSize <= 0 || header.DocumentCount < 0 || header.TermCount < 0
+            || header.PostingCount < 0 || header.PostingCount > int.MaxValue
+            || header.BlockEntryCount < 0 || header.BlockEntryCount > int.MaxValue)
+            throw new InvalidDataException("LXSP block-max header is invalid.");
+
+        var orderEnum = (SparseBlockOrder)header.BlockOrder;
+        var planEnum = (SparseBlockQueryPlan)((header.Flags >> 2) & 3);
+        if (!Enum.IsDefined(orderEnum) || !Enum.IsDefined(planEnum) || (header.Flags & ~0xFu) != 0)
+            throw new InvalidDataException("LXSP block-max options are invalid.");
+
+        bool uint8 = (header.Flags & 2) != 0;
+        var options = new SparseBlockMaxOptions
+        {
+            BlockSize = header.BlockSize,
+            Order = orderEnum,
+            Precision = uint8 ? SparseBlockPrecision.Uint8 : SparseBlockPrecision.Float32,
+            Plan = planEnum,
+        };
+
+        try
+        {
+            List<SearchDocument> docs = ReadDocuments(sections[0], header.DocumentCount);
+            string[] terms = ReadTermNames(sections[1], header.TermCount);
+            var layout = ReadBlockMaxLayout(sections[3], header, terms.Length, uint8);
+            int[] order = ReadOrder(sections[4], header.DocumentCount);
+
+            var snapshot = new SparseBlockMaxStorageSnapshot
+            {
+                Documents = [.. docs],
+                TermNames = terms,
+                Order = order,
+                Options = options,
+                QuantizationMaxWeight = header.QuantizationMaxWeight,
+                BlockCount = (header.DocumentCount + header.BlockSize - 1) / header.BlockSize,
+                PostingOffsets = layout.PostingOffsets,
+                PostingPositions = layout.PostingPositions,
+                PostingFloatWeights = layout.PostingFloatWeights,
+                PostingByteWeights = layout.PostingByteWeights,
+                BlockOffsets = layout.BlockOffsets,
+                BlockIds = layout.BlockIds,
+                BlockPostingStarts = layout.BlockPostingStarts,
+                FloatMaxima = layout.FloatMaxima,
+                ByteMaxima = layout.ByteMaxima,
+            };
+            return new SparseBlockMaxSearchEngine(snapshot, provider);
+        }
+        catch (Exception exception) when (exception is EndOfStreamException or IOException or ArgumentException or OverflowException)
+        {
+            throw new InvalidDataException("Sparse index block-max section body is malformed.", exception);
+        }
+    }
+
+    private static byte[] WriteTermNames(string[] terms)
+    {
+        using var buffer = new MemoryStream();
+        using var writer = new BinaryWriter(buffer, Encoding.UTF8, leaveOpen: true);
+        foreach (string term in terms) WriteString(writer, term);
+        writer.Flush();
+        return buffer.ToArray();
+    }
+
+    private static string[] ReadTermNames(ReadOnlySpan<byte> bytes, int count)
+    {
+        using var stream = new MemoryStream(bytes.ToArray(), writable: false);
+        using var reader = new BinaryReader(stream, Encoding.UTF8);
+        var terms = new string[count];
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        for (int i = 0; i < count; i++)
+        {
+            string term = ReadString(reader);
+            if (term.Length == 0 || !seen.Add(term))
+                throw new InvalidDataException("Term dictionary is empty or duplicated.");
+            terms[i] = term;
+        }
+        if (stream.Position != stream.Length) throw new InvalidDataException("Trailing bytes in term section.");
+        return terms;
+    }
+
+    private static byte[] WriteBlockMaxLayout(SparseBlockMaxStorageSnapshot s, bool uint8)
+    {
+        using var buffer = new MemoryStream();
+        using var w = new BinaryWriter(buffer, Encoding.UTF8, leaveOpen: true);
+        foreach (int value in s.PostingOffsets) w.Write(value);
+        foreach (int value in s.PostingPositions) w.Write(value);
+
+        if (uint8)
+        {
+            foreach (byte value in s.PostingByteWeights!) w.Write(value);
+        }
+        else
+        {
+            foreach (float value in s.PostingFloatWeights!) w.Write(BitConverter.SingleToInt32Bits(value));
+        }
+
+        foreach (int value in s.BlockOffsets) w.Write(value);
+        foreach (int value in s.BlockIds) w.Write(value);
+        foreach (int value in s.BlockPostingStarts) w.Write(value);
+
+        if (uint8)
+        {
+            foreach (byte value in s.ByteMaxima!) w.Write(value);
+        }
+        else
+        {
+            foreach (float value in s.FloatMaxima!) w.Write(BitConverter.SingleToInt32Bits(value));
+        }
+
+        w.Flush();
+        return buffer.ToArray();
+    }
+
+    private static (int[] PostingOffsets, int[] PostingPositions, float[]? PostingFloatWeights, byte[]? PostingByteWeights,
+        int[] BlockOffsets, int[] BlockIds, int[] BlockPostingStarts, float[]? FloatMaxima, byte[]? ByteMaxima)
+        ReadBlockMaxLayout(ReadOnlySpan<byte> bytes, (uint Flags, int BlockSize, int BlockOrder, int DocumentCount, int TermCount,
+            long PostingCount, long BlockEntryCount, double QuantizationMaxWeight) header, int termCount, bool uint8)
+    {
+        using var stream = new MemoryStream(bytes.ToArray(), writable: false);
+        using var r = new BinaryReader(stream, Encoding.UTF8);
+        int postings = (int)header.PostingCount;
+        int entries = (int)header.BlockEntryCount;
+        int[] postingOffsets = ReadIntArray(r, termCount + 1, validate: offsets =>
+        {
+            if (offsets[0] != 0 || offsets[termCount] != postings)
+                throw new InvalidDataException("Posting offsets are invalid.");
+            for (int i = 0; i < termCount; i++)
+                if (offsets[i] > offsets[i + 1]) throw new InvalidDataException("Posting offsets are not monotonic.");
+        });
+        int[] positions = ReadIntArray(r, postings, validate: values =>
+        {
+            for (int i = 0; i < values.Length; i++)
+                if ((uint)values[i] >= (uint)header.DocumentCount)
+                    throw new InvalidDataException("Posting position is out of range.");
+        });
+        float[]? floatWeights = null;
+        byte[]? byteWeights = null;
+
+        if (uint8)
+        {
+            byteWeights = r.ReadBytes(postings);
+            if (byteWeights.Length != postings || byteWeights.Any(value => value == 0))
+                throw new InvalidDataException("Quantized postings are invalid.");
+        }
+        else
+        {
+            floatWeights = ReadFloatArray(r, postings);
+            for (int i = 0; i < floatWeights.Length; i++)
+                if (!float.IsFinite(floatWeights[i]) || floatWeights[i] <= 0)
+                    throw new InvalidDataException("Stored posting weight is invalid.");
+        }
+
+        int[] blockOffsets = ReadIntArray(r, termCount + 1, validate: offsets =>
+        {
+            if (offsets[0] != 0 || offsets[termCount] != entries)
+                throw new InvalidDataException("Block offsets are invalid.");
+            for (int i = 0; i < termCount; i++)
+                if (offsets[i] > offsets[i + 1]) throw new InvalidDataException("Block offsets are not monotonic.");
+        });
+        int blockCount = (header.DocumentCount + header.BlockSize - 1) / header.BlockSize;
+        int[] blockIds = ReadIntArray(r, entries, validate: values =>
+        {
+            for (int i = 0; i < values.Length; i++)
+                if ((uint)values[i] >= (uint)blockCount) throw new InvalidDataException("Block id is out of range.");
+        });
+        for (int t = 0; t < termCount; t++)
+            for (int i = blockOffsets[t] + 1; i < blockOffsets[t + 1]; i++)
+                if (blockIds[i] <= blockIds[i - 1]) throw new InvalidDataException("Block ids are not strictly ordered.");
+        int[] starts = ReadIntArray(r, entries, validate: values =>
+        {
+            for (int t = 0; t < termCount; t++)
+                for (int i = blockOffsets[t]; i < blockOffsets[t + 1]; i++)
+                    if (values[i] < postingOffsets[t] || values[i] > postingOffsets[t + 1])
+                        throw new InvalidDataException("Block posting start is out of range.");
+        });
+        float[]? floatMaxima = null;
+        byte[]? byteMaxima = null;
+        if (uint8)
+        {
+            byteMaxima = r.ReadBytes(entries);
+            if (byteMaxima.Length != entries || byteMaxima.Any(value => value == 0))
+                throw new InvalidDataException("Block maxima are invalid.");
+        }
+        else
+        {
+            floatMaxima = ReadFloatArray(r, entries);
+            for (int i = 0; i < floatMaxima.Length; i++)
+                if (!float.IsFinite(floatMaxima[i]) || floatMaxima[i] <= 0)
+                    throw new InvalidDataException("Block maximum is invalid.");
+        }
+        if (stream.Position != stream.Length) throw new InvalidDataException("Trailing bytes in block-max layout.");
+        return (postingOffsets, positions, floatWeights, byteWeights, blockOffsets, blockIds, starts, floatMaxima, byteMaxima);
+    }
+
+    private static byte[] WriteOrder(int[] order)
+    {
+        using var buffer = new MemoryStream();
+        using var w = new BinaryWriter(buffer, Encoding.UTF8, leaveOpen: true);
+        foreach (int value in order) w.Write(value);
+        w.Flush();
+        return buffer.ToArray();
+    }
+
+    private static int[] ReadOrder(ReadOnlySpan<byte> bytes, int count)
+    {
+        using var stream = new MemoryStream(bytes.ToArray(), writable: false);
+        using var r = new BinaryReader(stream, Encoding.UTF8);
+        int[] order = ReadIntArray(r, count, validate: values =>
+        {
+            var seen = new bool[count];
+            for (int i = 0; i < values.Length; i++)
+            {
+                if ((uint)values[i] >= (uint)count || seen[values[i]])
+                    throw new InvalidDataException("Document order is not a permutation.");
+                seen[values[i]] = true;
+            }
+        });
+        if (stream.Position != stream.Length) throw new InvalidDataException("Trailing bytes in order section.");
+        return order;
+    }
+
+    private static int[] ReadIntArray(BinaryReader r, int length, Action<int[]> validate)
+    {
+        if (length < 0 || length > 100_000_000) throw new InvalidDataException("Invalid array length.");
+        int[] values = new int[length];
+        for (int i = 0; i < length; i++) values[i] = r.ReadInt32();
+        validate(values);
+        return values;
+    }
+
+    private static float[] ReadFloatArray(BinaryReader r, int length)
+    {
+        if (length < 0 || length > 100_000_000) throw new InvalidDataException("Invalid array length.");
+        float[] values = new float[length];
+        for (int i = 0; i < length; i++) values[i] = BitConverter.Int32BitsToSingle(r.ReadInt32());
+        return values;
+    }
+
+    private static byte[] WriteContainer(
+        uint flags, int blockSize, int blockOrder, int documentCount, int termCount,
+        long postingCount, long blockEntryCount, double quantizationMaxWeight, byte[][] sectionBytes)
+    {
+        int tableLength = SectionCount * SectionEntryBytes;
+        int offset = HeaderBytes + tableLength;
+        int[] offsets = new int[SectionCount];
+        int[] lengths = new int[SectionCount];
+        uint[] crcs = new uint[SectionCount];
+        for (int s = 0; s < SectionCount; s++)
+        {
+            offsets[s] = offset;
+            lengths[s] = sectionBytes[s].Length;
+            crcs[s] = SegmentJournal.Crc32(sectionBytes[s]);
+            offset += lengths[s];
+        }
+        byte[] output = new byte[offset];
+        Span<byte> header = output.AsSpan(0, HeaderBytes);
+        Magic.CopyTo(header);
+        BinaryPrimitives.WriteInt32LittleEndian(header[4..], (int)CurrentVersion);
+        BinaryPrimitives.WriteInt32LittleEndian(header[8..], HeaderBytes);
+        BinaryPrimitives.WriteInt32LittleEndian(header[12..], (int)flags);
+        BinaryPrimitives.WriteInt32LittleEndian(header[16..], blockSize);
+        BinaryPrimitives.WriteInt32LittleEndian(header[20..], blockOrder);
+        BinaryPrimitives.WriteInt32LittleEndian(header[24..], documentCount);
+        BinaryPrimitives.WriteInt32LittleEndian(header[28..], termCount);
+        BinaryPrimitives.WriteInt64LittleEndian(header[32..], postingCount);
+        BinaryPrimitives.WriteInt64LittleEndian(header[40..], blockEntryCount);
+        BinaryPrimitives.WriteDoubleLittleEndian(header[48..], quantizationMaxWeight);
+        BinaryPrimitives.WriteInt32LittleEndian(header[60..], SectionCount);
+        Span<byte> table = output.AsSpan(HeaderBytes, tableLength);
+        for (int s = 0; s < SectionCount; s++)
+        {
+            int at = s * SectionEntryBytes;
+            table[at] = (byte)s;
+            BinaryPrimitives.WriteInt64LittleEndian(table[(at + 4)..], offsets[s]);
+            BinaryPrimitives.WriteInt64LittleEndian(table[(at + 12)..], lengths[s]);
+            BinaryPrimitives.WriteUInt32LittleEndian(table[(at + 20)..], crcs[s]);
+        }
+        byte[] headAndTable = [.. output.AsSpan(0, 56), .. table];
+        BinaryPrimitives.WriteUInt32LittleEndian(header[56..], SegmentJournal.Crc32(headAndTable));
+        for (int s = 0; s < SectionCount; s++) sectionBytes[s].CopyTo(output, offsets[s]);
+        return output;
+    }
+
+    private static (uint Flags, int BlockSize, int BlockOrder, int DocumentCount, int TermCount,
+        long PostingCount, long BlockEntryCount, double QuantizationMaxWeight) ReadContainer(
+        ReadOnlySpan<byte> payload, out byte[][] sections)
+    {
+        if (payload.Length < HeaderBytes + SectionCount * SectionEntryBytes)
+            throw new InvalidDataException("Sparse index payload is truncated.");
+        if (!payload[..4].SequenceEqual(Magic))
+            throw new InvalidDataException("Sparse index magic is invalid.");
+        int version = BinaryPrimitives.ReadInt32LittleEndian(payload[4..]);
+        if (version != (int)CurrentVersion)
+            throw new InvalidDataException($"Unsupported sparse index version {version}.");
+        int headerBytes = BinaryPrimitives.ReadInt32LittleEndian(payload[8..]);
+        if (headerBytes != HeaderBytes || BinaryPrimitives.ReadInt32LittleEndian(payload[60..]) != SectionCount)
+            throw new InvalidDataException("Sparse index header is invalid.");
+        uint flags = (uint)BinaryPrimitives.ReadInt32LittleEndian(payload[12..]);
+        int blockSize = BinaryPrimitives.ReadInt32LittleEndian(payload[16..]);
+        int blockOrder = BinaryPrimitives.ReadInt32LittleEndian(payload[20..]);
+        int docs = BinaryPrimitives.ReadInt32LittleEndian(payload[24..]);
+        int terms = BinaryPrimitives.ReadInt32LittleEndian(payload[28..]);
+        long postings = BinaryPrimitives.ReadInt64LittleEndian(payload[32..]);
+        long entries = BinaryPrimitives.ReadInt64LittleEndian(payload[40..]);
+        double maxWeight = BinaryPrimitives.ReadDoubleLittleEndian(payload[48..]);
+        if (docs < 0 || terms < 0 || postings < 0 || entries < 0)
+            throw new InvalidDataException("Sparse index counts are negative.");
+        int tableLength = SectionCount * SectionEntryBytes;
+        if (headerBytes + tableLength > payload.Length)
+            throw new InvalidDataException("Sparse index section table is truncated.");
+        byte[] headAndTable = [.. payload[..56], .. payload.Slice(headerBytes, tableLength)];
+        if (SegmentJournal.Crc32(headAndTable) != BinaryPrimitives.ReadUInt32LittleEndian(payload[56..]))
+            throw new InvalidDataException("Sparse index header checksum mismatch.");
+        sections = new byte[SectionCount][];
+        for (int s = 0; s < SectionCount; s++)
+        {
+            int at = headerBytes + s * SectionEntryBytes;
+            if (payload[at] != s) throw new InvalidDataException("Sparse index section kind is invalid.");
+            long off = BinaryPrimitives.ReadInt64LittleEndian(payload[(at + 4)..]);
+            long len = BinaryPrimitives.ReadInt64LittleEndian(payload[(at + 12)..]);
+            if (off < headerBytes + tableLength || len < 0 || off > payload.Length - len || len > int.MaxValue)
+                throw new InvalidDataException("Sparse index section bounds are invalid.");
+            uint crc = BinaryPrimitives.ReadUInt32LittleEndian(payload[(at + 20)..]);
+            if (SegmentJournal.Crc32(payload.Slice((int)off, (int)len)) != crc)
+                throw new InvalidDataException("Sparse index section checksum mismatch.");
+            sections[s] = payload.Slice((int)off, (int)len).ToArray();
+        }
+        return (flags, blockSize, blockOrder, docs, terms, postings, entries, maxWeight);
+    }
+
 }

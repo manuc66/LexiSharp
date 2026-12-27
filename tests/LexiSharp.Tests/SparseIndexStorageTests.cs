@@ -171,6 +171,30 @@ public class SparseIndexStorageTests
         Assert.Throws<InvalidDataException>(() => SparseIndexStorage.Load(bytes));
     }
 
+    [Theory]
+    [InlineData(SparseBlockPrecision.Float32, SparseBlockOrder.Cluster, 8)]
+    [InlineData(SparseBlockPrecision.Uint8, SparseBlockOrder.Cluster, 32)]
+    [InlineData(SparseBlockPrecision.Float32, SparseBlockOrder.Insertion, 1)]
+    public void BlockMaxEngineRoundtripsThroughLxspLayout(
+        SparseBlockPrecision precision, SparseBlockOrder order, int blockSize)
+    {
+        var provider = new QueryProvider(new Dictionary<string, float> { ["alpha"] = 1f });
+        var options = new SparseBlockMaxOptions { Precision = precision, Order = order, BlockSize = blockSize };
+        var engine = new SparseBlockMaxSearchEngine(Entries(), provider, options);
+        byte[] bytes = SparseIndexStorage.SaveBlockMax(engine);
+
+        var restored = SparseIndexStorage.LoadBlockMax(bytes, provider);
+
+        Assert.Equal(engine.Options, restored.Options);
+        Assert.Equal(engine.BlockCount, restored.BlockCount);
+        var expected = engine.Search("q");
+        var actual = restored.Search("q");
+        Assert.Equal(expected.Select(r => r.DocumentId), actual.Select(r => r.DocumentId));
+        for (int i = 0; i < expected.Count; i++) Assert.Equal(expected[i].Score, actual[i].Score, 1e-9);
+
+        Assert.Throws<InvalidDataException>(() => SparseIndexStorage.Load(bytes));
+    }
+
     [Fact]
     public void SaveRejectsNonStorableEntriesAndDuplicateIds()
     {
