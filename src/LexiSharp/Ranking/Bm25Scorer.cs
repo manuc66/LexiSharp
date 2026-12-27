@@ -711,7 +711,12 @@ public sealed class Bm25Scorer : IScoreExplainer, ITermOverlapScorer, IQueryPlan
         }
 
         /// <inheritdoc />
-        public bool TryScoreDocuments(IPostingArrayIndex index, IDocumentScoreSink sink)
+        public bool TryScoreDocuments(IPostingArrayIndex index, IDocumentScoreSink sink) =>
+            TryScoreDocumentsGated(index, sink, eligibility: null);
+
+        /// <inheritdoc />
+        public bool TryScoreDocumentsGated(
+            IPostingArrayIndex index, IDocumentScoreSink sink, OrdinalEligibility? eligibility)
         {
             if (_index.Count == 0 || _shape.AverageLength <= 0 || index.LengthsByOrdinal is not { } lengths)
                 return false;
@@ -728,7 +733,7 @@ public sealed class Bm25Scorer : IScoreExplainer, ITermOverlapScorer, IQueryPlan
                     postings[i] = PostingArrays.Empty;
             }
 
-            DocumentAtATime.Score(weights, postings, lengths, sink);
+            DocumentAtATime.Score(weights, postings, lengths, sink, eligibility);
 
             return true;
         }

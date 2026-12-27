@@ -85,6 +85,11 @@ internal interface IAccumulatingQueryPlan : ISearchQueryPlan, IAccumulatedScoreF
     /// </remarks>
     bool TryScoreDocuments(IPostingArrayIndex index, IDocumentScoreSink sink) => false;
 
+    /// <summary>Cursor pass carrying ordinal eligibility; default old pass.</summary>
+    bool TryScoreDocumentsGated(
+        IPostingArrayIndex index, IDocumentScoreSink sink, OrdinalEligibility? eligibility) =>
+        TryScoreDocuments(index, sink);
+
     /// <summary>
     /// Folds every query term into <paramref name="accumulator"/>, in query order, so each
     /// document's score is summed in the same order the per-document loop would have summed it.
@@ -184,4 +189,13 @@ internal interface ISpanAccumulatingQueryPlan : IAccumulatedScoreFinisher
         ReadOnlySpan<NormalizedTerm> terms,
         ReadOnlySpan<char> source,
         IDocumentScoreSink sink) => false;
+
+    /// <summary>Span cursor pass carrying ordinal eligibility; default old pass.</summary>
+    bool TryScoreSpanDocumentsGated(
+        ISpanPostingArrayIndex index,
+        ReadOnlySpan<NormalizedTerm> terms,
+        ReadOnlySpan<char> source,
+        IDocumentScoreSink sink,
+        OrdinalEligibility? eligibility) =>
+        TryScoreSpanDocuments(index, terms, source, sink);
 }

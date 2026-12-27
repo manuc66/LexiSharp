@@ -1101,9 +1101,10 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
             // safe.
             if (spanIndex is ISpanPostingArrayIndex arrayIndex && ShouldUseCursorPass(spanIndex, reachable))
             {
+                using OrdinalEligibility? cursorEligibility = OrdinalEligibility.Rent(options, spanIndex);
                 using var sink = new DocumentScoreSink(spanIndex, plan, options, facets, top, cancellationToken);
 
-                if (plan.TryScoreSpanDocuments(arrayIndex, terms, query, sink))
+                if (plan.TryScoreSpanDocumentsGated(arrayIndex, terms, query, sink, cursorEligibility))
                     return (sink.Counts, scoreStarted);
             }
 
@@ -1269,9 +1270,10 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
         // accumulator below is then the answer, unchanged.
         if (index is IPostingArrayIndex arrayIndex && ShouldUseCursorPass(index, reachableDocuments))
         {
+            using OrdinalEligibility? cursorEligibility = OrdinalEligibility.Rent(options, index);
             using var sink = new DocumentScoreSink(index, accumulating, options, facets, top, cancellationToken);
 
-            if (accumulating.TryScoreDocuments(arrayIndex, sink))
+            if (accumulating.TryScoreDocumentsGated(arrayIndex, sink, cursorEligibility))
                 return sink.Counts;
         }
 

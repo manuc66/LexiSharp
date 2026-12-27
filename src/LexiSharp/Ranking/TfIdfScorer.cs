@@ -241,19 +241,29 @@ public sealed class TfIdfScorer : ITermOverlapScorer, IQueryPlannableScorer, ISc
         /// TF-IDF applies no length normalization, so a document's contribution depends on its term
         /// frequency alone and the accumulation loop has nothing to carry but the idf.
         /// </remarks>
-        public bool TryAccumulate(IAccumulatingIndex index, ScoreAccumulator accumulator)
+        /// <inheritdoc />
+        public bool TryAccumulate(IAccumulatingIndex index, ScoreAccumulator accumulator) =>
+            TryAccumulateGated(index, accumulator, eligibility: null);
+
+        /// <inheritdoc />
+        public bool TryAccumulateGated(
+            IAccumulatingIndex index, ScoreAccumulator accumulator, OrdinalEligibility? eligibility)
         {
             if (_index.Count == 0)
                 return false;
 
             for (int i = 0; i < _terms.Length; i++)
-                index.Accumulate(new TfIdfWeight(_terms[i], _idf[i]), accumulator);
+                index.AccumulateGated(new TfIdfWeight(_terms[i], _idf[i]), accumulator, eligibility);
 
             return true;
         }
 
         /// <inheritdoc />
-        public bool TryScoreDocuments(IPostingArrayIndex index, IDocumentScoreSink sink)
+        /// <inheritdoc />
+        public bool TryScoreDocuments(IPostingArrayIndex index, IDocumentScoreSink sink) =>
+            TryScoreDocumentsGated(index, sink, eligibility: null);
+
+        public bool TryScoreDocumentsGated(IPostingArrayIndex index, IDocumentScoreSink sink, OrdinalEligibility? eligibility)
         {
             if (_index.Count == 0 || index.LengthsByOrdinal is not { } lengths)
                 return false;
@@ -269,7 +279,7 @@ public sealed class TfIdfScorer : ITermOverlapScorer, IQueryPlannableScorer, ISc
                     postings[i] = PostingArrays.Empty;
             }
 
-            DocumentAtATime.Score(weights, postings, lengths, sink);
+            DocumentAtATime.Score(weights, postings, lengths, sink, eligibility);
 
             return true;
         }

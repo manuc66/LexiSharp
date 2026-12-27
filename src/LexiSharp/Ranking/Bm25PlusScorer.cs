@@ -336,7 +336,13 @@ public sealed class Bm25PlusScorer : IScoreExplainer, ITermOverlapScorer, IQuery
         }
 
         /// <inheritdoc />
-        public bool TryAccumulate(IAccumulatingIndex index, ScoreAccumulator accumulator)
+        /// <inheritdoc />
+        public bool TryAccumulate(IAccumulatingIndex index, ScoreAccumulator accumulator) =>
+            TryAccumulateGated(index, accumulator, eligibility: null);
+
+        /// <inheritdoc />
+        public bool TryAccumulateGated(
+            IAccumulatingIndex index, ScoreAccumulator accumulator, OrdinalEligibility? eligibility)
         {
             // Same two guards as Score, hoisted: the accumulation only reaches documents that have
             // the term, so the per-document tf gate needs no counterpart.
@@ -345,16 +351,20 @@ public sealed class Bm25PlusScorer : IScoreExplainer, ITermOverlapScorer, IQuery
 
             for (int i = 0; i < _terms.Length; i++)
             {
-                index.Accumulate(
+                index.AccumulateGated(
                     new Bm25PlusWeight(_terms[i], _idf[i], _k1, _b, _delta, _avgLength),
-                    accumulator);
+                    accumulator, eligibility);
             }
 
             return true;
         }
 
         /// <inheritdoc />
-        public bool TryScoreDocuments(IPostingArrayIndex index, IDocumentScoreSink sink)
+        /// <inheritdoc />
+        public bool TryScoreDocuments(IPostingArrayIndex index, IDocumentScoreSink sink) =>
+            TryScoreDocumentsGated(index, sink, eligibility: null);
+
+        public bool TryScoreDocumentsGated(IPostingArrayIndex index, IDocumentScoreSink sink, OrdinalEligibility? eligibility)
         {
             if (_index.Count == 0 || _avgLength <= 0 || index.LengthsByOrdinal is not { } lengths)
                 return false;
@@ -370,7 +380,7 @@ public sealed class Bm25PlusScorer : IScoreExplainer, ITermOverlapScorer, IQuery
                     postings[i] = PostingArrays.Empty;
             }
 
-            DocumentAtATime.Score(weights, postings, lengths, sink);
+            DocumentAtATime.Score(weights, postings, lengths, sink, eligibility);
 
             return true;
         }

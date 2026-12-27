@@ -146,11 +146,13 @@ internal static class DocumentAtATime
     /// <param name="postings">The query terms' posting arrays, aligned with <paramref name="weights"/>.</param>
     /// <param name="lengths">Token count per ordinal; must cover every ordinal in the postings.</param>
     /// <param name="sink">Receives each document's ordinal and score.</param>
+    /// <param name="eligibility">Optional per-request ordinal gate evaluated before scoring.</param>
     public static void Score<TWeight>(
         ReadOnlySpan<TWeight> weights,
         Span<PostingArrays> postings,
         int[] lengths,
-        IDocumentScoreSink sink)
+        IDocumentScoreSink sink,
+        OrdinalEligibility? eligibility = null)
         where TWeight : struct, IWeightFunction
     {
         int terms = weights.Length;
@@ -219,6 +221,12 @@ internal static class DocumentAtATime
                     int ord = ordinals[at];
                     int idx = ord - baseOrd;
                     ulong bit = 1UL << idx;
+
+                    if (eligibility is not null && !eligibility.IsEligible(ord))
+                    {
+                        at++;
+                        continue;
+                    }
 
                     double contribution = weights[t].Weight(frequencies[at], lengths[ord]);
 
