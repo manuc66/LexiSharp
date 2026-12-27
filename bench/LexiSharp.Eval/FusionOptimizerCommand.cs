@@ -311,6 +311,13 @@ internal static class FusionOptimizerCommand
             "A configuration beating the baseline has to survive both the interval and the multiple-comparison correction.");
         Console.WriteLine();
 
+        IReadOnlyDictionary<string, GateDecision> gate = PairedGate.Evaluate(rows);
+        string[] accepted = [.. gate.Where(pair => pair.Key != BaselineName && pair.Value == GateDecision.Accept).Select(pair => pair.Key)];
+        string[] rejected = [.. gate.Where(pair => pair.Key != BaselineName && pair.Value == GateDecision.Reject).Select(pair => pair.Key)];
+        Console.WriteLine(
+            $"Paired gate (Holm, alpha 0.05): accepted [{string.Join(", ", accepted)}], " +
+            $"rejected [{string.Join(", ", rejected)}], rest inconclusive.");
+
         return 0;
     }
 
