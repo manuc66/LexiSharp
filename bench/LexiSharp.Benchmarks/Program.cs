@@ -73,6 +73,13 @@ public static class Program
             return;
         }
 
+        // Lexical metadata-filter selectivity sweep. See FilterSelectivityLane.
+        if (args.Length > 0 && args[0] == "filter-selectivity")
+        {
+            FilterSelectivityLane.Run(args[1..]);
+            return;
+        }
+
         // Prefix expansion against an ordered vocabulary and against the whole-vocabulary walk.
         // See VocabularyLane.
         if (args.Length > 0 && args[0] == "prefix-expansion")
