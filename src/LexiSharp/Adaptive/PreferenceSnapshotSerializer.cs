@@ -64,7 +64,18 @@ public static class PreferenceSnapshotSerializer
 
         using var reader = new BinaryReader(new MemoryStream(body), Encoding.UTF8, leaveOpen: false);
 
-        return ReadBody(reader);
+        try
+        {
+            return ReadBody(reader);
+        }
+        catch (InvalidDataException)
+        {
+            throw;
+        }
+        catch (Exception exception) when (exception is IOException or ArgumentException or OverflowException or FormatException)
+        {
+            throw new InvalidDataException("The preference snapshot body is malformed.", exception);
+        }
     }
 
     private static void WriteBody(PreferenceSnapshot snapshot, Stream destination)

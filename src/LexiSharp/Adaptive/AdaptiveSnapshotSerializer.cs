@@ -100,10 +100,21 @@ public static class AdaptiveSnapshotSerializer
 
         using var reader = new BinaryReader(new MemoryStream(body), Encoding.UTF8, leaveOpen: false);
 
-        return ReadBody(reader) with
+        try
         {
-            Signature = Convert.ToHexStringLower(signature),
-        };
+            return ReadBody(reader) with
+            {
+                Signature = Convert.ToHexStringLower(signature),
+            };
+        }
+        catch (InvalidDataException)
+        {
+            throw;
+        }
+        catch (Exception exception) when (exception is IOException or ArgumentException or OverflowException or FormatException)
+        {
+            throw new InvalidDataException("The adaptive snapshot body is malformed.", exception);
+        }
     }
 
     private static void WriteBody(AdaptiveSnapshot snapshot, Stream destination)
