@@ -18,6 +18,36 @@ internal static class SparseIndexStorage
 
     private static readonly byte[] Magic = "LXSP"u8.ToArray();
 
+    public static void SaveFile(IEnumerable<SparseIndexEntry> entries, string path)
+    {
+        ArgumentNullException.ThrowIfNull(entries);
+        ArgumentNullException.ThrowIfNull(path);
+        byte[] bytes = Save(entries);
+        string temporary = path + ".tmp";
+
+        try
+        {
+            using (var stream = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                stream.Write(bytes, 0, bytes.Length);
+                stream.Flush(flushToDisk: true);
+            }
+
+            File.Move(temporary, path, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temporary))
+                File.Delete(temporary);
+        }
+    }
+
+    public static IReadOnlyList<SparseIndexEntry> LoadFile(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        return Load(File.ReadAllBytes(path));
+    }
+
     public static void Save(IEnumerable<SparseIndexEntry> entries, Stream destination)
     {
         ArgumentNullException.ThrowIfNull(destination);

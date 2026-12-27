@@ -44,6 +44,24 @@ public class SparseIndexStorageTests
     }
 
     [Fact]
+    public void FileOverloadsRoundtripAtomically()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"lexisharp-lxsp-{Guid.NewGuid():N}.bin");
+
+        try
+        {
+            SparseIndexStorage.SaveFile(Entries(), path);
+            Assert.True(File.Exists(path));
+            Assert.False(File.Exists(path + ".tmp"));
+            Assert.Equal(2, SparseIndexStorage.LoadFile(path).Count);
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [Fact]
     public void EmptyCorpusRoundtrips()
     {
         byte[] bytes = SparseIndexStorage.Save([]);
