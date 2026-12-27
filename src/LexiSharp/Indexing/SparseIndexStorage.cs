@@ -62,6 +62,22 @@ internal static class SparseIndexStorage
         return engine;
     }
 
+    public static void Save(SparseTextSearchEngine engine, Stream destination)
+    {
+        ArgumentNullException.ThrowIfNull(engine);
+        ArgumentNullException.ThrowIfNull(destination);
+        Save(engine.ExportOrdered(), destination);
+    }
+
+    public static SparseTextSearchEngine LoadText(Stream source, ISparseEmbeddingProvider provider)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(provider);
+        var engine = new SparseTextSearchEngine(provider);
+        engine.Import(Load(source));
+        return engine;
+    }
+
     public static void Save(IEnumerable<SparseIndexEntry> entries, Stream destination)
     {
         ArgumentNullException.ThrowIfNull(destination);
