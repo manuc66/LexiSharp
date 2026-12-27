@@ -2,14 +2,16 @@ namespace LexiSharp.Linguistics;
 
 /// <summary>
 /// Raw synonym edges: one-way rewrites (<see cref="Add"/>) and bidirectional equivalence
-/// groups (<see cref="AddEquivalent"/>). Entries are plain text; the search engine tokenizes
-/// them with its own tokenizer at construction and rejects anything that does not reduce to
-/// exactly one term.
+/// groups (<see cref="AddEquivalent"/>). Entries are plain text and may be single words or
+/// multi-word phrases; the search engine tokenizes them with its own tokenizer at construction
+/// and rejects anything that produces no terms.
 /// </summary>
 /// <remarks>
-/// Expansion is one level deep and non-transitive: a query term pulls in its direct synonyms
-/// only — never synonyms of synonyms. Not thread-safe while being built; treat the instance
-/// as immutable once handed to an engine.
+/// Expansion is one level deep and non-transitive: a query phrase pulls in its direct synonyms
+/// only — never synonyms of synonyms. Multi-word entries match adjacent free query terms, longest
+/// source first. <see cref="SynonymTokenizer"/> canonicalizes single terms and still requires
+/// every entry to tokenize to exactly one term. Not thread-safe while being built; treat the
+/// instance as immutable once handed to an engine.
 /// </remarks>
 public sealed class SynonymMap
 {

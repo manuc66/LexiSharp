@@ -342,6 +342,29 @@ public sealed class LexiSharpIndex<TDocument> : IDisposable
     }
 
     /// <summary>
+    /// Returns "did you mean" suggestions for a query from the index vocabulary.
+    /// </summary>
+    /// <param name="query">The raw query text.</param>
+    /// <param name="options">Optional limits and weights; <see cref="QuerySuggestionOptions.Default"/> when null.</param>
+    public IReadOnlyList<QuerySuggestion> Suggest(string query, QuerySuggestionOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        return new QuerySuggester(_index, _tokenizer).Suggest(query, options);
+    }
+
+    /// <summary>
+    /// Returns vocabulary terms starting with the typed prefix, highest document frequency first.
+    /// </summary>
+    /// <param name="prefix">Typed text; only the normalized prefix of its last token is matched.</param>
+    /// <param name="max">Maximum number of suggestions. Default <c>10</c>.</param>
+    /// <param name="minPrefixLength">Shortest normalized prefix accepted. Default <c>1</c>.</param>
+    public IReadOnlyList<TermSuggestion> SuggestTerms(string prefix, int max = 10, int minPrefixLength = 1)
+    {
+        ArgumentNullException.ThrowIfNull(prefix);
+        return new TermSuggester(_index, _tokenizer).Suggest(prefix, max, minPrefixLength);
+    }
+
+    /// <summary>
     /// Searches the index and returns the top-ranked documents as typed hits.
     /// </summary>
     /// <param name="query">Raw query text; it is tokenized internally. When

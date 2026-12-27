@@ -105,8 +105,8 @@ public sealed record MetadataFilter
                 MetadataFilterOperator.Equal => elements.Any(e => string.Equals(e, Value, StringComparison.Ordinal)),
                 MetadataFilterOperator.NotEqual => !elements.Any(e => string.Equals(e, Value, StringComparison.Ordinal)),
                 MetadataFilterOperator.Contains => elements.Any(e => e.Contains(Value, StringComparison.Ordinal)),
-                MetadataFilterOperator.GreaterThan => elements.Any(e => Compare(e, Value) > 0),
-                MetadataFilterOperator.LessThan => elements.Any(e => Compare(e, Value) < 0),
+                MetadataFilterOperator.GreaterThan => elements.Any(e => CompareValues(e, Value) > 0),
+                MetadataFilterOperator.LessThan => elements.Any(e => CompareValues(e, Value) < 0),
                 _ => throw new InvalidOperationException($"Unknown filter operator {Operator}."),
             };
         }
@@ -116,13 +116,14 @@ public sealed record MetadataFilter
             MetadataFilterOperator.Equal => string.Equals(fieldValue, Value, StringComparison.Ordinal),
             MetadataFilterOperator.NotEqual => !string.Equals(fieldValue, Value, StringComparison.Ordinal),
             MetadataFilterOperator.Contains => fieldValue.Contains(Value, StringComparison.Ordinal),
-            MetadataFilterOperator.GreaterThan => Compare(fieldValue, Value) > 0,
-            MetadataFilterOperator.LessThan => Compare(fieldValue, Value) < 0,
+            MetadataFilterOperator.GreaterThan => CompareValues(fieldValue, Value) > 0,
+            MetadataFilterOperator.LessThan => CompareValues(fieldValue, Value) < 0,
             _ => throw new InvalidOperationException($"Unknown filter operator {Operator}."),
         };
     }
 
-    private static int Compare(string left, string right)
+    /// <summary>Numeric when both sides parse as numbers (invariant culture), ordinal otherwise.</summary>
+    internal static int CompareValues(string left, string right)
     {
         if (double.TryParse(left, System.Globalization.NumberStyles.Any,
                 System.Globalization.CultureInfo.InvariantCulture, out var leftNumber)

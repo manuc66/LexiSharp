@@ -117,6 +117,7 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
     /// <inheritdoc />
     public QueryFeatures SupportedQueryFeatures =>
         QueryFeatures.Phrases | QueryFeatures.Expansions | QueryFeatures.RequiredTerms | QueryFeatures.ProhibitedTerms
+        | QueryFeatures.RegexQueries | QueryFeatures.RangeQueries
         | (SupportsFieldScopes ? QueryFeatures.FieldScopes : QueryFeatures.None);
 
     /// <summary>
@@ -130,7 +131,7 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
     private readonly IFieldScopedScorer? _scopedScorer;
     private readonly IFieldStatisticsIndex? _fieldStatistics;
     private readonly ITokenizer _tokenizer;
-    private readonly Dictionary<string, string[]>? _synonyms;
+    private readonly SynonymTable? _synonyms;
     private readonly RetrievalTelemetry _telemetry;
 
     /// <summary>
@@ -379,10 +380,7 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
         if (options.ParseQuerySyntax && _synonyms is not null)
         {
             var expanded = new List<string>(terms);
-
-            for (int i = 0; i < terms.Count; i++)
-                AppendSynonyms(expanded, terms[i]);
-
+            _synonyms.Expand(expanded, terms);
             return scorer.TryGetQueryBound(expanded, _index, out bound);
         }
 
@@ -558,12 +556,14 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
         var requiredExpansionTerms = prepared.RequiredExpansionTerms;
         var prohibitedExpansionTerms = prepared.ProhibitedExpansionTerms;
 
-        // A query whose only positive content is a prohibited operator is still a query: it
-        // matches the complement of what it excludes. Everything else with no positive term
-        // (a whitespace query, a punctuation-only one, a vacuous phrase) matches nothing.
-        bool negativeOnly = queryTerms.Count == 0 && scopedTerms.Count == 0 && parsed is { HasProhibited: true };
+        // A query whose only positive content is a prohibited operator or a range gate is still a
+        // query: it matches the complement of what it excludes, or the documents inside the range.
+        // Everything else with no positive term (a whitespace query, a punctuation-only one, a
+        // vacuous phrase) matches nothing.
+        bool gateOnly = queryTerms.Count == 0 && scopedTerms.Count == 0
+            && parsed is { HasProhibited: true } or { HasRanges: true };
 
-        if (queryTerms.Count == 0 && scopedTerms.Count == 0 && !negativeOnly)
+        if (queryTerms.Count == 0 && scopedTerms.Count == 0 && !gateOnly)
         {
             if (instrumented)
                 _telemetry.Warning(EngineName, "query produced no searchable term: nothing to match against the vocabulary");
@@ -675,7 +675,9 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
             // and nothing else. That is the difference between decoding the candidate set and decoding
             // the page: a query-likelihood search takes this path, and its latency was dominated by
             // materializing documents it read one field of.
-            bool documentFree = options.Filters is not { Count: > 0 } && facets is null;
+            bool documentFree = options.Filters is not { Count: > 0 }
+                && facets is null
+                && parsed is not { HasRanges: true };
 
             // The ids, from the candidate enumeration when the terms reach little enough of the corpus
             // and from the ordinal space when they do not. Both are ids-only, so a store never decodes
@@ -753,15 +755,23 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
             if (document is not null && !options.PassesFilters(document))
                 return;
 
-            // Phrase gates, the required/prohibited operators and the field scopes are hard
-            // corpus gates: every one is checked before any relevance math is paid for.
-            if (parsed is { } gated
-                && (gated.HasPhrases || gated.HasQualifiers || gated.HasFieldScopes)
-                && !PassesQueryGates(
-                    documentId, gated, requiredExpansionTerms, prohibitedExpansionTerms,
-                    prepared.RequiredScopedExpansions, prepared.ProhibitedScopedExpansions))
+            // Phrase gates, the required/prohibited operators, field scopes and field ranges are
+            // hard corpus gates: every one is checked before any relevance math is paid for.
+            if (parsed is { } gated)
             {
-                return;
+                if (gated.HasRanges
+                    && (document is null || !PassesRangeGates(document, gated.Ranges)))
+                {
+                    return;
+                }
+
+                if ((gated.HasPhrases || gated.HasQualifiers || gated.HasFieldScopes)
+                    && !PassesQueryGates(
+                        documentId, gated, requiredExpansionTerms, prohibitedExpansionTerms,
+                        prepared.RequiredScopedExpansions, prepared.ProhibitedScopedExpansions))
+                {
+                    return;
+                }
             }
 
             // A pure-negative query carries no relevance signal, so its survivors get the unit
@@ -772,7 +782,7 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
             // so a query mixing `title:foo` with a free `bar` ranks on the evidence each asked for.
             // A scoped-only query never calls the scorer's unscoped entry point with an empty term
             // list: the scoped interface is the whole question.
-            double score = negativeOnly ? 1.0 : ScoreUnscoped(documentId) + ScoreScoped(documentId);
+            double score = gateOnly ? 1.0 : ScoreUnscoped(documentId) + ScoreScoped(documentId);
 
             scoredDocuments++;
 
@@ -1236,6 +1246,7 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
             parsed is { HasPhrases: true } ||
             parsed is { HasQualifiers: true } ||
             parsed is { HasFieldScopes: true } ||
+            parsed is { HasRanges: true } ||
             (filterWouldBeHonoured && !options.AccumulateFilteredQueries))
         {
             return null;
@@ -1605,6 +1616,28 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
         {
             if (MatchesScopedPhrase(documentId, parsed.ProhibitedScopedPhrases[i]))
                 return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>Applies every parsed range gate to a materialized document.</summary>
+    private static bool PassesRangeGates(SearchDocument document, IReadOnlyList<FieldRange> ranges)
+    {
+        for (int i = 0; i < ranges.Count; i++)
+        {
+            FieldRange range = ranges[i];
+            bool matches = range.Matches(document);
+
+            if (range.Operator == QueryTermOperator.Prohibited)
+            {
+                if (matches)
+                    return false;
+            }
+            else if (!matches)
+            {
+                return false;
+            }
         }
 
         return true;
@@ -2129,10 +2162,7 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
         var scoped = new List<FieldScopedTerm>(parsed.ScopedTerms);
 
         if (_synonyms is not null)
-        {
-            for (int i = 0; i < parsed.FreeTerms.Count; i++)
-                AppendSynonyms(terms, parsed.FreeTerms[i]);
-        }
+            _synonyms.Expand(terms, parsed.FreeTerms);
 
         List<string[]>? required = null;
         List<string[]>? prohibited = null;
@@ -2191,83 +2221,90 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
             (IReadOnlyList<string[]>?)prohibited ?? Array.Empty<string[]>());
     }
 
-    /// <summary>Appends the free term's direct synonyms, when the map defines any.</summary>
-    private void AppendSynonyms(List<string> terms, string freeTerm)
-    {
-        if (_synonyms!.TryGetValue(freeTerm, out var synonyms))
-        {
-            for (int i = 0; i < synonyms.Length; i++)
-                terms.Add(synonyms[i]);
-        }
-    }
-
     /// <summary>
-    /// Tokenizes every map entry with the engine tokenizer — each must yield exactly one
-    /// term — and flattens the edges into a per-term synonym table (direct edges only, so
-    /// expansion stays one level deep and non-transitive).
+    /// Tokenizes every map entry with the engine tokenizer — each must yield at least one term —
+    /// and builds the phrase-aware synonym table. Each source phrase may expand to one or more
+    /// target phrases; expansion stays one level deep and non-transitive.
     /// </summary>
-    private Dictionary<string, string[]>? ResolveSynonyms(SynonymMap? map)
+    private SynonymTable? ResolveSynonyms(SynonymMap? map)
     {
         if (map is null || map.IsEmpty)
             return null;
 
-        var resolved = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var resolved = new Dictionary<string, SourceEntry>(StringComparer.Ordinal);
+
+        void AddEdge(string[] source, string[] target)
+        {
+            string key = SourceKey(source);
+
+            if (!resolved.TryGetValue(key, out SourceEntry? entry))
+            {
+                entry = new SourceEntry(source);
+                resolved[key] = entry;
+            }
+
+            entry.Add(target);
+        }
 
         foreach (var (source, target) in map.OneWay)
-            AddEdge(resolved, RequireSingleTerm(source), RequireSingleTerm(target));
+            AddEdge(RequireTerms(source), RequireTerms(target));
 
         foreach (var group in map.Groups)
         {
             // Every member to every other member: bidirectional by construction.
-            var members = new string[group.Length];
+            var members = new string[group.Length][];
             for (int i = 0; i < group.Length; i++)
-                members[i] = RequireSingleTerm(group[i]);
+                members[i] = RequireTerms(group[i]);
 
             for (int i = 0; i < members.Length; i++)
             {
                 for (int j = 0; j < members.Length; j++)
                 {
                     if (i != j)
-                        AddEdge(resolved, members[i], members[j]);
+                        AddEdge(members[i], members[j]);
                 }
             }
         }
 
-        var table = new Dictionary<string, string[]>(resolved.Count, StringComparer.Ordinal);
+        var table = new SynonymTable();
 
-        foreach (var (term, targets) in resolved)
-            table[term] = targets.ToArray();
+        foreach (SourceEntry entry in resolved.Values)
+            table.Add(entry.Source, entry.Targets);
 
-        return table;
+        return table.IsEmpty ? null : table;
     }
 
-    private static void AddEdge(Dictionary<string, HashSet<string>> resolved, string source, string target)
+    private static string SourceKey(string[] source) => string.Join('\u001F', source);
+
+    private sealed class SourceEntry(string[] source)
     {
-        if (!resolved.TryGetValue(source, out var targets))
+        private readonly HashSet<string> _seen = new(StringComparer.Ordinal);
+        private readonly List<string[]> _targets = [];
+
+        public string[] Source { get; } = source;
+
+        public IReadOnlyList<string[]> Targets => _targets;
+
+        public void Add(string[] target)
         {
-            targets = new HashSet<string>(StringComparer.Ordinal);
-            resolved[source] = targets;
+            if (_seen.Add(SourceKey(target)))
+                _targets.Add(target);
         }
-
-        targets.Add(target);
     }
 
-    /// <summary>Tokenizes one raw map entry; it must reduce to exactly one term.</summary>
-    private string RequireSingleTerm(string entry)
+    /// <summary>Tokenizes one raw map entry; it must reduce to at least one term.</summary>
+    private string[] RequireTerms(string entry)
     {
-        var terms = _tokenizer.Tokenize(entry);
+        IReadOnlyList<string> terms = _tokenizer.Tokenize(entry);
 
-        if (terms.Count != 1)
+        if (terms.Count == 0)
         {
-            // nameof, not a literal: ParamName is meant to name a parameter of *this* method, and a
-            // caller reading "synonyms" off the exception has no way to find the argument it is
-            // about — the parameter is `entry`, and only nameof keeps the two from drifting.
             throw new ArgumentException(
-                $"Synonym entries must tokenize to exactly one term, but '{entry}' produced {terms.Count}.",
+                $"Synonym entries must tokenize to at least one term, but '{entry}' produced none.",
                 nameof(entry));
         }
 
-        return terms[0];
+        return terms as string[] ?? terms.ToArray();
     }
 
     /// <summary>
@@ -2323,6 +2360,13 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
             throw new NotSupportedException(
                 $"{EngineName}.Explain does not model field-scoped terms: a ScoreExplanation has no " +
                 "field per contribution. Run the search and compare its scores instead.");
+        }
+
+        if (prepared.Parsed is { HasRanges: true })
+        {
+            throw new NotSupportedException(
+                $"{EngineName}.Explain does not model field range gates: the explanation covers " +
+                "only the scored terms. Run the search and compare its scores instead.");
         }
 
         return explainer.Explain(documentId, prepared.Terms, _index);

@@ -38,4 +38,13 @@ public enum QueryFeatures
     /// <c>key:value</c> stay ordinary text unless the corpus really has a field of that name.
     /// </remarks>
     FieldScopes = 16,
+
+    /// <summary>Regular-expression atoms between slashes, matching whole vocabulary terms: <c>/mach.*/</c>.</summary>
+    RegexQueries = 32,
+
+    /// <summary>
+    /// Field ranges and comparisons over structured fields: <c>year:[2020 TO 2024]</c>,
+    /// <c>year:{2020 TO 2024}</c>, <c>year:&gt;=2020</c>.
+    /// </summary>
+    RangeQueries = 64,
 }

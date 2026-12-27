@@ -73,6 +73,35 @@ public sealed class DemoSearchServiceLanesTests
     }
 
     [Fact]
+    public void SuggestQueries_CorrectsATypoInTheQuery()
+    {
+        var corpus = DemoCorpusCatalog.Load(DemoCorpusCatalog.BuiltIn, null, "/nonexistent");
+        var service = new DemoSearchService(corpus, WordSegmentation.UnicodeWordBoundaries);
+
+        var suggestions = service.SuggestQueries("refrsh token", 3);
+
+        Assert.NotEmpty(suggestions);
+        Assert.Contains("refresh", suggestions[0].Text, StringComparison.Ordinal);
+        Assert.NotEmpty(suggestions[0].Corrections);
+        Assert.Empty(service.SuggestQueries("", 3));
+    }
+
+    [Fact]
+    public void SuggestTerms_CompletesPrefixFromTheLexicalIndex()
+    {
+        var corpus = DemoCorpusCatalog.Load(DemoCorpusCatalog.BuiltIn, null, "/nonexistent");
+        var service = new DemoSearchService(corpus, WordSegmentation.UnicodeWordBoundaries);
+
+        var suggestions = service.SuggestTerms("rank", 5);
+
+        Assert.NotEmpty(suggestions);
+        Assert.All(suggestions, suggestion => Assert.StartsWith("rank", suggestion.Term, StringComparison.Ordinal));
+        Assert.True(suggestions.Zip(suggestions.Skip(1), static (left, right) => left.DocumentFrequency >= right.DocumentFrequency).All(order => order));
+        Assert.True(service.SuggestTerms("rank", 2).Count <= 2);
+        Assert.Empty(service.SuggestTerms("", 5));
+    }
+
+    [Fact]
     public void EvaluateSearch_ReturnsAllLanesWithNdcg()
     {
         var corpus = DemoCorpusCatalog.Load(DemoCorpusCatalog.BuiltIn, null, "/nonexistent");

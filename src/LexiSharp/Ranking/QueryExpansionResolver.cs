@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using LexiSharp.Core;
 using LexiSharp.Similarity;
 
@@ -110,7 +111,7 @@ internal sealed class QueryExpansionResolver
         // An index that cannot enumerate its vocabulary answers every atom with its literal base —
         // no walk, so no atom budget is spent and no cap can be reached.
         if (_vocabulary is null)
-            return [expansion.BaseTerm];
+            return expansion.Kind is QueryExpansionKind.Regex or QueryExpansionKind.Wildcard ? [] : [expansion.BaseTerm];
 
         QueryExpansion key = expansion with { Operator = QueryTermOperator.None };
 
@@ -126,6 +127,10 @@ internal sealed class QueryExpansionResolver
 
         if (expansion.Kind == QueryExpansionKind.Prefix)
             ExpandPrefix(terms, expansion);
+        else if (expansion.Kind == QueryExpansionKind.Regex)
+            ExpandRegex(terms, expansion);
+        else if (expansion.Kind == QueryExpansionKind.Wildcard)
+            ExpandWildcard(terms, expansion);
         else if (_fuzzyOnlyOutOfVocabulary && _vocabulary.DocumentFrequency(expansion.BaseTerm) > 0)
             terms.Add(expansion.BaseTerm);
         else
@@ -138,9 +143,8 @@ internal sealed class QueryExpansionResolver
     }
 
     private static ArgumentException TooManyAtoms() =>
-        new($"A query may carry at most {RankedTextSearchEngine.MaxExpansionAtoms} distinct prefix/fuzzy " +
-            "atoms (prefix and fuzzy terms are resolved one vocabulary walk each). Split the query, or " +
-            "drop the repeated operators.");
+        new($"A query may carry at most {RankedTextSearchEngine.MaxExpansionAtoms} distinct prefix/fuzzy/regex " +
+            "atoms (each atom is resolved one vocabulary walk). Split the query, or drop the repeated operators.");
 
     /// <summary>
     /// Every vocabulary term starting with the base (ordinal), highest document frequency first
@@ -183,6 +187,54 @@ internal sealed class QueryExpansionResolver
             if (term.StartsWith(prefix, StringComparison.Ordinal))
                 yield return term;
         }
+    }
+
+    /// <summary>
+    /// Appends every vocabulary term the regex matches as a whole term, highest document frequency
+    /// first then ordinal, capped at <see cref="RankedTextSearchEngine.MaxExpansionsPerAtom"/>.
+    /// </summary>
+    private void ExpandRegex(List<string> terms, QueryExpansion expansion)
+    {
+        if (!QueryRegex.TryCompile(expansion.BaseTerm, out Regex? regex) || regex is null)
+            return;
+
+        ExpandPattern(terms, regex.IsMatch);
+    }
+
+    /// <summary>
+    /// Appends every vocabulary term the wildcard matches as a whole term, highest document
+    /// frequency first then ordinal, capped at <see cref="RankedTextSearchEngine.MaxExpansionsPerAtom"/>.
+    /// </summary>
+    private void ExpandWildcard(List<string> terms, QueryExpansion expansion)
+    {
+        if (!QueryWildcard.TryCompile(expansion.BaseTerm, out Regex? regex) || regex is null)
+            return;
+
+        ExpandPattern(terms, regex.IsMatch);
+    }
+
+    private void ExpandPattern(List<string> terms, Func<string, bool> matchesTerm)
+    {
+        var matches = new List<(string Term, int Frequency)>();
+
+        foreach (string term in _vocabulary!.Vocabulary)
+        {
+            if (!matchesTerm(term))
+                continue;
+
+            matches.Add((term, _vocabulary.DocumentFrequency(term)));
+        }
+
+        matches.Sort(static (left, right) =>
+        {
+            int byFrequency = right.Frequency.CompareTo(left.Frequency);
+            return byFrequency != 0 ? byFrequency : string.CompareOrdinal(left.Term, right.Term);
+        });
+
+        int count = Math.Min(matches.Count, RankedTextSearchEngine.MaxExpansionsPerAtom);
+
+        for (int i = 0; i < count; i++)
+            terms.Add(matches[i].Term);
     }
 
     /// <summary>

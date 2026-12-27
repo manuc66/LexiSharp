@@ -99,6 +99,12 @@ await using var app = builder.Build();
 app.UseDefaultFiles();
 app.UseStaticFiles();
 
+app.MapGet("/api/suggest", (DemoSearchService service, string? q, int? limit) =>
+    Results.Ok(service.SuggestTerms(q ?? string.Empty, Math.Clamp(limit ?? 8, 1, 25))));
+
+app.MapGet("/api/did-you-mean", (DemoSearchService service, string? q, int? limit) =>
+    Results.Ok(service.SuggestQueries(q ?? string.Empty, Math.Clamp(limit ?? 3, 1, 5))));
+
 app.MapGet("/api/compare", (DemoSearchService service, string? q, int? limit, string? sessionId) =>
     string.IsNullOrWhiteSpace(q)
         ? Results.BadRequest(new { error = "The 'q' query parameter is required." })

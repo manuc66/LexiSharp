@@ -143,12 +143,14 @@ public class QuerySyntaxTests
 
         Assert.Equal(
             QueryFeatures.Phrases | QueryFeatures.Expansions
-                | QueryFeatures.RequiredTerms | QueryFeatures.ProhibitedTerms | QueryFeatures.FieldScopes,
+                | QueryFeatures.RequiredTerms | QueryFeatures.ProhibitedTerms | QueryFeatures.FieldScopes
+                | QueryFeatures.RegexQueries | QueryFeatures.RangeQueries,
             ((IQuerySyntaxSupport)fieldAware).SupportedQueryFeatures);
 
         Assert.Equal(
             QueryFeatures.Phrases | QueryFeatures.Expansions
-                | QueryFeatures.RequiredTerms | QueryFeatures.ProhibitedTerms,
+                | QueryFeatures.RequiredTerms | QueryFeatures.ProhibitedTerms
+                | QueryFeatures.RegexQueries | QueryFeatures.RangeQueries,
             ((IQuerySyntaxSupport)fieldBlind).SupportedQueryFeatures);
 
         // The declaration is the truth, not a label: the field-blind engine refuses the query.
@@ -198,7 +200,8 @@ public class QuerySyntaxTests
 
         Assert.Equal(
             QueryFeatures.Phrases | QueryFeatures.Expansions
-                | QueryFeatures.RequiredTerms | QueryFeatures.ProhibitedTerms,
+                | QueryFeatures.RequiredTerms | QueryFeatures.ProhibitedTerms
+                | QueryFeatures.RegexQueries | QueryFeatures.RangeQueries,
             ((IQuerySyntaxSupport)engine).SupportedQueryFeatures);
     }
 

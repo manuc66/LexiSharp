@@ -109,8 +109,17 @@ public sealed record ParsedQuery(
         || ScopedPhrases.Count > 0 || RequiredScopedPhrases.Count > 0
         || ProhibitedScopedPhrases.Count > 0;
 
-    /// <summary>Whether at least one prefix/fuzzy atom applies.</summary>
+    /// <summary>Whether at least one prefix/fuzzy/regex atom applies.</summary>
     public bool HasExpansions => Expansions.Count > 0;
+
+    /// <summary>
+    /// Field ranges and comparisons parsed from the query (<c>year:[2020 TO 2024]</c>,
+    /// <c>year:&gt;=2020</c>). Empty when the query carries none.
+    /// </summary>
+    public IReadOnlyList<FieldRange> Ranges { get; init; } = Array.Empty<FieldRange>();
+
+    /// <summary>Whether the query carries at least one field range or comparison.</summary>
+    public bool HasRanges => Ranges.Count > 0;
 
     /// <summary>Whether the query writes at least one field scope.</summary>
     public bool HasFieldScopes
@@ -258,7 +267,10 @@ public static class QueryParser
         query.IndexOf('"') < 0
         && !ContainsExpansionMarker(query)
         && !ContainsOperatorToken(query)
-        && !ContainsFieldScope(query, fields);
+        && !ContainsFieldScope(query, fields)
+        && !ContainsRegexAtom(query, fields)
+        && !ContainsWildcardAtom(query, fields)
+        && !ContainsRangeAtom(query, fields);
 
     /// <summary>
     /// Tokenizes <paramref name="query"/> into free terms, phrase constraints and expansion
@@ -283,7 +295,10 @@ public static class QueryParser
 
         if (!ContainsExpansionMarker(query) &&
             !ContainsOperatorToken(query) &&
-            !ContainsFieldScope(query, fields))
+            !ContainsFieldScope(query, fields) &&
+            !ContainsRegexAtom(query, fields) &&
+            !ContainsWildcardAtom(query, fields) &&
+            !ContainsRangeAtom(query, fields))
         {
             return ParseQuotesOnly(query, tokenizer);
         }
@@ -434,6 +449,7 @@ public static class QueryParser
             ScopedPhrases = state.Scope?.Phrases ?? (IReadOnlyList<FieldScopedPhrase>)Array.Empty<FieldScopedPhrase>(),
             RequiredScopedPhrases = state.Scope?.RequiredPhrases ?? (IReadOnlyList<FieldScopedPhrase>)Array.Empty<FieldScopedPhrase>(),
             ProhibitedScopedPhrases = state.Scope?.ProhibitedPhrases ?? (IReadOnlyList<FieldScopedPhrase>)Array.Empty<FieldScopedPhrase>(),
+            Ranges = state.Ranges ?? (IReadOnlyList<FieldRange>)Array.Empty<FieldRange>(),
         };
     }
 
@@ -863,6 +879,7 @@ public static class QueryParser
         public List<IReadOnlyList<string>>? RequiredPhrases;
         public List<IReadOnlyList<string>>? ProhibitedPhrases;
         public List<QueryExpansion>? Expansions;
+        public List<FieldRange>? Ranges;
         public ScopeState? Scope;
     }
 
@@ -875,7 +892,11 @@ public static class QueryParser
         if (segment.Length == 0)
             return;
 
-        if (!ContainsOperatorToken(segment) && !ContainsFieldScope(segment, fields))
+        if (!ContainsOperatorToken(segment) &&
+            !ContainsFieldScope(segment, fields) &&
+            !ContainsRegexAtom(segment, fields) &&
+            !ContainsWildcardAtom(segment, fields) &&
+            !ContainsRangeAtom(segment, fields))
         {
             AppendFree(state.FreeTerms ??= new List<string>(), ref state, segment, tokenizer, field: null);
             return;
@@ -890,11 +911,18 @@ public static class QueryParser
 
             int start = i;
 
+            if (start >= segment.Length)
+                break;
+
+            if (TryReadRangeAtom(segment, start, fields, out FieldRange range, out int rangeEnd))
+            {
+                (state.Ranges ??= new List<FieldRange>()).Add(range);
+                i = rangeEnd;
+                continue;
+            }
+
             while (i < segment.Length && !char.IsWhiteSpace(segment[i]))
                 i++;
-
-            if (start == i)
-                break;
 
             var token = segment[start..i];
             var termOperator = QueryTermOperator.None;
@@ -907,11 +935,47 @@ public static class QueryParser
 
             if (TrySplitFieldScope(token, fields, out string field, out var scopedToken))
             {
+                if (QueryRegex.TryReadPattern(scopedToken, out string scopedPattern))
+                {
+                    (state.Expansions ??= new List<QueryExpansion>()).Add(
+                        new QueryExpansion(scopedPattern, QueryExpansionKind.Regex)
+                        {
+                            Operator = termOperator,
+                            Field = field,
+                        });
+                    continue;
+                }
+
+                if (QueryWildcard.TryReadPattern(scopedToken, out string scopedWildcard))
+                {
+                    (state.Expansions ??= new List<QueryExpansion>()).Add(
+                        new QueryExpansion(scopedWildcard, QueryExpansionKind.Wildcard)
+                        {
+                            Operator = termOperator,
+                            Field = field,
+                        });
+                    continue;
+                }
+
                 var literal = new List<string>(4);
                 int firstScopedExpansion = state.Expansions?.Count ?? 0;
                 AppendFree(literal, ref state, scopedToken, tokenizer, field);
                 ApplyOperator(ref state, firstScopedExpansion, termOperator);
                 (state.Scope ??= new ScopeState()).Add(literal, termOperator, field);
+                continue;
+            }
+
+            if (QueryRegex.TryReadPattern(token, out string unscopedPattern))
+            {
+                (state.Expansions ??= new List<QueryExpansion>()).Add(
+                    new QueryExpansion(unscopedPattern, QueryExpansionKind.Regex) { Operator = termOperator });
+                continue;
+            }
+
+            if (QueryWildcard.TryReadPattern(token, out string unscopedWildcard))
+            {
+                (state.Expansions ??= new List<QueryExpansion>()).Add(
+                    new QueryExpansion(unscopedWildcard, QueryExpansionKind.Wildcard) { Operator = termOperator });
                 continue;
             }
 
@@ -928,6 +992,236 @@ public static class QueryParser
             AppendFree(target, ref state, token, tokenizer, field: null);
             ApplyOperator(ref state, firstExpansion, termOperator);
         }
+    }
+
+    /// <summary>
+    /// Reads a field range starting at <paramref name="start"/>: a bracketed range
+    /// (<c>field:[a TO b]</c>, <c>field:{a TO b}</c>, optionally preceded by <c>+</c>/<c>-</c>) or
+    /// a comparison (<c>field:&gt;=a</c>, <c>field:&lt;a</c>). The field must be known; the range
+    /// consumes interior whitespace, so it is recognized before the whitespace token loop.
+    /// </summary>
+    private static bool TryReadRangeAtom(
+        ReadOnlySpan<char> text,
+        int start,
+        IReadOnlySet<string>? fields,
+        out FieldRange range,
+        out int end)
+    {
+        range = null!;
+        end = start;
+
+        if (fields is not { Count: > 0 })
+            return false;
+
+        int i = start;
+        var termOperator = QueryTermOperator.None;
+
+        if (i + 1 < text.Length && text[i] is '+' or '-' && !char.IsWhiteSpace(text[i + 1]))
+        {
+            termOperator = text[i] == '+' ? QueryTermOperator.Required : QueryTermOperator.Prohibited;
+            i++;
+        }
+
+        int nameStart = i;
+
+        while (i < text.Length && text[i] != ':' && !char.IsWhiteSpace(text[i]))
+            i++;
+
+        if (i == nameStart || i >= text.Length || text[i] != ':')
+            return false;
+
+        string field = text[nameStart..i].ToString();
+
+        if (!fields.Contains(field))
+            return false;
+
+        int rest = i + 1;
+
+        if (rest >= text.Length)
+            return false;
+
+        if (text[rest] is '[' or '{')
+        {
+            bool includeLower = text[rest] == '[';
+            int close = rest + 1;
+
+            while (close < text.Length && text[close] is not (']' or '}'))
+                close++;
+
+            if (close >= text.Length)
+                return false;
+
+            int after = close + 1;
+
+            if (after < text.Length && !char.IsWhiteSpace(text[after]))
+                return false;
+
+            bool includeUpper = text[close] == ']';
+            ReadOnlySpan<char> interior = text[(rest + 1)..close];
+            int to = interior.IndexOf(" TO ", StringComparison.OrdinalIgnoreCase);
+
+            if (to < 0)
+                return false;
+
+            if (!TryParseRangeBound(interior[..to], out string? lower) ||
+                !TryParseRangeBound(interior[(to + 4)..], out string? upper))
+            {
+                return false;
+            }
+
+            range = new FieldRange(field, lower, upper, includeLower, includeUpper) { Operator = termOperator };
+            end = after;
+            return true;
+        }
+
+        int valueStart;
+
+        if (text[rest] == '>')
+        {
+            bool inclusive = rest + 1 < text.Length && text[rest + 1] == '=';
+            valueStart = rest + (inclusive ? 2 : 1);
+            if (valueStart >= text.Length || char.IsWhiteSpace(text[valueStart]))
+                return false;
+
+            int valueEnd = valueStart;
+            while (valueEnd < text.Length && !char.IsWhiteSpace(text[valueEnd]))
+                valueEnd++;
+
+            range = new FieldRange(field, text[valueStart..valueEnd].ToString(), null, inclusive, false)
+            {
+                Operator = termOperator,
+            };
+            end = valueEnd;
+            return true;
+        }
+
+        if (text[rest] == '<')
+        {
+            bool inclusive = rest + 1 < text.Length && text[rest + 1] == '=';
+            valueStart = rest + (inclusive ? 2 : 1);
+            if (valueStart >= text.Length || char.IsWhiteSpace(text[valueStart]))
+                return false;
+
+            int valueEnd = valueStart;
+            while (valueEnd < text.Length && !char.IsWhiteSpace(text[valueEnd]))
+                valueEnd++;
+
+            range = new FieldRange(field, null, text[valueStart..valueEnd].ToString(), false, inclusive)
+            {
+                Operator = termOperator,
+            };
+            end = valueEnd;
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool TryParseRangeBound(ReadOnlySpan<char> raw, out string? bound)
+    {
+        bound = null;
+        var trimmed = raw.Trim();
+
+        if (trimmed.IsEmpty)
+            return false;
+
+        if (trimmed is "*")
+            return true;
+
+        bound = trimmed.ToString();
+        return true;
+    }
+
+    /// <summary>Whether any whitespace-delimited token is a valid complete regex atom.</summary>
+    private static bool ContainsRegexAtom(ReadOnlySpan<char> text, IReadOnlySet<string>? fields)
+    {
+        int i = 0;
+
+        while (i < text.Length)
+        {
+            while (i < text.Length && char.IsWhiteSpace(text[i]))
+                i++;
+
+            int start = i;
+
+            while (i < text.Length && !char.IsWhiteSpace(text[i]))
+                i++;
+
+            if (start == i)
+                break;
+
+            var token = text[start..i];
+
+            if (token.Length > 1 && token[0] is '+' or '-')
+                token = token[1..];
+
+            if (TrySplitFieldScope(token, fields, out _, out var scopedToken))
+                token = scopedToken;
+
+            if (QueryRegex.TryReadPattern(token, out _))
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>Whether any whitespace-delimited token is a wildcard atom.</summary>
+    private static bool ContainsWildcardAtom(ReadOnlySpan<char> text, IReadOnlySet<string>? fields)
+    {
+        int i = 0;
+
+        while (i < text.Length)
+        {
+            while (i < text.Length && char.IsWhiteSpace(text[i]))
+                i++;
+
+            int start = i;
+
+            while (i < text.Length && !char.IsWhiteSpace(text[i]))
+                i++;
+
+            if (start == i)
+                break;
+
+            var token = text[start..i];
+
+            if (token.Length > 1 && token[0] is '+' or '-')
+                token = token[1..];
+
+            if (TrySplitFieldScope(token, fields, out _, out var scopedToken))
+                token = scopedToken;
+
+            if (QueryWildcard.TryReadPattern(token, out _))
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>Whether any token starts a valid field range or comparison atom.</summary>
+    private static bool ContainsRangeAtom(ReadOnlySpan<char> text, IReadOnlySet<string>? fields)
+    {
+        if (fields is not { Count: > 0 } || text.IndexOf(':') < 0)
+            return false;
+
+        int i = 0;
+
+        while (i < text.Length)
+        {
+            while (i < text.Length && char.IsWhiteSpace(text[i]))
+                i++;
+
+            if (i >= text.Length)
+                break;
+
+            if (TryReadRangeAtom(text, i, fields, out _, out int end))
+                return true;
+
+            while (i < text.Length && !char.IsWhiteSpace(text[i]))
+                i++;
+        }
+
+        return false;
     }
 
     /// <summary>

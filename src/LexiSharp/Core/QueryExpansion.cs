@@ -8,6 +8,12 @@ public enum QueryExpansionKind
 
     /// <summary><c>term~</c> / <c>term~N</c> — vocabulary terms within N edits of the base.</summary>
     Fuzzy,
+
+    /// <summary><c>/pattern/</c> — vocabulary terms the whole regular expression matches.</summary>
+    Regex,
+
+    /// <summary><c>?</c> and <c>*</c> wildcards — vocabulary terms matching the whole pattern.</summary>
+    Wildcard,
 }
 
 /// <summary>What a query atom asks of the documents that contain it.</summary>
@@ -28,11 +34,18 @@ public enum QueryTermOperator
 /// tokenized to exactly one term) is matched against the index vocabulary instead of being
 /// looked up literally. Never produced inside a quoted phrase segment.
 /// </summary>
-/// <param name="BaseTerm">The normalized base term, operator stripped.</param>
-/// <param name="Kind">Prefix (<c>term*</c>) or fuzzy (<c>term~N</c>).</param>
+/// <param name="BaseTerm">
+/// The normalized base term, operator stripped. For a <see cref="QueryExpansionKind.Regex"/> atom,
+/// the unescaped pattern between the slashes; for a <see cref="QueryExpansionKind.Wildcard"/> atom,
+/// the normalized wildcard pattern.
+/// </param>
+/// <param name="Kind">
+/// Prefix (<c>term*</c>), fuzzy (<c>term~N</c>), regex (<c>/pattern/</c>) or wildcard
+/// (<c>mach?ne</c>, <c>m*ne</c>).
+/// </param>
 /// <param name="MaxEdits">
 /// Fuzzy only: edit-distance budget, clamped to <c>[0, 2]</c> (default 1 when no count is
-/// written). Ignored for prefix expansions.
+/// written). Ignored for prefix, regex and wildcard expansions.
 /// </param>
 public sealed record QueryExpansion(
     string BaseTerm,

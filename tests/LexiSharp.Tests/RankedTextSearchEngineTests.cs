@@ -614,20 +614,73 @@ public class RankedTextSearchEngineTests
     }
 
     [Fact]
-    public void Constructor_SynonymEntryNotReducingToOneTerm_Throws()
+    public void Constructor_SynonymEntryReducingToNoTerms_Throws()
     {
         var index = new InMemoryTextIndex();
 
-        var multiToken = Assert.Throws<ArgumentException>(() =>
-            new RankedTextSearchEngine(index, new Bm25Scorer(), synonyms: new SynonymMap().Add("car engine", "motor")));
-        Assert.Contains("car engine", multiToken.Message);
-
-        // A single character is dropped by the default tokenizer: zero terms, same rejection.
-        Assert.Throws<ArgumentException>(() =>
+        // A single character is dropped by the default tokenizer: zero terms, rejected.
+        var empty = Assert.Throws<ArgumentException>(() =>
             new RankedTextSearchEngine(index, new Bm25Scorer(), synonyms: new SynonymMap().Add("x", "motor")));
+        Assert.Contains("x", empty.Message);
 
         Assert.Throws<ArgumentException>(() =>
             new RankedTextSearchEngine(index, new Bm25Scorer(), synonyms: new SynonymMap().AddEquivalent("only")));
+    }
+
+    [Fact]
+    public void Search_MultiWordSynonym_ExpandsInBothDirections()
+    {
+        var docs = new[]
+        {
+            new SearchDocument("1", "the new york office"),
+            new SearchDocument("2", "the nyc office"),
+            new SearchDocument("3", "the london office"),
+        };
+        var synonyms = new SynonymMap().AddEquivalent("new york", "nyc");
+
+        var fromPhrase = CreateEngineWithSynonyms(docs, synonyms)
+            .Search("new york", new SearchOptions(Limit: 10));
+        Assert.Equal(["1", "2"], fromPhrase.Select(r => r.DocumentId).OrderBy(x => x, StringComparer.Ordinal));
+
+        var fromShort = CreateEngineWithSynonyms(docs, synonyms)
+            .Search("nyc", new SearchOptions(Limit: 10));
+        Assert.Equal(["1", "2"], fromShort.Select(r => r.DocumentId).OrderBy(x => x, StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void Search_MultiWordSynonym_IsOneWayWhenAddedOneWay()
+    {
+        var docs = new[]
+        {
+            new SearchDocument("1", "the new york office"),
+            new SearchDocument("2", "the nyc office"),
+        };
+        var synonyms = new SynonymMap().Add("new york", "nyc");
+
+        var forward = CreateEngineWithSynonyms(docs, synonyms)
+            .Search("new york", new SearchOptions(Limit: 10));
+        Assert.Equal(["1", "2"], forward.Select(r => r.DocumentId).OrderBy(x => x, StringComparer.Ordinal));
+
+        var reverse = CreateEngineWithSynonyms(docs, synonyms)
+            .Search("nyc", new SearchOptions(Limit: 10));
+        Assert.Equal(["2"], reverse.Select(r => r.DocumentId));
+    }
+
+    [Fact]
+    public void Search_MultiWordSynonym_DoesNotApplyInsideQuotedPhrase()
+    {
+        var docs = new[]
+        {
+            new SearchDocument("1", "the new york office"),
+            new SearchDocument("2", "the nyc office"),
+        };
+        var synonyms = new SynonymMap().AddEquivalent("new york", "nyc");
+
+        var results = CreateEngineWithSynonyms(docs, synonyms)
+            .Search("\"new york\"", new SearchOptions(Limit: 10));
+
+        var hit = Assert.Single(results);
+        Assert.Equal("1", hit.DocumentId);
     }
 
     [Fact]

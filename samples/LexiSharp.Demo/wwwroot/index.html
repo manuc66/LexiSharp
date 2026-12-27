@@ -34,6 +34,28 @@
     border: 1px solid var(--border); background: var(--panel); color: var(--text); font-size: 15px;
   }
   input[type=search]:focus { outline: none; border-color: var(--accent); }
+  .search-box { position: relative; flex: 1 1 320px; min-width: 220px; }
+  .search-box input[type=search] { width: 100%; }
+  .suggestions {
+    position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 10;
+    margin: 0; padding: 4px; list-style: none; background: var(--panel);
+    border: 1px solid var(--border); border-radius: 10px; max-height: 280px;
+    overflow-y: auto; box-shadow: 0 12px 24px rgba(0, 0, 0, .35);
+  }
+  .suggestions[hidden] { display: none; }
+  .suggestion {
+    display: flex; justify-content: space-between; align-items: baseline; gap: 10px;
+    padding: 8px 10px; border-radius: 7px; cursor: pointer; font-size: 13.5px;
+  }
+  .suggestion:hover, .suggestion.active { background: var(--panel-2); }
+  .suggestion-term { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .suggestion-df { color: var(--muted); font-size: 11.5px; flex: none; }
+  .did-you-mean button {
+    padding: 2px 8px; margin: 0 2px; font-size: 12px; border-radius: 6px;
+    background: var(--panel-2); color: var(--accent); border: 1px solid var(--border);
+    font-weight: 500; cursor: pointer;
+  }
+  .did-you-mean button:hover { border-color: var(--accent); }
   button {
     padding: 12px 18px; border-radius: 10px; border: 1px solid transparent; cursor: pointer;
     background: var(--accent); color: #06101f; font-weight: 600; font-size: 14px;
@@ -138,14 +160,19 @@
 
 <div id="search-view">
   <div class="bar">
-    <label class="sr-only" for="q">Search query</label>
-    <input id="q" type="search" placeholder="e.g. refresh token, ranking quality, vector database…" autocomplete="off" />
+    <div class="search-box">
+      <label class="sr-only" for="q">Search query</label>
+      <input id="q" type="search" placeholder="e.g. refresh token, ranking quality, vector database…" autocomplete="off"
+             aria-autocomplete="list" aria-controls="suggestions" aria-expanded="false" />
+      <ul id="suggestions" class="suggestions" role="listbox" aria-label="Term suggestions" hidden></ul>
+    </div>
     <button id="go">Search</button>
     <button id="clear" class="ghost">Clear</button>
   </div>
   <div id="chips" class="chips"></div>
   <div class="meta" style="font-size:12px;">Syntax: <code>"phrase"</code>, <code>+required</code>, <code>-prohibited</code>, <code>prefix*</code>. Dense lanes search the plain words when a phrase is used.</div>
   <div id="syntax-note" class="meta" style="font-size:12px;"></div>
+  <div id="did-you-mean" class="meta did-you-mean" style="font-size:12px;"></div>
   <div id="meta" class="meta"></div>
   <div id="error" class="err"></div>
   <div id="lanes" class="lanes"></div>
@@ -358,10 +385,126 @@ function render(response) {
   }));
 }
 
+let suggestionItems = [];
+let activeSuggestion = -1;
+let suggestTimer = 0;
+let suggestController = null;
+
+function hideSuggestions() {
+  suggestionItems = [];
+  activeSuggestion = -1;
+  const list = $("suggestions");
+  list.hidden = true;
+  list.innerHTML = "";
+  $("q").setAttribute("aria-expanded", "false");
+  $("q").removeAttribute("aria-activedescendant");
+}
+
+function applySuggestion(term) {
+  const input = $("q");
+  const value = input.value;
+  const current = value.match(/[^\s]*$/);
+  input.value = current ? value.slice(0, value.length - current[0].length) + term : value + term;
+  hideSuggestions();
+  input.focus();
+  runSearch();
+}
+
+function renderSuggestions(items) {
+  suggestionItems = items;
+  activeSuggestion = -1;
+  const list = $("suggestions");
+
+  if (!items.length) {
+    hideSuggestions();
+    return;
+  }
+
+  list.innerHTML = items.map((item, index) =>
+    `<li class="suggestion" id="suggestion-${index}" role="option" aria-selected="false" data-index="${index}">
+      <span class="suggestion-term">${esc(item.term)}</span>
+      <span class="suggestion-df">${item.documentFrequency} docs</span>
+    </li>`).join("");
+  list.hidden = false;
+  $("q").setAttribute("aria-expanded", "true");
+
+  list.querySelectorAll(".suggestion").forEach((node) => {
+    node.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+      const index = Number(node.dataset.index);
+      if (suggestionItems[index]) applySuggestion(suggestionItems[index].term);
+    });
+  });
+}
+
+function setActiveSuggestion(index) {
+  if (!suggestionItems.length) return;
+  activeSuggestion = (index + suggestionItems.length) % suggestionItems.length;
+  document.querySelectorAll("#suggestions .suggestion").forEach((node, i) => {
+    const active = i === activeSuggestion;
+    node.classList.toggle("active", active);
+    node.setAttribute("aria-selected", active ? "true" : "false");
+  });
+  $("q").setAttribute("aria-activedescendant", "suggestion-" + activeSuggestion);
+}
+
+async function fetchSuggestions(value) {
+  if (!value.trim()) { hideSuggestions(); return; }
+
+  if (suggestController) suggestController.abort();
+  const controller = new AbortController();
+  suggestController = controller;
+
+  try {
+    const response = await fetch("/api/suggest?q=" + encodeURIComponent(value) + "&limit=8", { signal: controller.signal });
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    const items = await response.json();
+    if (controller !== suggestController) return;
+    renderSuggestions(items);
+  } catch (error) {
+    if (error && error.name === "AbortError") return;
+    hideSuggestions();
+  }
+}
+
+function queueSuggestions(value) {
+  clearTimeout(suggestTimer);
+  if (!value.trim()) { hideSuggestions(); return; }
+  suggestTimer = setTimeout(() => fetchSuggestions(value), 120);
+}
+
+function renderDidYouMean(suggestions) {
+  const container = $("did-you-mean");
+  if (!suggestions.length) { container.innerHTML = ""; return; }
+  container.innerHTML = "Did you mean: " + suggestions
+    .map((suggestion) => `<button type="button" data-q="${esc(suggestion.text)}">${esc(suggestion.text)}</button>`)
+    .join(" or ") + "?";
+  container.querySelectorAll("button").forEach((button) => {
+    button.addEventListener("click", () => {
+      $("q").value = button.dataset.q;
+      runSearch();
+    });
+  });
+}
+
+async function loadDidYouMean(query) {
+  const requested = query;
+  try {
+    const response = await fetch("/api/did-you-mean?q=" + encodeURIComponent(query) + "&limit=3");
+    if (!response.ok) return;
+    const suggestions = await response.json();
+    if ($("q").value.trim() !== requested) return;
+    renderDidYouMean(suggestions);
+  } catch { /* a failed suggestion request must not fail the search */ }
+}
+
 async function runSearch() {
+  hideSuggestions();
   const query = $("q").value.trim();
   $("error").textContent = "";
+  $("did-you-mean").innerHTML = "";
   if (!query) { $("lanes").innerHTML = ""; return; }
+  loadDidYouMean(query);
   try {
     const response = await getJson("/api/compare?q=" + encodeURIComponent(query) + "&limit=6&sessionId=" + encodeURIComponent(sessionId));
     render(response);
@@ -493,8 +636,31 @@ async function explain(lane, id) {
 }
 
 $("go").addEventListener("click", runSearch);
-$("q").addEventListener("keydown", (event) => { if (event.key === "Enter") runSearch(); });
-$("clear").addEventListener("click", () => { $("q").value = ""; $("lanes").innerHTML = ""; $("error").textContent = ""; });
+$("q").addEventListener("input", (event) => queueSuggestions(event.target.value));
+$("q").addEventListener("focus", () => { if ($("q").value.trim()) queueSuggestions($("q").value); });
+$("q").addEventListener("keydown", (event) => {
+  if (event.key === "ArrowDown") {
+    if (suggestionItems.length) { event.preventDefault(); setActiveSuggestion(activeSuggestion + 1); }
+    return;
+  }
+  if (event.key === "ArrowUp") {
+    if (suggestionItems.length) { event.preventDefault(); setActiveSuggestion(activeSuggestion - 1); }
+    return;
+  }
+  if (event.key === "Escape") { hideSuggestions(); return; }
+  if (event.key === "Enter") {
+    event.preventDefault();
+    if (activeSuggestion >= 0 && suggestionItems[activeSuggestion]) {
+      applySuggestion(suggestionItems[activeSuggestion].term);
+    } else {
+      runSearch();
+    }
+  }
+});
+document.addEventListener("click", (event) => {
+  if (!event.target.closest(".search-box")) hideSuggestions();
+});
+$("clear").addEventListener("click", () => { hideSuggestions(); $("q").value = ""; $("lanes").innerHTML = ""; $("error").textContent = ""; });
 $("panel-close").addEventListener("click", () => { $("panel").classList.remove("open"); $("panel").setAttribute("aria-hidden", "true"); });
 
 // Awaited rather than fired: the search runs against the query box, and awaiting the metadata first

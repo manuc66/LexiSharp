@@ -3,7 +3,8 @@ title: "Querying: filters, facets, highlighting"
 nav_order: 4
 description: >-
   Metadata filters, pagination, phrase queries, highlighting, prefix and fuzzy
-  terms, synonyms and facets, through the span-first API.
+  terms, regular expressions, field ranges, synonyms, suggestions and facets,
+  through the span-first API.
 ---
 
 # Querying: filters, facets, highlighting
@@ -30,9 +31,17 @@ say so in the notes (`NotSupportedException` rather than a silent no-op — see
 - **Highlighting** — `TextHighlighter` wraps query matches in the original text or returns
   word-snapped snippets, driven by the tokenizer's span mode. See
   [Highlighting](#highlighting).
-- **Prefix & fuzzy** — `neural*` and `catt~` / `catt~N` expand against the index vocabulary
-  at search time, with an optional selective mode. See
-  [Prefix & fuzzy queries](#prefix-and-fuzzy-queries).
+- **Prefix, fuzzy & wildcards** — `neural*`, `catt~` / `catt~N`, `mach?ne` and `m*ne` expand
+  against the index vocabulary at search time, with an optional selective mode. See
+  [Prefix and fuzzy queries](#prefix-and-fuzzy-queries) and [Wildcards](#wildcards).
+- **Regular expressions** — `/mach.*/` matches whole vocabulary terms, optionally scoped and
+  qualified. See [Regular-expression queries](#regular-expression-queries).
+- **Field ranges** — `year:[2020 TO 2024]`, `year:{2020 TO 2024}` and `year:>=2020` gate
+  documents on structured field values. See
+  [Field ranges and comparisons](#field-ranges-and-comparisons).
+- **Query suggestions** — `LexiSharpIndex<T>.Suggest` and `SuggestTerms` expose multi-word
+  "did you mean" corrections and prefix autocomplete without changing a search. See
+  [Query suggestions](#query-suggestions).
 - **Synonyms** — `SynonymMap` applies one-way rewrites and bidirectional groups to free
   query terms, one level deep. See [Synonyms](#synonyms).
 - **Facets** — `SearchWithFacets` returns the ranked page plus value counts per requested
@@ -328,6 +337,12 @@ engine.Search("catt~");      // within 1 edit: "cat", "cats", "catt", ...
 engine.Search("catt~2");     // within 2 edits (count clamped to 0–2)
 ```
 
+Wildcards use `?` for exactly one character and `*` for any run of characters inside a word:
+`mach?ne`, `m*ing`, `*ing`. A single trailing `*` keeps the prefix meaning above, and a trailing
+`?` in ordinary prose stays punctuation. The pattern is matched against the whole normalized
+term, shares the 64-term and 32-atom caps below, and is declared through
+`QueryFeatures.Expansions`.
+
 Expansion is a stock-engine feature: the atom's base is tokenized first, then matched against
 an `IVocabularyIndex` (`InMemoryTextIndex` implements it), keeping at most 64 terms per atom —
 highest document frequency first, then ordinal order. An index without vocabulary support
@@ -336,8 +351,9 @@ Operators are only recognized when suffixed to word characters, never inside quo
 (a `"machine*"` phrase stays literal). They are a LexiSharp query syntax, so an engine that does
 not interpret them rejects such a query with `NotSupportedException` instead of silently treating
 the operator as plain text — `IQuerySyntaxSupport.SupportedQueryFeatures` exposes each engine's
-supported matrix (`RankedTextSearchEngine`: phrases, expansions, required and prohibited terms;
-PostgreSQL lexical and ParadeDB: phrases; fuzzy/vector/sparse: plain queries only). See
+supported matrix (`RankedTextSearchEngine`: phrases, expansions, required and prohibited terms,
+field scopes, regexes and ranges; PostgreSQL lexical and ParadeDB: phrases;
+fuzzy/vector/sparse: plain queries only). See
 [Which engines honor the operators](#which-engines-honor-the-operators).
 
 ### What an atom costs
@@ -390,6 +406,60 @@ PostgreSQL backends, a segment, a decorator, or an in-memory index above the cap
 base against every term, which is the cost the 32-atom cap bounds.
 
 
+## Wildcards
+
+A free-text token containing `?` or `*` expands against the vocabulary, matching the whole
+normalized term:
+
+```csharp
+engine.Search("mach?ne");   // machine, machane, ...
+engine.Search("m*ing");     // mining, morning, ...
+engine.Search("*ing");      // every term ending in "ing"
+engine.Search("title:m*ne"); // scoped, like any other atom
+```
+
+A single trailing `*` (`neural*`) remains the prefix operator and a lone trailing `?` (`what?`)
+is ordinary punctuation. Wildcards accept the leading `+`/`-` operators and share the expansion
+caps (64 terms per atom, 32 distinct atoms per query). The feature is covered by
+`QueryFeatures.Expansions`.
+
+## Regular-expression queries
+
+A token of the form `/pattern/` expands against the index vocabulary: it matches every term the
+regular expression matches **as a whole term**, then scores those terms like a disjunction. A
+pattern that is invalid, or uses a construct unsupported by the non-backtracking engine, remains
+ordinary text rather than making the search throw. Slashes inside the pattern are escaped as
+`\/`.
+
+```csharp
+engine.Search("/^mach.*/");                 // machine, machinery, ...
+engine.Search("title:/^machine/");          // scoped to the title field
+engine.Search("+/^machine/ -/^manual/");    // required / prohibited regex atoms
+```
+
+Regex atoms share the expansion cap (64 terms per atom, highest document frequency first) and the
+32-atom query budget with prefix and fuzzy atoms. Like those atoms they are refused by engines
+whose `SupportedQueryFeatures` does not include `QueryFeatures.RegexQueries`.
+
+## Field ranges and comparisons
+
+Ranges gate documents by a field in `SearchDocument.Fields`; they need no field statistics and
+do not affect the score. A range is always scoped to a known field (declare metadata field names
+through `SearchOptions.KnownFields` when they are not searchable text fields):
+
+```csharp
+engine.Search("year:[2020 TO 2024]");   // inclusive bounds
+engine.Search("year:{2020 TO 2024}");   // exclusive bounds
+engine.Search("year:>=2023");           // comparisons: >=, >, <=, <
+engine.Search("year:[2020 TO *]");      // * is an open bound
+engine.Search("machine year:>=2023");   // combined with scoring terms
+```
+
+Bounds compare numerically when both the stored value and the bound parse as numbers (invariant
+culture), ordinally otherwise, matching `MetadataFilter`. They are gates: a query made only of
+ranges scores its surviving documents at `1.0`, and a leading `-` excludes documents whose field
+falls in the range. The feature is declared through `QueryFeatures.RangeQueries`.
+
 ## Synonyms
 
 Register synonym edges once, then every free query term pulls in its direct synonyms:
@@ -399,6 +469,8 @@ using LexiSharp.Linguistics;
 
 var synonyms = new SynonymMap()
     .Add("car", "auto")                       // one-way: "car" also searches "auto"
+    .Add("nyc", "new york")                   // one source word, several target words
+    .AddEquivalent("new york", "nyc")
     .AddEquivalent("auto", "automobile");     // bidirectional group
 
 ITextSearchEngine engine = new RankedTextSearchEngine(
@@ -407,11 +479,14 @@ ITextSearchEngine engine = new RankedTextSearchEngine(
     synonyms: synonyms);
 ```
 
-Entries are tokenized with the engine's tokenizer at construction and each must reduce to
-exactly one term (otherwise the constructor throws). Expansion is one level deep and
-non-transitive — a synonym's own synonyms are never pulled in — and applies to free terms
-only: quoted phrases stay literal. Like the prefix/fuzzy operators, this is a stock-engine
-feature; the SQL backends do not currently rewrite queries.
+Entries are tokenized with the engine's tokenizer at construction and each must reduce to at
+least one term (otherwise the constructor throws). Entries may be multi-word phrases; a source
+phrase matches adjacent free query terms, longest source first, and its target terms are added
+to the scoring query. Expansion is one level deep and non-transitive — a synonym's own synonyms
+are never pulled in — and applies to free terms only: quoted phrases stay literal. Like the
+prefix/fuzzy operators, this is a stock-engine feature; the SQL backends do not currently
+rewrite queries. `SynonymTokenizer`, the index-time canonicalizer, still accepts single-term
+entries only.
 
 ## Facets
 
@@ -542,6 +617,23 @@ GET /search?q=distributed+consensus&stats=true&facets=kind,lang
 
 Neither changes the ranking or the page. A request that asks for neither gets exactly the payload
 it got before the options existed — the properties are omitted, not `null`.
+
+## Query suggestions
+
+Two read-only suggestions sit beside the search API and never mutate the index:
+
+```csharp
+var suggestions = index.Suggest("machin lerning");  // "did you mean" multi-word corrections
+var completions = index.SuggestTerms("mach");       // prefix autocomplete, highest doc frequency first
+```
+
+`QuerySuggester` combines per-word edit-distance candidates with a bounded beam search, ranks
+them by edit penalty and term document frequency, and reports the corrected text plus each
+`TokenCorrection` with its source offsets. By default only out-of-vocabulary words are corrected;
+`QuerySuggestionOptions.Mode = QuerySuggestionMode.Popular` also proposes a known word when a
+candidate is at least `PopularFactor` times more frequent. `TermSuggester` uses the index's
+ordered prefix range when available and falls back to the vocabulary scan. Both can also be
+constructed directly over any `ITextIndex` that implements `IVocabularyIndex`.
 
 ## Span-first API
 

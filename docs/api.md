@@ -387,6 +387,7 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `FacetBucket` | record | — | Value counts for one facet field. |
 | `FacetValue` | record | — | A distinct field value and how many counted documents carry it. |
 | `FacetedSearchResult` | record | — | Ranked results plus one bucket per requested facet field. |
+| `FieldRange` | record | — | A range constraint over a structured document field, produced by the query syntax (year:[2020 TO 2024], year:&gt;=2020). |
 | `FieldScopedPhrase` | record | — | A double-quoted phrase restricted to a single field: title:"ssh tunnel" asks for the phrase at consecutive positions inside that field. |
 | `FieldScopedTerm` | record | — | One query term restricted to a single field: title:ssh is new FieldScopedTerm("title", "ssh"). |
 | `FieldType` | enum | — | The shape of a document field, used by MetadataFilter to interpret the stored string value when no explicit parsing is requested. |
@@ -423,6 +424,10 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `QueryParser` | class | — | Splits a raw query on double quotes before tokenization — the tokenizer treats " as an ordinary separator and would destroy the delimiters — and recognizes the… |
 | `QueryRoute` | record | — | The decision an IQueryRouter returns for a query: which route to run, and how confident the router is. |
 | `QueryScoreBound` | record struct | — | A scorer's theoretical upper bound for one query: no document in the corpus can score above UpperBound, and each term's share of that bound is listed. |
+| `QuerySuggester` | class | — | Builds "did you mean" suggestions for a query from the terms of an index vocabulary. |
+| `QuerySuggestion` | record | — | A corrected version of a query, with the corrections that built it. |
+| `QuerySuggestionMode` | enum | — | Which words QuerySuggester is allowed to correct. |
+| `QuerySuggestionOptions` | record | — | Limits and weights used by QuerySuggester. |
 | `QuerySyntax` | class | — | Detects and validates the LexiSharp query syntax a raw query carries, so an engine that does not interpret a feature fails fast instead of silently treating the… |
 | `QueryTermOperator` | enum | — | What a query atom asks of the documents that contain it. |
 | `QueryTermStatistic` | record | — | What the corpus says about one query term: how many documents carry it, and how rare the active scorer considers it. |
@@ -463,10 +468,13 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `TermContribution` | record | — | The contribution of a single query term to a document's score, as broken down by an IScoreExplainer. |
 | `TermFrequencyBound` | record struct | — | The two posting statistics an upper bound on a term's score is built from: the largest term frequency any document carrying the term has, and the smallest token… |
 | `TermScoreBound` | record struct | — | One query term's contribution to a scorer's theoretical upper bound: the corpus figures the bound was read from, and the bound itself. |
+| `TermSuggester` | class | — | Suggests vocabulary terms starting with a typed prefix, ranked by document frequency and then ordinal order. |
+| `TermSuggestion` | record struct | — | One vocabulary term offered as an autocomplete suggestion, with the number of documents that contain it. |
 | `TextChunk` | record | — | One piece of a document, cut by an ITextChunker — the unit a RAG pipeline indexes and later cites. A chunk carries its text and, when it is a verbatim slice of… |
 | `TextEvidence` | record | — | A category with an unnormalized weight, produced by a source that is not a trained classifier. |
 | `TextFields` | class | — | Field naming rules shared by the index and the field-aware scorers. |
 | `TextIndexStatistics` | record | — | A read-only snapshot of the corpus statistics of an ITextIndex — useful for observability, dashboards and corpus introspection. |
+| `TokenCorrection` | record | — | One word replaced by a query suggestion. |
 | `TokenEmbeddingProviderExtensions` | class | — | Backwards-compatible call shape: embeds text as a Passage. |
 | `TraceStage` | enum | — | The pipeline stage a TraceStep was recorded at. |
 | `TraceStep` | record struct | — | One recorded step of a document's journey through the search pipeline: the stage it was at, the score going in, the score coming out, and a stage-specific… |
@@ -592,7 +600,7 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `SentenceSplitter` | class | — | Splits text into sentences and reports where each one sits in the source. |
 | `SentenceSplitterOptions` | record | — | Configuration for the SentenceSplitter. |
 | `StopWords` | class | — | Built-in sets of low-information words that can be removed during tokenization. |
-| `SynonymMap` | class | — | Raw synonym edges: one-way rewrites (Add) and bidirectional equivalence groups (AddEquivalent). Entries are plain text; the search engine tokenizes them with… |
+| `SynonymMap` | class | — | Raw synonym edges: one-way rewrites (Add) and bidirectional equivalence groups (AddEquivalent). Entries are plain text and may be single words or multi-word… |
 | `SynonymTokenizer` | class | `ITokenizer` | ITokenizer decorator that canonicalizes terms using a SynonymMap: every member of an equivalence group (and the source of a one-way edge) is rewritten to a… |
 | `TokenSpan` | record struct | — | A normalized term together with the half-open character range [Start, Start + Length) it occupies in the original text. Offsets are UTF-16 indices (string… |
 | `Tokenizer` | class | `ISpanTokenizer`, `ITokenizer` | Splits raw text into normalized terms. |

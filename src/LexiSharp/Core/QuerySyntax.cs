@@ -31,8 +31,22 @@ public static class QuerySyntax
         if (parsed.HasPhrases)
             features |= QueryFeatures.Phrases;
 
-        if (parsed.HasExpansions)
+        bool hasExpansion = false;
+        bool hasRegex = false;
+
+        for (int i = 0; i < parsed.Expansions.Count; i++)
+        {
+            if (parsed.Expansions[i].Kind == QueryExpansionKind.Regex)
+                hasRegex = true;
+            else
+                hasExpansion = true;
+        }
+
+        if (hasExpansion)
             features |= QueryFeatures.Expansions;
+
+        if (hasRegex)
+            features |= QueryFeatures.RegexQueries;
 
         if (parsed.HasRequired)
             features |= QueryFeatures.RequiredTerms;
@@ -42,6 +56,9 @@ public static class QuerySyntax
 
         if (parsed.HasFieldScopes)
             features |= QueryFeatures.FieldScopes;
+
+        if (parsed.HasRanges)
+            features |= QueryFeatures.RangeQueries;
 
         return features;
     }
@@ -123,7 +140,7 @@ public static class QuerySyntax
             parts.Add("phrase queries");
 
         if ((feature & QueryFeatures.Expansions) != 0)
-            parts.Add("prefix/fuzzy operators");
+            parts.Add("prefix/fuzzy/wildcard operators");
 
         if ((feature & QueryFeatures.RequiredTerms) != 0)
             parts.Add("required (+) terms");
@@ -133,6 +150,12 @@ public static class QuerySyntax
 
         if ((feature & QueryFeatures.FieldScopes) != 0)
             parts.Add("field-scoped terms");
+
+        if ((feature & QueryFeatures.RegexQueries) != 0)
+            parts.Add("regular-expression queries");
+
+        if ((feature & QueryFeatures.RangeQueries) != 0)
+            parts.Add("field range queries");
 
         return string.Join(" and ", parts);
     }

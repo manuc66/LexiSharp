@@ -118,6 +118,28 @@ public sealed class DemoEvaluationRegressionTests
     }
 
     [Fact]
+    public void SearchPageWiresAutocompleteDropdownToTheSuggestEndpoint()
+    {
+        string page = File.ReadAllText(Path.Combine(
+            RegressionTestSupport.RepositoryRoot(), "samples", "LexiSharp.Demo", "wwwroot", "index.html"));
+
+        Assert.Contains("/api/suggest", page, StringComparison.Ordinal);
+        Assert.Contains("id=\"suggestions\"", page, StringComparison.Ordinal);
+        Assert.Contains("aria-autocomplete=\"list\"", page, StringComparison.Ordinal);
+        Assert.Contains("role=\"listbox\"", page, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SearchPageWiresDidYouMeanToTheSuggestionEndpoint()
+    {
+        string page = File.ReadAllText(Path.Combine(
+            RegressionTestSupport.RepositoryRoot(), "samples", "LexiSharp.Demo", "wwwroot", "index.html"));
+
+        Assert.Contains("/api/did-you-mean", page, StringComparison.Ordinal);
+        Assert.Contains("id=\"did-you-mean\"", page, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void DisposingTheDemoRemovesItsPrivateSegmentStore()
     {
         DemoCorpusSet corpus = DemoCorpusCatalog.Load(DemoCorpusCatalog.BuiltIn, null, "/nonexistent");

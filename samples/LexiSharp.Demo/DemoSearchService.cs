@@ -377,6 +377,41 @@ public sealed class DemoSearchService : IDisposable
         int Documents,
         int Segments);
 
+    /// <summary>Prefix completions for the search box, ranked by document frequency.</summary>
+    public IReadOnlyList<TermSuggestionDto> SuggestTerms(string prefix, int limit)
+    {
+        if (string.IsNullOrWhiteSpace(prefix))
+            return Array.Empty<TermSuggestionDto>();
+
+        return _lexical.SuggestTerms(prefix, Math.Clamp(limit, 1, 25))
+            .Select(term => new TermSuggestionDto(term.Term, term.DocumentFrequency))
+            .ToList();
+    }
+
+    /// <summary>Multi-word "did you mean" corrections for the search box.</summary>
+    public IReadOnlyList<QuerySuggestionDto> SuggestQueries(string query, int limit)
+    {
+        if (string.IsNullOrWhiteSpace(query))
+            return Array.Empty<QuerySuggestionDto>();
+
+        return _lexical.Suggest(
+                query,
+                new QuerySuggestionOptions { MaxSuggestions = Math.Clamp(limit, 1, 5) })
+            .Select(suggestion => new QuerySuggestionDto(
+                suggestion.Text,
+                suggestion.Score,
+                suggestion.Edits,
+                suggestion.Corrections
+                    .Select(correction => new TokenCorrectionDto(
+                        correction.Original,
+                        correction.Replacement,
+                        correction.StartOffset,
+                        correction.EndOffset,
+                        correction.Edits))
+                    .ToList()))
+            .ToList();
+    }
+
     /// <summary>Runs the strategies and returns their pages side by side, with their syntax mode.</summary>
     public CompareResponse Compare(string query, int limit, string? sessionId = null)
     {
