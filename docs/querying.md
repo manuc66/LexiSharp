@@ -780,6 +780,48 @@ candidate is at least `PopularFactor` times more frequent. `TermSuggester` uses 
 ordered prefix range when available and falls back to the vocabulary scan. Both can also be
 constructed directly over any `ITextIndex` that implements `IVocabularyIndex`.
 
+## Search tool schema
+
+`LexiSharpIndex<T>.CreateSearchTool()` exposes the index as a JSON-schema-described tool for an
+LLM or programmatic tool runner. The input schema is generated from the mapping: facet, filter,
+sort and distinct enums come from the metadata fields declared in `SearchToolOptions.Fields`, or
+from the `Fields` keys of the indexed documents when no explicit list is given:
+
+```csharp
+var tool = index.CreateSearchTool(new SearchToolOptions
+{
+    Name = "search_docs",
+    FieldDescriptions = new Dictionary<string, string> { ["kind"] = "article kind" },
+});
+
+string descriptorJson = tool.Schema.ToJson(); // { name, description, inputSchema }
+LexiSharpSearchPage<MyDocument> page = tool.Invoke("""
+    {
+      "query": "neural search",
+      "filter": "kind = \"article\" AND year >= 2023",
+      "facets": ["kind"],
+      "numeric_facets": [{"field": "year", "buckets": 5}],
+      "sort": [{"field": "year", "direction": "descending"}],
+      "limit": 10
+    }
+    """);
+
+foreach (var hit in page.Results)
+    Console.WriteLine($"{hit.DocumentId}: {hit.Score:0.###}");
+```
+
+The tool accepts `query` (required), `limit`, `offset`, `minimum_score`, `highlight`, `filter`,
+`facets`, `numeric_facets` (histogram `buckets` or explicit `boundaries`), `sort`
+(`field` + `direction` `ascending`/`descending`), `distinct` and `search_after`. Invocation
+rejects unknown, duplicate or wrongly typed arguments with a path-qualified `ArgumentException`.
+`Invoke` returns the same `LexiSharpSearchPage<TDocument>` as `LexiSharpIndex<T>.SearchPage`
+(`Results`, `Buckets`, `NumericBuckets`, `NextCursor`). The schema advertises at most 16 string
+facets per call.
+
+The typed facade also exposes the underlying options directly through init properties on
+`LexiSharpQueryOptions` (`Filter`, `Sort`, `SearchAfter`, `Distinct`); `SearchPage` returns the
+page plus buckets and cursor in one call.
+
 ## Query JSON
 
 `QueryRequest` is the JSON-friendly request envelope: raw query text, an optional filter string,

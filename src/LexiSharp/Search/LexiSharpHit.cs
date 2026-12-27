@@ -57,3 +57,24 @@ public sealed record LexiSharpFacetedResult<TDocument>(
     public IReadOnlyList<NumericFacetBucket> NumericBuckets { get; init; } =
         Array.Empty<NumericFacetBucket>();
 }
+/// <summary>
+/// One page of a typed search with its facet buckets and optional cursor for the next sorted page,
+/// as returned by <see cref="LexiSharpIndex{TDocument}.SearchPage"/> and <see cref="SearchTool{TDocument}"/>.
+/// </summary>
+/// <typeparam name="TDocument">The caller's document type.</typeparam>
+/// <param name="Results">The page of hits.</param>
+/// <param name="NextCursor">
+/// Cursor to pass as <see cref="LexiSharpQueryOptions.SearchAfter"/> for the next page when a
+/// sorted search has more matches; <c>null</c> otherwise or when the page reached the end.
+/// </param>
+public sealed record LexiSharpSearchPage<TDocument>(
+    IReadOnlyList<LexiSharpHit<TDocument>> Results,
+    string? NextCursor)
+    where TDocument : class
+{
+    /// <summary>String facet buckets in requested order; empty when none requested or no field was carried.</summary>
+    public IReadOnlyList<FacetBucket> Buckets { get; init; } = Array.Empty<FacetBucket>();
+
+    /// <summary>Numeric facet buckets in requested order; empty when none requested or no field was carried.</summary>
+    public IReadOnlyList<NumericFacetBucket> NumericBuckets { get; init; } = Array.Empty<NumericFacetBucket>();
+}

@@ -47,6 +47,24 @@ public sealed record LexiSharpQueryOptions(
     /// </remarks>
     public LexiSharp.Highlighting.HighlightOptions? HighlightOptions { get; init; }
 
+    /// <summary>Optional structured filter expression; combined with the engine's filters by AND.</summary>
+    public FilterExpression? Filter { get; init; }
+
+    /// <summary>Optional field sort order replacing relevance order; <c>null</c> means relevance.</summary>
+    public IReadOnlyList<SortField>? Sort { get; init; }
+
+    /// <summary>Opaque cursor from a previous <see cref="LexiSharpSearchPage{TDocument}.NextCursor"/>.</summary>
+    public string? SearchAfter { get; init; }
+
+    /// <summary>Optional field whose value collapses matches to one result per distinct value.</summary>
+    public string? Distinct { get; init; }
+
     /// <summary>Converts these options to the engine-level <see cref="SearchOptions"/>.</summary>
-    internal SearchOptions ToCore() => new(Limit, MinimumScore, Offset: Offset, Trace: Trace);
+    internal SearchOptions ToCore() => new(Limit, MinimumScore, Offset: Offset, Trace: Trace)
+    {
+        Filter = Filter,
+        Sort = Sort,
+        SearchAfter = SearchAfter,
+        Distinct = Distinct,
+    };
 }

@@ -580,6 +580,53 @@ public sealed class LexiSharpIndex<TDocument> : IDisposable
     }
 
     /// <summary>
+    /// Searches the index and returns the typed page together with string/numeric facets and,
+    /// when sorted, the cursor for the next page.
+    /// </summary>
+    /// <param name="query">Raw query text; it is tokenized internally.</param>
+    /// <param name="options">Optional per-search options.</param>
+    /// <param name="facetFields">String-facet fields; null/empty yields no string buckets.</param>
+    /// <param name="numericFacets">Numeric facets; null/empty yields no numeric buckets.</param>
+    /// <param name="cancellationToken">Token observed by the search.</param>
+    public LexiSharpSearchPage<TDocument> SearchPage(
+        string query,
+        LexiSharpQueryOptions? options = null,
+        IReadOnlyList<string>? facetFields = null,
+        IReadOnlyList<NumericFacetRequest>? numericFacets = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+
+        var effectiveQuery = Fuzzify(query);
+        var coreOptions = (options ?? LexiSharpQueryOptions.Default).ToCore()
+            with { FuzzyOnlyOutOfVocabulary = _fuzzyOnlyOutOfVocabulary };
+
+        if (coreOptions.IsEmpty)
+            return new LexiSharpSearchPage<TDocument>(Array.Empty<LexiSharpHit<TDocument>>(), null);
+
+        var (faceted, nextCursor) = _baseEngine.SearchWithNumericFacetsAndCursor(
+            effectiveQuery, coreOptions, facetFields, numericFacets, cancellationToken);
+
+        bool plainPipeline = ReferenceEquals(_engine, _baseEngine);
+        IReadOnlyList<SearchResult> ranked = plainPipeline
+            ? faceted.Results
+            : _engine.Search(effectiveQuery, coreOptions, cancellationToken);
+
+        return new LexiSharpSearchPage<TDocument>(
+            MapHits(ranked, QueryTermsFor(effectiveQuery, options), options?.HighlightOptions),
+            plainPipeline ? nextCursor : null)
+        {
+            Buckets = faceted.Buckets,
+            NumericBuckets = faceted.NumericBuckets,
+        };
+    }
+
+    /// <summary>Creates a JSON-schema-described search tool over this index.</summary>
+    /// <param name="options">Optional tool schema/invocation options.</param>
+    public SearchTool<TDocument> CreateSearchTool(SearchToolOptions? options = null) =>
+        new(this, options);
+
+    /// <summary>
     /// Explains why a document received its score for a query, term by term. Delegates to the
     /// underlying scorer's <see cref="IScoreExplainer"/>; returns <c>null</c> when the active
     /// scorer cannot explain itself or the document is unknown.

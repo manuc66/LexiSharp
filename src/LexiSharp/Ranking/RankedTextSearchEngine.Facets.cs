@@ -5,6 +5,28 @@ namespace LexiSharp.Ranking;
 
 public sealed partial class RankedTextSearchEngine
 {
+    internal (FacetedSearchResult Result, string? NextCursor) SearchWithNumericFacetsAndCursor(
+        string query,
+        SearchOptions options,
+        IReadOnlyList<string>? facetFields,
+        IReadOnlyList<NumericFacetRequest>? numericFacets,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+
+        var collector = FacetCollector.Create(facetFields, numericFacets);
+        var capture = new SortedCapture();
+        var results = RunQuery(
+            query.AsSpan(), options, collector, cancellationToken, default, writeInto: false, capture).AsList();
+
+        return (new FacetedSearchResult(
+            results,
+            collector is null ? Array.Empty<FacetBucket>() : collector.Build())
+        {
+            NumericBuckets = collector is null ? Array.Empty<NumericFacetBucket>() : collector.BuildNumeric(),
+        }, capture.NextCursor);
+    }
+
     /// <summary>
     /// Per-field value counts over the documents that pass every match gate — independent of
     /// the Offset/Limit window. Built once per faceted search.

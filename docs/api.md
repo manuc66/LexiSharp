@@ -147,7 +147,11 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `LexiSharpIndex<TDocument>` | class | `IDisposable` | The drop-in entry point of the library: an opinionated, typed search index that maps your own documents to the engine internals and back — from "a list of… |
 | `LexiSharpIndexOptions<TDocument>` | class | — | Configuration of a LexiSharpIndex: how caller documents map to indexable records, and which engine pieces to use. |
 | `LexiSharpQueryOptions` | record | — | Per-search options for LexiSharpIndex and friends. |
+| `LexiSharpSearchPage<TDocument>` | record | — | One page of a typed search with its facet buckets and optional cursor for the next sorted page, as returned by LexiSharpIndex and SearchTool. |
 | `PathSafety` | class | — | Guards file paths against traversal sequences such as .., which would let a caller escape an intended base directory. |
+| `SearchTool<TDocument>` | class | — | Exposes a LexiSharpIndex as a JSON-schema-described search tool for LLMs and programmatic tool runners: SearchTool advertises the accepted arguments and… |
+| `SearchToolOptions` | record | — | Options for the JSON tool schema and invocation exposed by SearchTool. |
+| `SearchToolSchema` | record | — | A JSON tool descriptor generated from a LexiSharpIndex: its name, description and JSON Schema for the arguments accepted by SearchTool. |
 
 #### `LexiSharp.Adaptive`
 
