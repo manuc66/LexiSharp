@@ -77,6 +77,41 @@ public sealed class ModelPersistenceMutationFuzzTests
             Save(nearestNeighbor),
             bytes => ClassificationModelSerializer.LoadNearestNeighbor(new MemoryStream(bytes))));
 
+        var fuzzyOptions = new FuzzyPatternTsetlinOptions
+        {
+            ClausesPerClass = 8,
+            Epochs = 2,
+            VoteMargin = 1,
+            Specificity = 8,
+            MaxClauseLiterals = 8,
+            MaxFuzzyFailures = 4,
+            MaxFeatures = 128,
+            Seed = 7,
+        };
+        var fuzzy = new FuzzyPatternTsetlinClassifier(options: fuzzyOptions);
+        fuzzy.Train(Corpus);
+        cases.Add(new Case(
+            "FuzzyPatternTsetlin",
+            Save(fuzzy),
+            bytes => ClassificationModelSerializer.LoadFuzzyPatternTsetlin(new MemoryStream(bytes))));
+
+        var tsetlinOptions = new TsetlinMachineOptions
+        {
+            ClausesPerClass = 8,
+            Epochs = 2,
+            VoteMargin = 1,
+            Specificity = 8,
+            MaxClauseLiterals = 8,
+            MaxFeatures = 128,
+            Seed = 7,
+        };
+        var tsetlin = new TsetlinMachineClassifier(options: tsetlinOptions);
+        tsetlin.Train(Corpus);
+        cases.Add(new Case(
+            "TsetlinMachine",
+            Save(tsetlin),
+            bytes => ClassificationModelSerializer.LoadTsetlinMachine(new MemoryStream(bytes))));
+
         var denseNearestNeighbor = new NearestNeighborClassifier(embeddings);
         denseNearestNeighbor.Train(Corpus);
         cases.Add(new Case(
