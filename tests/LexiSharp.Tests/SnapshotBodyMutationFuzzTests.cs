@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Security.Cryptography;
 using LexiSharp.Adaptive;
 using LexiSharp.Classification;
@@ -100,6 +101,19 @@ public sealed class SnapshotBodyMutationFuzzTests
         byte[] preferenceBody = preference.AsSpan(0, preference.Length - SHA256.HashSizeInBytes).ToArray();
         Assert.Throws<InvalidDataException>(() =>
             PreferenceSnapshotSerializer.Load(new MemoryStream(ReSign(preferenceBody[..20]))));
+    }
+
+    [Fact]
+    public void SignedAdaptiveSnapshot_WithInvalidOptions_IsRefusedWithInvalidData()
+    {
+        byte[] adaptive = BuildAdaptiveSnapshot();
+        byte[] body = adaptive.AsSpan(0, adaptive.Length - SHA256.HashSizeInBytes).ToArray();
+
+        // Magic (4) + version (4) + one-byte length + "model-v1" (8 bytes) = first option double.
+        BinaryPrimitives.WriteDoubleLittleEndian(body.AsSpan(17), -1.0);
+
+        Assert.Throws<InvalidDataException>(() =>
+            AdaptiveSnapshotSerializer.Load(new MemoryStream(ReSign(body))));
     }
 
     private static byte[] ReSign(ReadOnlySpan<byte> body)

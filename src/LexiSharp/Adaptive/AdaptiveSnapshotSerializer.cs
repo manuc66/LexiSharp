@@ -218,6 +218,18 @@ public static class AdaptiveSnapshotSerializer
         string codecId = ReadString(reader);
         RecencyPolicy policy = ReadPolicy(reader);
         FeedbackMemoryOptions options = ReadMemoryOptions(reader);
+
+        if (options.VetoAfter < 1
+            || options.MaxContexts < 1
+            || options.MaxCategoriesPerContext < 1
+            || options.MaxPairs < 1
+            || !double.IsFinite(options.MinMass) || options.MinMass <= 0 || options.MinMass >= 1
+            || !double.IsFinite(options.Shrinkage) || options.Shrinkage <= 0
+            || !double.IsFinite(options.GlobalSmoothing) || options.GlobalSmoothing <= 0)
+        {
+            throw new InvalidDataException("The stored feedback-memory options are invalid.");
+        }
+
         bool contextsHashed = reader.ReadBoolean();
         DateTimeOffset savedAt = ReadInstant(reader);
         DateTimeOffset globalUpdated = ReadInstant(reader);
@@ -239,6 +251,10 @@ public static class AdaptiveSnapshotSerializer
             long exposures = reader.ReadInt64();
             long responses = reader.ReadInt64();
             long observations = reader.ReadInt64();
+
+            if (exposures < 0 || responses < 0 || observations < 0)
+                throw new InvalidDataException("A feedback context carries a negative counter.");
+
             int categoryCount = ReadCount(reader, MaxCategoriesHard);
             var categories = new List<CategoryFeedbackSnapshot>(Math.Min(categoryCount, 1024));
 
@@ -305,11 +321,26 @@ public static class AdaptiveSnapshotSerializer
         int refreshEvery = reader.ReadInt32();
         long ageTicks = reader.ReadInt64();
         int count = ReadCount(reader, MaxSnapshotItems);
+
+        if (!double.IsFinite(alpha) || alpha is <= 0 or >= 1
+            || minSamples < 0
+            || maxSamples < 1 || minSamples > maxSamples
+            || refreshEvery < 1
+            || ageTicks < 0
+            || count > maxSamples)
+        {
+            throw new InvalidDataException("The stored conformal calibration options are invalid.");
+        }
+
         var entries = new List<CalibrationEntry>(Math.Min(count, 1024));
 
         for (int i = 0; i < count; i++)
         {
             double score = reader.ReadDouble();
+
+            if (!double.IsFinite(score) || score is < 0 or > 1)
+                throw new InvalidDataException("A stored calibration score is outside [0, 1].");
+
             entries.Add(new CalibrationEntry(score, ReadInstant(reader)));
         }
 
@@ -345,30 +376,43 @@ public static class AdaptiveSnapshotSerializer
             AutoTuneHalfLife = reader.ReadBoolean(),
         };
 
-        if (version < 2)
+        if (version >= 2)
         {
-            return options;
+            var detector = (DriftDetectorKind)reader.ReadInt32();
+
+            if (!Enum.IsDefined(detector))
+            {
+                throw new InvalidDataException($"Unknown drift detector kind {(int)detector}.");
+            }
+
+            AdwinOptions adwin = ReadAdwinOptions(reader);
+
+            if (!adwin.IsValid)
+            {
+                throw new InvalidDataException("The stored ADWIN options are invalid.");
+            }
+
+            options = options with
+            {
+                DriftDetector = detector,
+                AdwinOptions = adwin,
+            };
         }
 
-        var detector = (DriftDetectorKind)reader.ReadInt32();
+        ValidateOptions(options);
+        return options;
+    }
 
-        if (!Enum.IsDefined(detector))
+    private static void ValidateOptions(AdaptiveOptions options)
+    {
+        if (!double.IsFinite(options.AcceptanceWeight) || options.AcceptanceWeight < 0
+            || !double.IsFinite(options.RefusalWeight) || options.RefusalWeight < 0
+            || !double.IsFinite(options.MinScore) || options.MinScore is < 0 or > 1
+            || !Enum.IsDefined(options.DriftDetector)
+            || options.AdwinOptions is null || !options.AdwinOptions.IsValid)
         {
-            throw new InvalidDataException($"Unknown drift detector kind {(int)detector}.");
+            throw new InvalidDataException("The stored adaptive options are invalid.");
         }
-
-        AdwinOptions adwin = ReadAdwinOptions(reader);
-
-        if (!adwin.IsValid)
-        {
-            throw new InvalidDataException("The stored ADWIN options are invalid.");
-        }
-
-        return options with
-        {
-            DriftDetector = detector,
-            AdwinOptions = adwin,
-        };
     }
 
     private static void WriteAdwinOptions(BinaryWriter writer, AdwinOptions options)
@@ -449,8 +493,20 @@ public static class AdaptiveSnapshotSerializer
         writer.Write(category.RefusalMass);
     }
 
-    private static CategoryFeedbackSnapshot ReadCategory(BinaryReader reader) =>
-        new(ReadString(reader), reader.ReadDouble(), reader.ReadDouble());
+    private static CategoryFeedbackSnapshot ReadCategory(BinaryReader reader)
+    {
+        string category = ReadString(reader);
+        double acceptance = reader.ReadDouble();
+        double refusal = reader.ReadDouble();
+
+        if (!double.IsFinite(acceptance) || acceptance < 0
+            || !double.IsFinite(refusal) || refusal < 0)
+        {
+            throw new InvalidDataException("A feedback category carries an invalid mass.");
+        }
+
+        return new CategoryFeedbackSnapshot(category, acceptance, refusal);
+    }
 
     private static DateTimeOffset ReadInstant(BinaryReader reader)
     {
