@@ -145,6 +145,7 @@ builder.Services.AddSingleton(index); // resolve the same<T> the endpoint uses
 
 var app = builder.Build();
 app.MapLexiSharpSearch<SearchDocument>(); // GET /search?q=...&limit=10&offset=0&highlight=true
+app.MapLexiSharpJsonSearch<SearchDocument>(); // POST /search with a structured JSON body
 
 app.Run();
 ```
@@ -179,6 +180,42 @@ bounded amount of work. Three things stay the application's:
 The route passes `HttpContext.RequestAborted` into the search, so a client that disconnects
 stops the ranking it started. `LexiSharpSearchEndpoint.Handle` has the same overload for a
 host that maps the route itself.
+
+### Structured JSON search (`POST /search`)
+
+`MapLexiSharpJsonSearch<TDocument>()` adds a `POST /search` route accepting a
+`LexiSharpJsonSearchRequest` body (bound with System.Text.Json):
+
+```json
+{
+  "query": "distributed consensus",
+  "where": {
+    "kind": "and",
+    "operands": [
+      { "kind": "comparison", "field": "kind", "op": "=", "value": "article" },
+      { "kind": "not", "operand": { "kind": "exists", "field": "draft" } }
+    ]
+  },
+  "filter": "year >= 2023",
+  "sort": [{ "field": "year", "direction": "descending" }],
+  "facets": ["kind"],
+  "numericFacets": [{ "kind": "histogram", "field": "year", "buckets": 5 }],
+  "distinct": "sku",
+  "limit": 10,
+  "offset": 0,
+  "minimumScore": -1e9,
+  "highlight": false,
+  "stats": false,
+  "parseQuerySyntax": true
+}
+```
+
+The polymorphic `where` and `numericFacets` nodes use JsonSubTypes at the HTTP boundary
+(`comparison`, `range`, `exists`, `and`, `or`, `not`; `histogram`, `ranges`). The response is
+the same `LexiSharpSearchResponse<TDocument>` as the GET route plus optional `numericFacets`
+and `nextCursor` (the cursor for `searchAfter` on a sorted page). Invalid fields return `400`
+with a typed `LexiSharpSearchError` naming the offending field; `LexiSharpJsonSearchEndpoint.Handle`
+is the direct testable handler.
 
 ### Context route (`GET /context`)
 

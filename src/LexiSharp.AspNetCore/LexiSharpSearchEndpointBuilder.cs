@@ -61,4 +61,32 @@ public static class LexiSharpSearchEndpointBuilder
                     },
                     cancellationToken));
     }
+
+    /// <summary>
+    /// Maps a <c>POST</c> structured JSON search route backed by a <see cref="LexiSharpIndex{TDocument}"/>
+    /// resolved from the application services.
+    /// </summary>
+    /// <remarks>
+    /// The body is a <see cref="LexiSharpJsonSearchRequest"/>: query, optional filter string or
+    /// structured polymorphic <c>where</c> tree, sort, cursor paging, distinct collapsing,
+    /// string/numeric facets, highlighting and statistics.
+    /// </remarks>
+    /// <param name="endpoints">The route builder of the application or a convention group.</param>
+    /// <param name="pattern">Route pattern, default <c>/search</c>.</param>
+    public static IEndpointConventionBuilder MapLexiSharpJsonSearch<TDocument>(
+        this IEndpointRouteBuilder endpoints,
+        string pattern = "/search")
+        where TDocument : class
+    {
+        ArgumentNullException.ThrowIfNull(endpoints);
+        ArgumentException.ThrowIfNullOrWhiteSpace(pattern);
+
+        return endpoints.MapPost(
+            pattern,
+            (
+                LexiSharpIndex<TDocument> index,
+                LexiSharpJsonSearchRequest request,
+                CancellationToken cancellationToken) =>
+                LexiSharpJsonSearchEndpoint.Handle(index, request, cancellationToken));
+    }
 }

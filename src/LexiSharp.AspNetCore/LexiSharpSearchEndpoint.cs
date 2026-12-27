@@ -71,6 +71,20 @@ public sealed record LexiSharpSearchResponse<TDocument>(
     /// </remarks>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<FacetBucket>? Facets { get; init; }
+
+    /// <summary>
+    /// Numeric facet buckets over the whole match set, or <c>null</c> when the request did not ask
+    /// for numeric facets.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<NumericFacetBucket>? NumericFacets { get; init; }
+
+    /// <summary>
+    /// Cursor for the next sorted page, or <c>null</c> when the request was not sorted or the page
+    /// reached the last match.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? NextCursor { get; init; }
 }
 
 /// <summary>The payload of a failed search response.</summary>
@@ -151,7 +165,7 @@ public static class LexiSharpSearchEndpoint
     /// one document's characters are interpreted, any more than it chooses the page size.
     /// </para>
     /// </remarks>
-    private static readonly HighlightOptions EscapedHighlight = new() { EscapeHtml = true };
+    internal static readonly HighlightOptions EscapedHighlight = new() { EscapeHtml = true };
 
     /// <summary>
     /// Splits the <c>facets</c> parameter into field names: comma-separated, trimmed, empty entries

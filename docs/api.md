@@ -779,6 +779,19 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `LexiSharpFeedbackRequest` | record | — | The payload of a feedback request: which document was chosen for which query. |
 | `LexiSharpIndexHealthCheck` | class | `IHealthCheck` | Reports whether a search index is ready to serve traffic: non-empty, and optionally connected to its backing store and not too stale. |
 | `LexiSharpIndexHealthCheckOptions` | class | — | Tuning for the registration helpers on LexiSharpObservabilityServiceCollectionExtensions. |
+| `LexiSharpJsonAndFilter` | record | `LexiSharpJsonQueryFilter` | A logical AND in a structured JSON filter. |
+| `LexiSharpJsonComparisonFilter` | record | `LexiSharpJsonQueryFilter` | A comparison leaf in a structured JSON filter. |
+| `LexiSharpJsonExistsFilter` | record | `LexiSharpJsonQueryFilter` | An exists leaf in a structured JSON filter. |
+| `LexiSharpJsonHistogramFacet` | record | `LexiSharpJsonNumericFacet` | A histogram numeric facet in a JSON search request. |
+| `LexiSharpJsonNotFilter` | record | `LexiSharpJsonQueryFilter` | A logical NOT in a structured JSON filter. |
+| `LexiSharpJsonNumericFacet` | record | — | Numeric facet request accepted by NumericFacets. |
+| `LexiSharpJsonOrFilter` | record | `LexiSharpJsonQueryFilter` | A logical OR in a structured JSON filter. |
+| `LexiSharpJsonQueryFilter` | record | — | Structured filter tree accepted by Where. |
+| `LexiSharpJsonRangeFacet` | record | `LexiSharpJsonNumericFacet` | A ranges numeric facet in a JSON search request. |
+| `LexiSharpJsonRangeFilter` | record | `LexiSharpJsonQueryFilter` | A range leaf in a structured JSON filter. |
+| `LexiSharpJsonSearchEndpoint` | class | — | The testable heart of the structured JSON search endpoint: an HTTP-agnostic function from an index and a LexiSharpJsonSearchRequest to an IResult. |
+| `LexiSharpJsonSearchRequest` | record | — | JSON body of a structured POST /search request. Supports filters, a polymorphic Where tree, sorting, cursor paging, distinct collapsing, string/numeric facets,… |
+| `LexiSharpJsonSortField` | record | — | One sort field in a JSON search request. |
 | `LexiSharpObservabilityServiceCollectionExtensions` | class | — | One-call registration of the LexiSharp observability pieces on an IServiceCollection. |
 | `LexiSharpSearchEndpoint` | class | — | The testable heart of the search endpoint: an HTTP-agnostic function from an index and request parameters to an IResult. The minimal-API extension only wires… |
 | `LexiSharpSearchEndpointBuilder` | class | — | Minimal-API wiring for the LexiSharpSearchEndpoint handler. |

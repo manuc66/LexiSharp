@@ -493,6 +493,7 @@
       "lexisharp.aspnetcore": {
         "type": "Project",
         "dependencies": {
+          "JsonSubTypes.Text.Json": "[1.0.0-rc.5, )",
           "LexiSharp": "[1.6.0, )"
         }
       },

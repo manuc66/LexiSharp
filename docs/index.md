@@ -44,7 +44,7 @@ foreach (var result in engine.Search("textual search"))
 ```
 
 `net10.0`, MIT. Optional packages: `LexiSharp.MessagePack` (binary index persistence),
-`LexiSharp.AspNetCore` (`GET /search` and `GET /context` endpoints), `LexiSharp.Postgres` (lexical, vector,
+`LexiSharp.AspNetCore` (`GET`/`POST /search` and `GET /context` endpoints), `LexiSharp.Postgres` (lexical, vector,
 sparse, fuzzy and true BM25 backends), `LexiSharp.Onnx` (ONNX Runtime models and tokenizers)
 and `LexiSharp.StaticEmbeddings` (Model2Vec static embeddings in pure managed code). The engine
 is also a .NET tool — `dotnet tool install -g LexiSharp.Cli`, then
