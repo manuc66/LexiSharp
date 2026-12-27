@@ -47,11 +47,35 @@ public enum SparseBlockPrecision
 }
 
 /// <summary>
+/// Execution plan chosen for one sparse query.
+/// </summary>
+public enum SparseBlockQueryPlan
+{
+    /// <summary>
+    /// Let the engine pick between the block-max traversal and the inverted posting fold from the
+    /// calibrated query-cost estimate. The default.
+    /// </summary>
+    Auto = 0,
+
+    /// <summary>
+    /// Always run the block-max traversal, even when the posting fold would be cheaper. Use this
+    /// to measure or pin the block-max algorithm itself.
+    /// </summary>
+    BlockMax = 1,
+
+    /// <summary>
+    /// Always fold the inverted postings without block bounds. Use this to pin the exhaustive
+    /// sparse scoring path.
+    /// </summary>
+    PostingFold = 2,
+}
+
+/// <summary>
 /// Configuration for <see cref="SparseBlockMaxSearchEngine"/>.
 /// </summary>
 public sealed record SparseBlockMaxOptions
 {
-    /// <summary>The defaults: blocks of 8 documents, clustered order, exact Float32 weights.</summary>
+    /// <summary>The defaults: blocks of 8 documents, clustered order, exact Float32 weights, automatic plan.</summary>
     public static SparseBlockMaxOptions Default { get; } = new();
 
     /// <summary>Number of documents per block-maximum block. Must be positive; default: 8.</summary>
@@ -62,6 +86,9 @@ public sealed record SparseBlockMaxOptions
 
     /// <summary>Stored weight precision. Default: <see cref="SparseBlockPrecision.Float32"/>.</summary>
     public SparseBlockPrecision Precision { get; init; } = SparseBlockPrecision.Float32;
+
+    /// <summary>Execution plan selection. Default: <see cref="SparseBlockQueryPlan.Auto"/>.</summary>
+    public SparseBlockQueryPlan Plan { get; init; } = SparseBlockQueryPlan.Auto;
 }
 
 /// <summary>
@@ -150,6 +177,9 @@ public sealed class SparseBlockMaxSearchEngine : ITextSearchEngine, IQuerySyntax
 
         if (!Enum.IsDefined(typeof(SparseBlockPrecision), options.Precision))
             throw new ArgumentOutOfRangeException(nameof(options), options.Precision, "Unknown block precision.");
+
+        if (!Enum.IsDefined(typeof(SparseBlockQueryPlan), options.Plan))
+            throw new ArgumentOutOfRangeException(nameof(options), options.Plan, "Unknown query plan.");
 
         IReadOnlyList<SparseIndexEntry> list = entries as IReadOnlyList<SparseIndexEntry> ?? [.. entries];
 
@@ -466,6 +496,8 @@ public sealed class SparseBlockMaxSearchEngine : ITextSearchEngine, IQuerySyntax
             return ResultPage.Empty;
 
         var queryTerms = new List<(int TermId, float Weight)>(queryVector.Count);
+        long postingEntries = 0;
+        long blockEntries = 0;
 
         foreach ((string term, float weight) in queryVector)
         {
@@ -473,11 +505,26 @@ public sealed class SparseBlockMaxSearchEngine : ITextSearchEngine, IQuerySyntax
                 continue;
 
             if (_termIds.TryGetValue(term, out int termId))
+            {
                 queryTerms.Add((termId, weight));
+                postingEntries += _postingOffsets[termId + 1] - _postingOffsets[termId];
+                blockEntries += _blockOffsets[termId + 1] - _blockOffsets[termId];
+            }
         }
 
         if (queryTerms.Count == 0)
             return ResultPage.Empty;
+
+        bool usePostingFold = _options.Plan switch
+        {
+            SparseBlockQueryPlan.PostingFold => true,
+            SparseBlockQueryPlan.BlockMax => false,
+            _ => SparseQueryPlanner.PrefersPostingFold(
+                _options.BlockSize,
+                queryTerms.Count,
+                postingEntries,
+                blockEntries),
+        };
 
         int documentCount = _documentArray.Length;
         int window = options.WindowFor(documentCount);
@@ -503,6 +550,9 @@ public sealed class SparseBlockMaxSearchEngine : ITextSearchEngine, IQuerySyntax
 
         try
         {
+            if (usePostingFold)
+                return RankPostingFold(queryTerms, options, window, eligible, destination, writeInto);
+
             queryWeights = ArrayPool<float>.Shared.Rent(_termCount);
             Array.Clear(queryWeights, 0, _termCount);
 
@@ -715,25 +765,7 @@ public sealed class SparseBlockMaxSearchEngine : ITextSearchEngine, IQuerySyntax
                     }
                 }
 
-                int skip = Math.Min(options.Offset, top.Count);
-                int available = Math.Min(options.Limit, top.Count - skip);
-                SearchResult[]? allocated = null;
-                Span<SearchResult> page;
-
-                if (writeInto)
-                    page = destination[..Math.Min(available, destination.Length)];
-                else
-                {
-                    allocated = new SearchResult[available];
-                    page = allocated;
-                }
-
-                top.CopyBestTo(page, skip, page.Length);
-
-                if (options.Trace is { } trace)
-                    trace.RecordScoreStage("SparseBlockMax", page);
-
-                return allocated is not null ? ResultPage.Of(allocated) : ResultPage.Of(page);
+                return CutPage(top, options, destination, writeInto);
             }
             finally
             {
@@ -767,6 +799,137 @@ public sealed class SparseBlockMaxSearchEngine : ITextSearchEngine, IQuerySyntax
             if (blockScores is not null)
                 ArrayPool<double>.Shared.Return(blockScores);
         }
+    }
+
+    /// <summary>
+    /// Exhaustive inverted posting fold: every posting of the query terms is accumulated into the
+    /// ordinal-indexed score accumulator, then the same top-k window cuts the page. Used when the
+    /// calibrated planner finds the block-max traversal's entry setup more expensive than folding
+    /// the postings directly.
+    /// </summary>
+    private ResultPage RankPostingFold(
+        List<(int TermId, float Weight)> queryTerms,
+        SearchOptions options,
+        int window,
+        bool[]? eligible,
+        Span<SearchResult> destination,
+        bool writeInto)
+    {
+        using var scores = ScoreAccumulator.Rent(_documentArray.Length);
+
+        if (_options.Precision == SparseBlockPrecision.Float32)
+        {
+            float[] weights = _postingFloatWeights!;
+
+            if (eligible is null)
+            {
+                foreach ((int termId, float weight) in queryTerms)
+                {
+                    int start = _postingOffsets[termId];
+                    int end = _postingOffsets[termId + 1];
+
+                    for (int p = start; p < end; p++)
+                        scores.Record(_order[_postingPositions[p]], (double)weight * weights[p]);
+                }
+            }
+            else
+            {
+                foreach ((int termId, float weight) in queryTerms)
+                {
+                    int start = _postingOffsets[termId];
+                    int end = _postingOffsets[termId + 1];
+
+                    for (int p = start; p < end; p++)
+                    {
+                        int ordinal = _order[_postingPositions[p]];
+
+                        if (eligible[ordinal])
+                            scores.Record(ordinal, (double)weight * weights[p]);
+                    }
+                }
+            }
+        }
+        else
+        {
+            byte[] weights = _postingByteWeights!;
+
+            if (eligible is null)
+            {
+                foreach ((int termId, float weight) in queryTerms)
+                {
+                    int start = _postingOffsets[termId];
+                    int end = _postingOffsets[termId + 1];
+
+                    for (int p = start; p < end; p++)
+                        scores.Record(_order[_postingPositions[p]], (double)weight * weights[p]);
+                }
+            }
+            else
+            {
+                foreach ((int termId, float weight) in queryTerms)
+                {
+                    int start = _postingOffsets[termId];
+                    int end = _postingOffsets[termId + 1];
+
+                    for (int p = start; p < end; p++)
+                    {
+                        int ordinal = _order[_postingPositions[p]];
+
+                        if (eligible[ordinal])
+                            scores.Record(ordinal, (double)weight * weights[p]);
+                    }
+                }
+            }
+        }
+
+        using var top = TopRankedWindow.Rent(
+            window,
+            options.TieBreak,
+            _documentAt,
+            _idAt,
+            ordinalsAreInsertionPositions: true);
+
+        double minimumScore = options.MinimumScore;
+
+        for (int i = 0; i < scores.Count; i++)
+        {
+            int ordinal = scores.OrdinalAt(i);
+            double score = scores[ordinal];
+
+            if (!(score > 0) || score < minimumScore)
+                continue;
+
+            top.Add(score, ordinal);
+        }
+
+        return CutPage(top, options, destination, writeInto);
+    }
+
+    private static ResultPage CutPage(
+        TopRankedWindow top,
+        SearchOptions options,
+        Span<SearchResult> destination,
+        bool writeInto)
+    {
+        int skip = Math.Min(options.Offset, top.Count);
+        int available = Math.Min(options.Limit, top.Count - skip);
+        SearchResult[]? allocated = null;
+        Span<SearchResult> page;
+
+        if (writeInto)
+            page = destination[..Math.Min(available, destination.Length)];
+        else
+        {
+            allocated = new SearchResult[available];
+            page = allocated;
+        }
+
+        top.CopyBestTo(page, skip, page.Length);
+
+        if (options.Trace is { } trace)
+            trace.RecordScoreStage("SparseBlockMax", page);
+
+        return allocated is not null ? ResultPage.Of(allocated) : ResultPage.Of(page);
     }
 
     private static SparseLayout BuildLayout(

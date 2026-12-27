@@ -25,6 +25,7 @@ internal static partial class SparseBlockLane
         string sizeList = DefaultBmpSizes;
         string orderList = DefaultBmpOrders;
         string precisionList = DefaultBmpPrecisions;
+        string planName = "blockmax";
         int limit = 10;
         int queryLimit = int.MaxValue;
         bool allQueries = false;
@@ -51,6 +52,9 @@ internal static partial class SparseBlockLane
                 case "--precision" when i + 1 < args.Length:
                     precisionList = args[++i];
                     break;
+                case "--plan" when i + 1 < args.Length:
+                    planName = args[++i];
+                    break;
                 case "--limit" when i + 1 < args.Length:
                     limit = ParsePositive(args[++i], "limit");
                     break;
@@ -64,7 +68,7 @@ internal static partial class SparseBlockLane
                     throw new ArgumentException(
                         $"Unrecognised sparse-block-max argument '{args[i]}'. Usage: sparse-block-max " +
                         "--vectors <dir> --corpus <name> [--data <dir>] [--sizes 8,32,128] " +
-                        "[--orders insertion,cluster] [--precision float,uint8] [--queries <n>] [--all]");
+                        "[--orders insertion,cluster] [--precision float,uint8] [--plan auto|blockmax|posting] [--queries <n>] [--all]");
             }
         }
 
@@ -79,6 +83,13 @@ internal static partial class SparseBlockLane
         int[] sizes = ParseSpans(sizeList);
         string[] orders = orderList.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         string[] precisions = precisionList.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        LexiSharp.Indexing.SparseBlockQueryPlan plan = planName switch
+        {
+            "auto" => LexiSharp.Indexing.SparseBlockQueryPlan.Auto,
+            "blockmax" => LexiSharp.Indexing.SparseBlockQueryPlan.BlockMax,
+            "posting" => LexiSharp.Indexing.SparseBlockQueryPlan.PostingFold,
+            _ => throw new ArgumentException($"sparse-block-max does not know plan '{planName}'; use auto, blockmax or posting."),
+        };
 
         if (orders.Length == 0 || precisions.Length == 0)
             throw new ArgumentException("sparse-block-max needs at least one order and one precision.");
@@ -135,7 +146,7 @@ internal static partial class SparseBlockLane
         referenceLatency.Sort();
         Console.WriteLine(
             $"sparse-block-max {corpus}: {Number(entries.Count)} documents, {Number(queries.Count)} queries, " +
-            $"k={limit}, vectors={vectorsDirectory}");
+            $"k={limit}, plan={planName}, vectors={vectorsDirectory}");
         Console.WriteLine(
             $"  reference  sparse-engine exhaustive: build {referenceBuild.Elapsed.TotalMilliseconds:0} ms, " +
             $"p50 {referenceLatency[referenceLatency.Count / 2]:0.000} ms, " +
@@ -166,6 +177,7 @@ internal static partial class SparseBlockLane
                         BlockSize = size,
                         Order = order,
                         Precision = precision,
+                        Plan = plan,
                     };
                     var build = Stopwatch.StartNew();
                     var engine = new LexiSharp.Indexing.SparseBlockMaxSearchEngine(entries, provider, blockOptions);

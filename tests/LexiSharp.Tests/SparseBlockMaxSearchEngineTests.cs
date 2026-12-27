@@ -330,6 +330,7 @@ public class SparseBlockMaxSearchEngineTests
         Assert.Equal(8, SparseBlockMaxOptions.Default.BlockSize);
         Assert.Equal(SparseBlockOrder.Cluster, SparseBlockMaxOptions.Default.Order);
         Assert.Equal(SparseBlockPrecision.Float32, SparseBlockMaxOptions.Default.Precision);
+        Assert.Equal(SparseBlockQueryPlan.Auto, SparseBlockMaxOptions.Default.Plan);
 
         var entries = SampleEntries();
         var provider = new Provider(new Dictionary<string, IReadOnlyDictionary<string, float>>());
@@ -339,6 +340,125 @@ public class SparseBlockMaxSearchEngineTests
         Assert.Equal(1, engine.BlockCount);
         Assert.Equal(entries.Count, engine.Documents.Count);
         Assert.Equal(SparseBlockMaxOptions.Default, engine.Options);
+    }
+
+    [Fact]
+    public void InvalidPlanIsRejected()
+    {
+        var provider = new Provider(new Dictionary<string, IReadOnlyDictionary<string, float>>());
+        var options = new SparseBlockMaxOptions { Plan = (SparseBlockQueryPlan)99 };
+
+        Assert.Throws<ArgumentOutOfRangeException>(
+            () => new SparseBlockMaxSearchEngine([], provider, options));
+    }
+
+    [Theory]
+    [InlineData(SparseBlockQueryPlan.BlockMax)]
+    [InlineData(SparseBlockQueryPlan.PostingFold)]
+    public void ForcedPlanProducesTheSamePagesScoresFiltersAndTrace(SparseBlockQueryPlan plan)
+    {
+        var query = new Dictionary<string, float> { ["cat"] = 1f, ["dog"] = 2f, ["bird"] = 0.5f };
+        var options = new SparseBlockMaxOptions { Plan = plan };
+        var (sparse, block, _) = Pair(SampleEntries(), query, options);
+
+        foreach (var searchOptions in new[]
+                 {
+                     new SearchOptions(Limit: 10),
+                     new SearchOptions(Limit: 3, Offset: 2, MinimumScore: 1.0),
+                     new SearchOptions(
+                         Limit: 10,
+                         Filters: [new MetadataFilter("topic", MetadataFilterOperator.Equal, "a")],
+                         ExcludedDocumentIds: new HashSet<string> { "d5" },
+                         TieBreak: TieBreak.InsertionOrder),
+                 })
+        {
+            var expected = sparse.Search("q", searchOptions);
+            var actual = block.Search("q", searchOptions);
+
+            Assert.Equal(expected.Select(result => result.DocumentId), actual.Select(result => result.DocumentId));
+
+            for (int i = 0; i < expected.Count; i++)
+                Assert.Equal(expected[i].Score, actual[i].Score, 1e-9);
+        }
+
+        var trace = new SearchTrace();
+        var results = block.Search("q", new SearchOptions(Limit: 2, Trace: trace));
+        var scoreSteps = trace.Steps.Where(step => step.Stage == TraceStage.Score).ToArray();
+        Assert.Equal(results.Count, scoreSteps.Length);
+        Assert.All(scoreSteps, step => Assert.Equal("SparseBlockMax", step.Detail));
+
+        var buffer = new SearchResult[2];
+        int count = block.SearchInto("q", buffer, new SearchOptions(Limit: 2));
+        Assert.Equal(results.Select(result => result.DocumentId), buffer.Take(count).Select(result => result.DocumentId));
+    }
+
+    [Fact]
+    public void ForcedPostingFoldUsesTheQuantizedScaleForUint8()
+    {
+        var entries = new List<SparseIndexEntry>
+        {
+            Entry("max", Doc("max"), ("cat", 2f)),
+            Entry("half", Doc("half"), ("cat", 1f)),
+            Entry("tiny", Doc("tiny"), ("cat", 0.001f)),
+        };
+        var query = new Dictionary<string, float> { ["cat"] = 1f };
+        var (_, block, _) = Pair(
+            entries,
+            query,
+            new SparseBlockMaxOptions
+            {
+                Precision = SparseBlockPrecision.Uint8,
+                Plan = SparseBlockQueryPlan.PostingFold,
+            });
+
+        var results = block.Search("q", new SearchOptions(Limit: 10));
+
+        Assert.Equal(["max", "half"], results.Select(result => result.DocumentId));
+        Assert.Equal(255.0, results[0].Score);
+        Assert.Equal(128.0, results[1].Score);
+    }
+
+    [Fact]
+    public void AutoPlanMatchesTheDictionaryEngineOnLongBroadQueries()
+    {
+        const int documentCount = 900;
+        const int termCount = 100;
+        var entries = new List<SparseIndexEntry>(documentCount);
+
+        for (int d = 0; d < documentCount; d++)
+            entries.Add(Entry($"d{d}", Doc($"d{d}"), [.. Enumerable.Range(0, termCount).Select(t => ($"t{t}", 1f + (t % 7) * 0.1f))]));
+
+        var query = Enumerable.Range(0, termCount).ToDictionary(t => $"t{t}", _ => 1f, StringComparer.Ordinal);
+        var provider = new Provider(new Dictionary<string, IReadOnlyDictionary<string, float>> { ["q"] = query });
+        var sparse = new SparseTextSearchEngine(provider);
+        sparse.Import(entries);
+        var block = new SparseBlockMaxSearchEngine(
+            entries,
+            provider,
+            new SparseBlockMaxOptions
+            {
+                BlockSize = 8,
+                Order = SparseBlockOrder.Insertion,
+                Plan = SparseBlockQueryPlan.Auto,
+            });
+
+        Assert.True(SparseQueryPlanner.PrefersPostingFold(8, termCount, documentCount * termCount, 113 * termCount));
+
+        foreach (var options in new[]
+                 {
+                     new SearchOptions(Limit: 10),
+                     new SearchOptions(Limit: 5, Offset: 3, ExcludedDocumentIds: new HashSet<string> { "d3" }),
+                     new SearchOptions(Limit: 10, TieBreak: TieBreak.InsertionOrder),
+                 })
+        {
+            var expected = sparse.Search("q", options);
+            var actual = block.Search("q", options);
+
+            Assert.Equal(expected.Select(result => result.DocumentId), actual.Select(result => result.DocumentId));
+
+            for (int i = 0; i < expected.Count; i++)
+                Assert.Equal(expected[i].Score, actual[i].Score, 1e-9);
+        }
     }
 
     [Fact]

@@ -143,6 +143,7 @@ internal static partial class SparseBlockLane
                     BlockSize = sizes[s],
                     Order = order,
                     Precision = precision,
+                    Plan = SparseBlockQueryPlan.BlockMax,
                 });
         }
 

@@ -1514,8 +1514,11 @@ with the exhaustive `SparseTextSearchEngine` in the same process:
 ```bash
 dotnet run --project bench/LexiSharp.Benchmarks -c Release -- sparse-block-max \
   --vectors bench/LexiSharp.Eval/data/sparse-vectors --corpus nfcorpus \
-  --sizes 8,32,128 --orders insertion,cluster --precision float,uint8
+  --sizes 8,32,128 --orders insertion,cluster --precision float,uint8 --plan auto
 ```
+
+The lane defaults to `--plan blockmax` to reproduce the pure-traversal figures below; pass
+`--plan auto` for the engine's default adaptive plan (or `--plan posting` for the exhaustive fold).
 
 The engine is an immutable snapshot built from `SparseIndexEntry` vectors. It stores term-major
 postings plus a sparse per-term CSR of block ids, block maxima and the posting range of each block;
@@ -1525,6 +1528,19 @@ matching query-term postings inside visited blocks, stopping when the current `O
 window threshold dominates the next bound. Metadata filters and exclusions are gated before a
 posting is folded. `Float32` is the exact default; `Uint8` quantizes document weights to `0..255`
 relative to the corpus maximum and returns scores in that quantized scale.
+
+`SparseBlockMaxOptions.Plan` selects the execution plan. `Auto` (the default) uses a calibrated
+O(query terms) cost estimate to choose between the block-max traversal above and an exhaustive
+inverted posting fold (`PostingFold`) when a long, broad query would pay more for term-block setup
+than for folding its postings directly; both plans return the same pages and scores. `BlockMax`
+forces the pure traversal (the table below was measured with it); `PostingFold` forces the inverted
+fold. The estimate reads only layout counts (query terms, postings and term-block entries) and
+never touches a document or the provider. On the same hand-off measurement, SciFact b=8 fell from
+**1.106 ms to 0.357 ms p50** (`Auto`) against **0.305 ms** for the dedicated `SparseTextSearchEngine`
+(0 mismatches, maxΔscore 0), while NFCorpus stayed at **0.081–0.098 ms** p50 across b=8/32/128.
+A synthetic third corpus (2,500 documents, 4,000 terms, 60 queries across Q 8–120) kept 0
+mismatches and selected the block plan without regression. A block size outside the calibrated
+8/32/128 keeps `BlockMax` under `Auto`.
 
 **Measured on this host under concurrent build load — indicative, not a quiet benchmark host.**
 NFCorpus (3,633 documents, 323 judged queries): the reference `SparseTextSearchEngine` had build

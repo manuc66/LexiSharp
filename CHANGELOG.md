@@ -16,6 +16,17 @@
   engine on a shared host, while SciFact's long queries stay faster on `SparseTextSearchEngine`
   (the public b=8 win there is against forward scanning, not inverted scoring; b=128 narrows the
   gap). Benchmark lane `sparse-block-max`, limits and figures in `docs/benchmarks.md`.
+- **Adaptive query plan for `SparseBlockMaxSearchEngine` (`SparseBlockQueryPlan`).**
+  `SparseBlockMaxOptions.Plan` (default `Auto`) chooses per query between the block-max traversal
+  and an exhaustive inverted posting fold from a calibrated O(query terms) cost estimate over
+  query terms, postings and term-block entries; `BlockMax` pins the pure traversal and `PostingFold`
+  the exhaustive fold. Both plans share filters-before-fold, `Offset`/`Limit`/`MinimumScore`,
+  `TieBreak`, `Trace`, `SearchInto`/`SearchAsync` and the `Uint8` quantized scale, and return
+  identical pages/scores. Measured on SPLADE-v3 SciFact, `Auto` brings b=8 from 1.106 ms to
+  0.357 ms p50 against 0.305 ms for `SparseTextSearchEngine` (0 mismatches, maxΔscore 0), while
+  NFCorpus stays at 0.081–0.098 ms; protocol and synthetic third-corpus validation are in
+  `docs/benchmarks.md`. Tests: `SparseQueryPlannerTests` and the expanded
+  `SparseBlockMaxSearchEngineTests`.
 - **Page overlap between two rankings (`RankingOverlap`).** `JaccardAtK` and `JaccardDistanceAtK`
   compare the top-k document-id sets of two rankings (order ignored; both empty = 1, one empty = 0);
   `RankBiasedOverlap` weights shared prefixes at each rank with persistence (default 0.9) to see

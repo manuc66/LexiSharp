@@ -577,6 +577,7 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `SparseBlockMaxSearchEngine` | class | `IQuerySyntaxSupport`, `ITextSearchEngine` | Immutable in-memory sparse search engine with block-max pruning over an ordered snapshot. |
 | `SparseBlockOrder` | enum | — | Document order used by SparseBlockMaxSearchEngine to group postings into block-maximum windows. |
 | `SparseBlockPrecision` | enum | — | Weight representation stored in a SparseBlockMaxSearchEngine snapshot. |
+| `SparseBlockQueryPlan` | enum | — | Execution plan chosen for one sparse query. |
 | `SparseIndexEntry` | record | — | A document together with its stored sparse vector — the atomic unit of Export and Import, and what a persistence backend serializes to reload a corpus without… |
 | `SparseTextSearchEngine` | class | `IQuerySyntaxSupport`, `ITextSearchEngine` | In-memory sparse search engine: indexes documents as their sparse learned embeddings (SPLADE, uniCOIL, ...) and answers queries by dot-product scoring. |
 | `VectorIndexEntry` | record | — | A document together with its stored dense embedding — the atomic unit of Export / Import, letting a corpus be reloaded without re-embedding it. |

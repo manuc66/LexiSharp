@@ -170,10 +170,12 @@ persistence, `MessagePackSparseIndexPersistence` serializes the stored weights d
 
 For a read-mostly snapshot, `SparseBlockMaxSearchEngine` builds an immutable block-max layout from
 `IEnumerable<SparseIndexEntry>` and the same query provider (`SparseBlockMaxOptions`: block size 8,
-deterministic clustered or insertion order, exact `Float32` or opt-in `Uint8` document weights).
-It gates filters and exclusions before folding a posting and exposes the same search options; the
-trade-off is measured in `docs/benchmarks.md`: short queries (NFCorpus) benefit from small blocks,
-while long common-term queries (SciFact) stay faster on the inverted `SparseTextSearchEngine`.
+deterministic clustered or insertion order, exact `Float32` or opt-in `Uint8` document weights,
+and an adaptive `Plan` — default `Auto` switches long queries to the exhaustive posting fold,
+`BlockMax`/`PostingFold` pin a plan). It gates filters and exclusions before folding a posting and
+exposes the same search options; the trade-off is measured in `docs/benchmarks.md`: short queries
+(NFCorpus) benefit from small blocks, while long common-term queries (SciFact) stay faster on the
+inverted `SparseTextSearchEngine`, and `Auto` removes most of that small-block regression.
 
 ## Semantic lexical expansion (`LexiSharp.Expansion`)
 
