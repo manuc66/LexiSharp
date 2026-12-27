@@ -881,20 +881,48 @@ public sealed class QueryFeedbackHistory : IDisposable
 
     private void RestoreCore(IEnumerable<(string Query, IReadOnlyDictionary<string, double> DocumentWeights)> entries)
     {
-        _associations.Clear();
+        // Validate and copy every entry before replacing the live history: a malformed entry in
+        // the middle must leave the previous associations intact rather than half-restored.
+        var prepared = new List<(string Key, Dictionary<string, double> Weights)>();
 
         foreach (var (query, documentWeights) in entries)
         {
-            string key = NormalizeQuery(query);
+            ArgumentNullException.ThrowIfNull(query);
+            prepared.Add((NormalizeQuery(query), CopyValidatedWeights(documentWeights)));
+        }
 
-            _associations[key] = new QueryAssociation(
-                key,
-                new Dictionary<string, double>(documentWeights, StringComparer.Ordinal),
-                _tokenizer);
+        _associations.Clear();
 
-            foreach (string documentId in documentWeights.Keys)
+        foreach (var (key, weights) in prepared)
+        {
+            _associations[key] = new QueryAssociation(key, weights, _tokenizer);
+
+            foreach (string documentId in weights.Keys)
                 _distinctDocuments.Add(documentId);
         }
+    }
+
+    private static Dictionary<string, double> CopyValidatedWeights(
+        IReadOnlyDictionary<string, double> documentWeights)
+    {
+        ArgumentNullException.ThrowIfNull(documentWeights);
+
+        var copy = new Dictionary<string, double>(documentWeights.Count, StringComparer.Ordinal);
+
+        foreach (var (documentId, weight) in documentWeights)
+        {
+            ArgumentNullException.ThrowIfNull(documentId);
+
+            if (!double.IsFinite(weight))
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(documentWeights), weight, "Restored weights must be finite.");
+            }
+
+            copy[documentId] = weight;
+        }
+
+        return copy;
     }
 
     /// <summary>
@@ -931,12 +959,18 @@ public sealed class QueryFeedbackHistory : IDisposable
         IEnumerable<(string Query, IReadOnlyDictionary<string, double> DocumentWeights)> entries,
         DateTimeOffset at)
     {
-        _associations.Clear();
+        var prepared = new List<(string Key, Dictionary<string, double> Weights)>();
 
         foreach (var (query, documentWeights) in entries)
         {
-            string key = NormalizeQuery(query);
-            var weights = new Dictionary<string, double>(documentWeights, StringComparer.Ordinal);
+            ArgumentNullException.ThrowIfNull(query);
+            prepared.Add((NormalizeQuery(query), CopyValidatedWeights(documentWeights)));
+        }
+
+        _associations.Clear();
+
+        foreach (var (key, weights) in prepared)
+        {
             var instants = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
 
             foreach (string documentId in weights.Keys)
@@ -981,12 +1015,26 @@ public sealed class QueryFeedbackHistory : IDisposable
     private void RestoreTimedCore(
         IEnumerable<(string Query, string DocumentId, double Weight, DateTimeOffset At)> entries)
     {
-        _associations.Clear();
+        var prepared = new List<(string Key, string DocumentId, double Weight, DateTimeOffset At)>();
 
         foreach (var (query, documentId, weight, at) in entries)
         {
-            string key = NormalizeQuery(query);
+            ArgumentNullException.ThrowIfNull(query);
+            ArgumentNullException.ThrowIfNull(documentId);
 
+            if (!double.IsFinite(weight))
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(entries), weight, "Restored weights must be finite.");
+            }
+
+            prepared.Add((NormalizeQuery(query), documentId, weight, at));
+        }
+
+        _associations.Clear();
+
+        foreach (var (key, documentId, weight, at) in prepared)
+        {
             if (!_associations.TryGetValue(key, out var association))
             {
                 association = new QueryAssociation(

@@ -395,6 +395,21 @@ public class QueryFeedbackHistoryDecayTests
     }
 
     [Fact]
+    public void RestoreTimed_WithAnInvalidEntry_LeavesTheExistingHistoryIntact()
+    {
+        QueryFeedbackHistory history = Decaying();
+        history.Record("old query", "doc", T0);
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => history.RestoreTimed(new[]
+        {
+            ("new query", "x", double.NaN, T0),
+        }));
+
+        Assert.Single(history.GetAssociations("old query", T0));
+        Assert.Empty(history.GetAssociations("new query", T0));
+    }
+
+    [Fact]
     public void TimedFuzzyReads_RejectNaNMinSimilarity()
     {
         QueryFeedbackHistory history = Decaying();

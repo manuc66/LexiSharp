@@ -207,6 +207,27 @@ public class QueryFeedbackHistoryTests
     }
 
     [Fact]
+    public void Restore_WithAnInvalidEntry_LeavesTheExistingHistoryIntact()
+    {
+        var history = new QueryFeedbackHistory();
+        history.Record("old query", "doc");
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => history.Restore(new[]
+        {
+            ("new query", (IReadOnlyDictionary<string, double>)new Dictionary<string, double> { ["x"] = double.NaN }),
+        }));
+        Assert.Throws<ArgumentNullException>(() => history.Restore(new[]
+        {
+            ("new query", (IReadOnlyDictionary<string, double>)new Dictionary<string, double> { ["x"] = 1.0 }),
+            ("bad query", (IReadOnlyDictionary<string, double>)null!),
+        }));
+
+        Assert.Single(history.GetAssociations("old query"));
+        Assert.Empty(history.GetAssociations("new query"));
+        Assert.Equal(1, history.Count);
+    }
+
+    [Fact]
     public void Seed_ValidatesEachEntryLikeRecord()
     {
         var history = new QueryFeedbackHistory();
