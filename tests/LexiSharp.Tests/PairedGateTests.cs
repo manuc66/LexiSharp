@@ -78,6 +78,37 @@ public class PairedGateTests
             PairedGate.DecideWithLatency(Row(0.05, 0.01, 0.09, 0.2), 12, 10));
     }
 
+    private static ConfigResult ConfigWithLatency(string name, double offset, double latency)
+    {
+        QueryOutcome[] outcomes = Enumerable.Range(0, 20)
+            .Select(i => new QueryOutcome($"q{i}", [], 0, 1, 0, 0.2 + (i % 5) * 0.1 + offset)
+            {
+                LatencyMilliseconds = latency,
+            })
+            .ToArray();
+        return new ConfigResult(name, outcomes.Length, outcomes.Average(o => o.NdcgAt10), 0, 0, 0, TimeSpan.Zero, outcomes);
+    }
+
+    [Fact]
+    public void BootstrapRows_FlowIntoLatencyAwareGateAndJson()
+    {
+        ConfigResult baseline = ConfigWithLatency("base", 0, 10);
+        ConfigResult candidate = ConfigWithLatency("cand", 0.1, 12);
+        IReadOnlyList<BootstrapRow> rows = RetrievalBootstrap.Compare(
+            [baseline, candidate], "base", resamples: 500, correction: BootstrapCorrection.None);
+        BootstrapRow row = rows.Single(r => r.Name == "cand");
+
+        Assert.Equal(0.1, row.Delta, 9);
+        Assert.Equal(GateDecision.Accept, PairedGate.Decide(row));
+        Assert.Equal(GateDecision.Reject, PairedGate.DecideWithLatency(row, 12, 10));
+
+        string json = PairedGate.ToJson(
+            [row],
+            candidateLatencies: new Dictionary<string, double> { ["cand"] = 12 },
+            baselineLatencyMilliseconds: 10);
+        Assert.Contains("\"decision\":\"Reject\"", json);
+    }
+
     [Fact]
     public void InvalidAlphaIsRejected()
     {
