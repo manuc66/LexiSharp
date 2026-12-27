@@ -56,6 +56,18 @@ public class PairedGateTests
     }
 
     [Fact]
+    public void QualityGainIsRejectedWhenLatencyBudgetIsExceeded()
+    {
+        var row = Row(0.05, 0.01, 0.09, 0.01);
+
+        Assert.Equal(GateDecision.Accept, PairedGate.Decide(row, 10.5, 10));
+        Assert.Equal(GateDecision.Reject, PairedGate.Decide(row, 12, 10));
+        Assert.Equal(
+            GateDecision.Inconclusive,
+            PairedGate.Decide(Row(0.05, 0.01, 0.09, 0.2), 12, 10));
+    }
+
+    [Fact]
     public void InvalidAlphaIsRejected()
     {
         Assert.Throws<ArgumentOutOfRangeException>(() => PairedGate.Decide(Row(0.05, 0.01, 0.09, 0.01), alpha: 0));

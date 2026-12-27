@@ -51,6 +51,23 @@ internal static class PairedGate
     }
 
     /// <summary>
+    /// Combined quality + latency gate: a statistically accepted quality gain is rejected when the
+    /// candidate's mean latency exceeds the baseline by more than <paramref name="maxLatencyRatio"/>.
+    /// An inconclusive quality decision stays inconclusive regardless of latency.
+    /// </summary>
+    public static GateDecision Decide(
+        BootstrapRow row,
+        double candidateMeanLatencyMilliseconds,
+        double baselineMeanLatencyMilliseconds,
+        double alpha = 0.05,
+        double minDelta = 0.0,
+        double maxLatencyRatio = 1.10) =>
+        Decide(row, alpha, minDelta) == GateDecision.Accept
+        && ExceedsLatencyBudget(candidateMeanLatencyMilliseconds, baselineMeanLatencyMilliseconds, maxLatencyRatio)
+            ? GateDecision.Reject
+            : Decide(row, alpha, minDelta);
+
+    /// <summary>
     /// Ratio of candidate to baseline mean latency, or <c>NaN</c> when either side is missing or
     /// non-positive. Kept as a plain ratio (not a hypothesis test) because latency on a shared
     /// host is not a stable distribution.
