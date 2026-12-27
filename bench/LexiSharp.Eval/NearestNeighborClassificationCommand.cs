@@ -128,6 +128,7 @@ internal static class NearestNeighborClassificationCommand
 
         if (options.WritePath is not null)
         {
+            LexiSharp.PathSafety.ThrowIfUnsafe(options.WritePath, nameof(options.WritePath));
             File.WriteAllText(options.WritePath, JsonSerializer.Serialize(pin, JsonOptions) + Environment.NewLine);
             Console.WriteLine($"Wrote {options.WritePath}");
         }
@@ -370,6 +371,8 @@ internal static class NearestNeighborClassificationCommand
 
     private static int Verify(NearestNeighborPin actual, string path)
     {
+        LexiSharp.PathSafety.ThrowIfUnsafe(path, nameof(path));
+
         if (!File.Exists(path))
         {
             Console.Error.WriteLine($"classification-knn: pin not found: {path}");

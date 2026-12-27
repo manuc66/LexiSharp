@@ -210,6 +210,8 @@ internal sealed class SparseVectorSet
 
     private static SparseVectorManifest ReadManifest(string path)
     {
+        LexiSharp.PathSafety.ThrowIfUnsafe(path, nameof(path));
+
         JsonDocument document;
 
         try
@@ -286,6 +288,8 @@ internal sealed class SparseVectorSet
     private static IReadOnlyDictionary<string, IReadOnlyDictionary<string, float>> ReadVectors(
         string path, string role)
     {
+        LexiSharp.PathSafety.ThrowIfUnsafe(path, nameof(path));
+
         if (!File.Exists(path))
         {
             throw new SparseVectorsException(

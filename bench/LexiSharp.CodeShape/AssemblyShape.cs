@@ -83,6 +83,8 @@ internal sealed class AssemblyShape
     /// </param>
     public static AssemblyShape Read(string path, string? typeFilter = null)
     {
+        LexiSharp.PathSafety.ThrowIfUnsafe(path, nameof(path));
+
         using var stream = File.OpenRead(path);
         using var pe = new PEReader(stream);
         var metadata = pe.GetMetadataReader();

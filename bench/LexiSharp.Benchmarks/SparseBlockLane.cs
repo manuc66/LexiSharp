@@ -608,6 +608,8 @@ internal static partial class SparseBlockLane
 
     private static Dictionary<string, Dictionary<string, float>> LoadVectors(string path)
     {
+        LexiSharp.PathSafety.ThrowIfUnsafe(path, nameof(path));
+
         if (!File.Exists(path))
             throw new FileNotFoundException($"Missing vector file '{path}'. Encode the corpus first.", path);
 

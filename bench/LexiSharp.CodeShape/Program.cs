@@ -54,6 +54,7 @@ internal static class Program
 
         string assembly = args[1];
         string output = args[2];
+        LexiSharp.PathSafety.ThrowIfUnsafe(output, nameof(output));
         string? typeFilter = args.Length == 4 ? args[3] : null;
         var shape = AssemblyShape.Read(assembly, typeFilter);
 

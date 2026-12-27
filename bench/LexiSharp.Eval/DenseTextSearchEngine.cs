@@ -20,6 +20,8 @@ internal static class DenseModels
 
     public static async Task EnsureFilesAsync(string cacheDir, CancellationToken ct)
     {
+        LexiSharp.PathSafety.ThrowIfUnsafe(cacheDir, nameof(cacheDir));
+
         Directory.CreateDirectory(Path.Combine(cacheDir, "onnx"));
 
         await DownloadAsync(Path.Combine(cacheDir, OnnxFile), HuggingFaceBase + OnnxFile, "model.onnx", 256 * 1024 * 1024, ct);
@@ -28,6 +30,8 @@ internal static class DenseModels
 
     private static async Task DownloadAsync(string target, string url, string label, int minSize, CancellationToken ct)
     {
+        LexiSharp.PathSafety.ThrowIfUnsafe(target, nameof(target));
+
         if (File.Exists(target) && new FileInfo(target).Length >= minSize)
             return;
 
@@ -51,6 +55,9 @@ internal static class DenseEmbedder
     public static async Task<DenseVectors?> TryBuildAsync(
         BeirCorpus corpus, string dataDir, string modelCacheDir, int maxSeqLength, CancellationToken ct, bool usePackage = false)
     {
+        LexiSharp.PathSafety.ThrowIfUnsafe(dataDir, nameof(dataDir));
+        LexiSharp.PathSafety.ThrowIfUnsafe(modelCacheDir, nameof(modelCacheDir));
+
         if (usePackage || Environment.GetEnvironmentVariable("LEXISHARP_EVAL_DENSE_PACKAGE") == "1")
             return await PackageDenseEmbedder.TryBuildAsync(corpus, dataDir, modelCacheDir, maxSeqLength, ct).ConfigureAwait(false);
 
@@ -106,6 +113,7 @@ internal static class DenseEmbedder
 
         WriteMatrix(docCache, docVectors);
         WriteMatrix(queryCache, queryVectors);
+        LexiSharp.PathSafety.ThrowIfUnsafe(metaCache, nameof(metaCache));
         File.WriteAllText(metaCache, JsonSerializer.Serialize(new
         {
             model = DenseModels.ModelId,
@@ -265,6 +273,8 @@ internal static class DenseEmbedder
 
     internal static bool MetaMatches(string metaCache, int docCount, int queryCount, int maxSeqLength)
     {
+        LexiSharp.PathSafety.ThrowIfUnsafe(metaCache, nameof(metaCache));
+
         try
         {
             using JsonDocument json = JsonDocument.Parse(File.ReadAllText(metaCache));
@@ -283,6 +293,8 @@ internal static class DenseEmbedder
 
     internal static void WriteMatrix(string path, float[][] vectors)
     {
+        LexiSharp.PathSafety.ThrowIfUnsafe(path, nameof(path));
+
         using var writer = new BinaryWriter(File.Create(path));
 
         foreach (float[] vector in vectors)
@@ -292,6 +304,8 @@ internal static class DenseEmbedder
 
     internal static float[][] ReadMatrix(string path, int count)
     {
+        LexiSharp.PathSafety.ThrowIfUnsafe(path, nameof(path));
+
         using BinaryReader reader = new(File.OpenRead(path));
 
         var vectors = new float[count][];

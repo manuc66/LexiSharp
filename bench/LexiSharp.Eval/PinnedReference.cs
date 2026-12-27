@@ -26,6 +26,8 @@ internal sealed record PinnedReference
 
     public static PinnedReference Load(string path)
     {
+        LexiSharp.PathSafety.ThrowIfUnsafe(path, nameof(path));
+
         using var document = JsonDocument.Parse(File.ReadAllText(path));
         var root = document.RootElement;
 

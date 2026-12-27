@@ -21,6 +21,9 @@ internal static class PackageDenseEmbedder
         int maxSeqLength,
         CancellationToken cancellationToken)
     {
+        LexiSharp.PathSafety.ThrowIfUnsafe(dataDir, nameof(dataDir));
+        LexiSharp.PathSafety.ThrowIfUnsafe(modelCacheDir, nameof(modelCacheDir));
+
         string model = Path.Combine(modelCacheDir, DenseModels.OnnxFile);
         string sentencePiece = Path.Combine(modelCacheDir, "sentencepiece.bpe.model");
 
@@ -32,6 +35,7 @@ internal static class PackageDenseEmbedder
             return Task.FromResult<DenseVectors?>(null);
         }
 
+        LexiSharp.PathSafety.ThrowIfUnsafe(model, nameof(model));
         string modelHash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(model)));
 
         string documentCache = Path.Combine(dataDir, "e5-small.package.docs.bin");
@@ -88,6 +92,7 @@ internal static class PackageDenseEmbedder
 
         DenseEmbedder.WriteMatrix(documentCache, documentVectors);
         DenseEmbedder.WriteMatrix(queryCache, queryVectors);
+        LexiSharp.PathSafety.ThrowIfUnsafe(metaCache, nameof(metaCache));
         File.WriteAllText(metaCache, System.Text.Json.JsonSerializer.Serialize(new
         {
             model = DenseModels.ModelId,
@@ -104,6 +109,8 @@ internal static class PackageDenseEmbedder
 
     internal static bool CacheMatches(string metaPath, int documentCount, int queryCount, int maxSeqLength, string modelHash)
     {
+        LexiSharp.PathSafety.ThrowIfUnsafe(metaPath, nameof(metaPath));
+
         try
         {
             using System.Text.Json.JsonDocument document = System.Text.Json.JsonDocument.Parse(File.ReadAllText(metaPath));

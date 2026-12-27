@@ -290,6 +290,8 @@ internal static class BeirLoader
     private static async Task DownloadVerifiedAsync(
         string name, IReadOnlyList<string> downloadUrls, string expectedMd5, string zipPath)
     {
+        LexiSharp.PathSafety.ThrowIfUnsafe(zipPath, nameof(zipPath));
+
         var failures = new List<string>();
         bool checksumMismatch = false;
 
@@ -360,6 +362,8 @@ internal static class BeirLoader
 
     private static async Task<string> ComputeMd5Async(string path)
     {
+        LexiSharp.PathSafety.ThrowIfUnsafe(path, nameof(path));
+
         using var md5 = MD5.Create();
         await using FileStream stream = File.OpenRead(path);
         return Convert.ToHexString(await md5.ComputeHashAsync(stream));

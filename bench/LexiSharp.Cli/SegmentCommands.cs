@@ -333,6 +333,8 @@ public static class SegmentCommands
 
     private static void WriteRunJson(string path, string query, IReadOnlyList<SearchResult> results)
     {
+        LexiSharp.PathSafety.ThrowIfUnsafe(path, nameof(path));
+
         var payload = new
         {
             query,
@@ -401,8 +403,12 @@ public static class SegmentCommands
 
     private static void WriteManifest(string storeDir, string analyzer, int documents)
     {
+        LexiSharp.PathSafety.ThrowIfUnsafe(storeDir, nameof(storeDir));
+
         Directory.CreateDirectory(storeDir);
-        File.WriteAllText(ManifestPath(storeDir), JsonSerializer.Serialize(new StoreManifest(analyzer, documents), ManifestJson));
+        string path = ManifestPath(storeDir);
+        LexiSharp.PathSafety.ThrowIfUnsafe(path, nameof(path));
+        File.WriteAllText(path, JsonSerializer.Serialize(new StoreManifest(analyzer, documents), ManifestJson));
     }
 
     /// <summary>
@@ -413,6 +419,8 @@ public static class SegmentCommands
     private static ITokenizer ReadTokenizer(string storeDir, out string analyzer)
     {
         string path = ManifestPath(storeDir);
+        LexiSharp.PathSafety.ThrowIfUnsafe(storeDir, nameof(storeDir));
+        LexiSharp.PathSafety.ThrowIfUnsafe(path, nameof(path));
 
         if (!File.Exists(path))
         {

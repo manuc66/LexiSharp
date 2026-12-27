@@ -60,6 +60,8 @@ internal static class CiffCodec
 
     public static CiffIndex Read(string path)
     {
+        LexiSharp.PathSafety.ThrowIfUnsafe(path, nameof(path));
+
         using Stream raw = File.OpenRead(path);
         using Stream input = path.EndsWith(".gz", StringComparison.OrdinalIgnoreCase)
             ? new GZipStream(raw, CompressionMode.Decompress)
@@ -101,6 +103,7 @@ internal static class CiffCodec
     {
         ArgumentNullException.ThrowIfNull(index);
         ArgumentNullException.ThrowIfNull(index.Header);
+        LexiSharp.PathSafety.ThrowIfUnsafe(path, nameof(path));
 
         if (index.PostingsLists.Count != index.Header.NumPostingsLists)
             throw new ArgumentException("Header num_postings_lists does not match the postings list count.", nameof(index));

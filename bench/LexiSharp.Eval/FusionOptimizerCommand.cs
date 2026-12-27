@@ -347,6 +347,8 @@ internal static class FusionOptimizerCommand
 
         if (gateJsonPath is not null)
         {
+            LexiSharp.PathSafety.ThrowIfUnsafe(gateJsonPath, nameof(gateJsonPath));
+
             var latencies = ordered
                 .Where(result => result.Name != BaselineName)
                 .ToDictionary(result => result.Name, MeanLatency, StringComparer.Ordinal);
