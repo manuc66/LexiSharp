@@ -259,6 +259,20 @@ public sealed class SparseTextSearchEngine : ITextSearchEngine, IQuerySyntaxSupp
         return entries;
     }
 
+    /// <summary>Canonical export in ordinal (insertion) order, including reused duplicate slots.</summary>
+    internal IReadOnlyList<SparseIndexEntry> ExportOrdered()
+    {
+        var entries = new List<SparseIndexEntry>(_byOrdinal.Count);
+
+        foreach (SearchDocument? document in _byOrdinal)
+        {
+            if (document is not null)
+                entries.Add(new SparseIndexEntry(document, Materialize(_vectorsByDocument[document.Id])));
+        }
+
+        return entries;
+    }
+
     /// <summary>
     /// Replaces the whole corpus with the given documents and sparse vectors, bypassing the
     /// embedding provider. Rationale: the weights were already computed once at index time, so a
