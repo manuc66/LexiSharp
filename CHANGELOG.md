@@ -314,7 +314,18 @@
 
 ### Changed
 
-- **Metadata filters and exclusions gate sparse postings before scoring.** When
+- **Metadata filters and exclusions gate lexical folds before scoring.** `RankedTextSearchEngine`
+  now builds one request-scoped `OrdinalEligibility` cache and passes it through the internal
+  `IAccumulatingIndex`/`ISpanAccumulatingIndex` and plan overloads (`AccumulateGated`,
+  `AccumulateResolvedGated`, `TryAccumulate*Gated`, `TryScore*Gated`). In-memory, segment,
+  segment-chain and overlay folds plus BM25/BM25+/BM25L/TF-IDF and cursor walks skip ineligible
+  postings before weight computation or `ScoreAccumulator.Record`; exclusions short-circuit
+  through `IOrdinalIdIndex.IdAt` before document decoding, and fold/finish/sink share the cache.
+  Decorators forward through their inner index; indexes/plans without the capability fall back
+  to the finish gate with identical pages, scores, ties, traces, facets and allocations without
+  filters. Tests: `AccumulateFilteredQueriesTests`, `CursorPassParityTests`,
+  `ScoringPassSelectionTests`, `FilteredSearchAllocationTests`, segment-chain/overlay suites,
+  `QueryPlanParityTests`. When
   `SearchOptions.Filters` or `ExcludedDocumentIds` is present, `SparseTextSearchEngine` builds one
   ordinal eligibility array per query and `FoldEntry` skips rejected documents before accumulating
   any score; unfiltered queries rent no array and keep the previous path. Pages, scores, ties,

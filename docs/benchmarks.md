@@ -2571,6 +2571,22 @@ ordered-set and trie columns are the clean ones. `GC.GetTotalMemory(true)` inclu
 process retains, and the collector is concurrent, so read bytes per term and the direction between
 sizes, not the last digit.
 
+### Lexical filter pushdown (`OrdinalEligibility`)
+
+`RankedTextSearchEngine` evaluates legacy filters, expression filters, exclusions and facets from
+one request-scoped `OrdinalEligibility` cache instead of decoding every candidate at finish. The
+same cache is handed to supported accumulation and cursor folds through default interface
+overloads (`AccumulateGated`/`AccumulateResolvedGated`/`TryAccumulate*Gated`/`TryScore*Gated`):
+in-memory, segment, segment-chain and overlay postings of rejected documents are skipped before
+weight computation and score accumulation, while exclusion sets short-circuit through `IdAt`
+before decoding a segment document. Unsupported index/plan/decorator implementations keep the old
+fold and the finish gate, so results remain identical; a query with no filters and no exclusions
+rents no cache and takes the unchanged path. Parity and no-regression coverage:
+`AccumulateFilteredQueriesTests`, `CursorPassParityTests`, `ScoringPassSelectionTests`,
+`FilteredSearchAllocationTests`, segment chain/overlay tests and `QueryPlanParityTests`. A
+selectivity latency sweep lane for the lexical engine is still to be added alongside the sparse
+`--filters` lane.
+
 ## Sparse engine lane (`sparse-engine`): where a learned-sparse query spends its time
 
 The `sparse-wand` lane measures a contiguous layout and says the shipped engine's
