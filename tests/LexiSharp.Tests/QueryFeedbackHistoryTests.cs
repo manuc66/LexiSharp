@@ -207,6 +207,34 @@ public class QueryFeedbackHistoryTests
     }
 
     [Fact]
+    public void Seed_ValidatesEachEntryLikeRecord()
+    {
+        var history = new QueryFeedbackHistory();
+
+        Assert.Throws<ArgumentOutOfRangeException>(
+            () => history.Seed(new[] { ("q", "d", double.NaN) }));
+        Assert.Throws<ArgumentOutOfRangeException>(
+            () => history.Seed(new[] { ("q", "d", double.PositiveInfinity) }));
+        Assert.Throws<ArgumentNullException>(
+            () => history.Seed(new[] { ((string)null!, "d") }));
+        Assert.Throws<ArgumentNullException>(
+            () => history.Seed(new[] { ("q", (string)null!) }));
+        Assert.Equal(0, history.Count);
+    }
+
+    [Fact]
+    public void FuzzyReads_RejectNaNMinSimilarity()
+    {
+        var history = new QueryFeedbackHistory();
+        history.Record("weekly sync", "doc");
+
+        Assert.Throws<ArgumentOutOfRangeException>(
+            () => history.GetFuzzyAssociations("weekly sync", double.NaN));
+        Assert.Throws<ArgumentOutOfRangeException>(
+            () => history.GetFuzzyAssociationScores("weekly sync", double.NaN));
+    }
+
+    [Fact]
     public void GetFuzzyAssociationScores_ManyLooselySimilarQueries_DoNotOutrankTheExactMatch()
     {
         var history = new QueryFeedbackHistory();

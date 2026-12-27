@@ -233,7 +233,7 @@ public sealed class QueryFeedbackHistory : IDisposable
 
     private static void ValidateSimilarity(double minSimilarity)
     {
-        if (minSimilarity <= 0 || minSimilarity > 1)
+        if (double.IsNaN(minSimilarity) || minSimilarity <= 0 || minSimilarity > 1)
             throw new ArgumentOutOfRangeException(nameof(minSimilarity), minSimilarity,
                 "Similarity must be in (0, 1].");
     }
@@ -261,7 +261,10 @@ public sealed class QueryFeedbackHistory : IDisposable
             ThrowIfDisposed();
 
             foreach (var (query, documentId) in entries)
+            {
+                ValidateRecord(query, documentId, 1.0);
                 RecordCore(query, documentId, 1.0, at: null);
+            }
         }
         finally
         {
@@ -284,7 +287,10 @@ public sealed class QueryFeedbackHistory : IDisposable
             ThrowIfDisposed();
 
             foreach (var (query, documentId, reward) in entries)
+            {
+                ValidateRecord(query, documentId, reward);
                 RecordCore(query, documentId, reward, at: null);
+            }
         }
         finally
         {
@@ -308,7 +314,10 @@ public sealed class QueryFeedbackHistory : IDisposable
             ThrowIfDisposed();
 
             foreach (var (query, documentId, at) in entries)
+            {
+                ValidateRecord(query, documentId, 1.0);
                 RecordCore(query, documentId, 1.0, at);
+            }
         }
         finally
         {
@@ -329,7 +338,10 @@ public sealed class QueryFeedbackHistory : IDisposable
             ThrowIfDisposed();
 
             foreach (var (query, documentId, reward, at) in entries)
+            {
+                ValidateRecord(query, documentId, reward);
                 RecordCore(query, documentId, reward, at);
+            }
         }
         finally
         {

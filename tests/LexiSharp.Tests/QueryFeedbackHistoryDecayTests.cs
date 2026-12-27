@@ -395,6 +395,18 @@ public class QueryFeedbackHistoryDecayTests
     }
 
     [Fact]
+    public void TimedFuzzyReads_RejectNaNMinSimilarity()
+    {
+        QueryFeedbackHistory history = Decaying();
+        history.Record("weekly sync", "doc", T0);
+
+        Assert.Throws<ArgumentOutOfRangeException>(
+            () => history.GetFuzzyAssociations("weekly sync", T0, double.NaN));
+        Assert.Throws<ArgumentOutOfRangeException>(
+            () => history.GetFuzzyAssociationScores("weekly sync", T0, double.NaN));
+    }
+
+    [Fact]
     public void Constructor_NullDecay_IsRejected()
     {
         Assert.Throws<ArgumentNullException>(() => new QueryFeedbackHistory(tokenizer: null, decay: null!));
