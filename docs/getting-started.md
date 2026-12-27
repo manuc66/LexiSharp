@@ -224,9 +224,15 @@ The same package exposes a one-call RAG context route over the same index:
 ```csharp
 app.MapLexiSharpSearch<SearchDocument>();  // GET /search?q=...
 app.MapLexiSharpContext<SearchDocument>(); // GET /context?q=...&budget=1200&topK=10
+app.MapLexiSharpJsonSearch<SearchDocument>();  // POST /search (structured JSON)
+app.MapLexiSharpJsonContext<SearchDocument>(); // POST /context (structured JSON)
 
 // GET /context?q=distributed+consensus&budget=600
 ```
+
+`POST /context` accepts `LexiSharpJsonContextRequest`: `query`, `budget`, `topK`, optional
+`filter` or polymorphic `where` and `parseQuerySyntax`, with the same `LexiSharpContextResponse`
+and typed `400` errors as the GET route.
 
 `MapLexiSharpContext<T>()` ranks with the index's configured pipeline (same search behavior,
 including rerankers, synonyms and fuzzy options), then packs the best passages under a

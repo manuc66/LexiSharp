@@ -25,11 +25,16 @@
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <ServerGarbageCollection>true</ServerGarbageCollection>
     <RootNamespace>LexiSharp.Cli</RootNamespace>
+    <DefineConstants>$(DefineConstants);LEXISHARP_MCP</DefineConstants>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="JsonSubTypes.Text.Json" Version="1.0.0" />
     <PackageReference Include="JsonSubTypes.Text.Json.Aot" Version="1.0.0" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="../../src/LexiSharp.AspNetCore/StructuredQueryJson.cs" Link="StructuredQueryJson.cs" />
   </ItemGroup>
 
   <ItemGroup>

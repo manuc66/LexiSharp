@@ -48,4 +48,27 @@ public static class LexiSharpContextEndpointBuilder
                     },
                     cancellationToken));
     }
+
+    /// <summary>
+    /// Maps a <c>POST</c> context route accepting a structured JSON
+    /// <see cref="LexiSharpJsonContextRequest"/> body.
+    /// </summary>
+    /// <param name="endpoints">The route builder of the application or a convention group.</param>
+    /// <param name="pattern">Route pattern, default <c>/context</c>.</param>
+    public static IEndpointConventionBuilder MapLexiSharpJsonContext<TDocument>(
+        this IEndpointRouteBuilder endpoints,
+        string pattern = "/context")
+        where TDocument : class
+    {
+        ArgumentNullException.ThrowIfNull(endpoints);
+        ArgumentException.ThrowIfNullOrWhiteSpace(pattern);
+
+        return endpoints.MapPost(
+            pattern,
+            (
+                LexiSharpIndex<TDocument> index,
+                LexiSharpJsonContextRequest request,
+                CancellationToken cancellationToken) =>
+                LexiSharpJsonContextEndpoint.Handle(index, request, cancellationToken));
+    }
 }

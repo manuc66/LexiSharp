@@ -109,7 +109,7 @@ notes, ending in a budgeted, citable context — details in its
 | `LexiSharp.Onnx` | Local ONNX embeddings and cross-encoder reranking (no model shipped) |
 | `LexiSharp.StaticEmbeddings` | Model2Vec static embeddings in pure managed code — BCL tokenizer, safetensors reader, mean pooling, WASM-safe (no model shipped) |
 | `LexiSharp.MessagePack` | Binary persistence for the in-memory index |
-| `LexiSharp.AspNetCore` | `GET`/`POST /search` and `GET /context` minimal-API endpoints over `LexiSharpIndex<T>` |
+| `LexiSharp.AspNetCore` | `GET`/`POST /search` and `GET`/`POST /context` minimal-API endpoints over `LexiSharpIndex<T>` |
 | `LexiSharp.Cli` | `dotnet tool`: search a directory, build a store, serve it over MCP (`lexisharp mcp`), benchmark a config |
 
 Text analysis (lexical similarity, keyword extraction, Naive Bayes, decision tree, ensemble,

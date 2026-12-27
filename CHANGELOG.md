@@ -2,6 +2,30 @@
 
 ### Added
 
+- **Structured search controls, stricter filters and first-class tool/HTTP JSON surfaces.**
+  - `SearchOptions.Sort` / `SearchAfter`, `ISortedSearchEngine`, `SearchPage`, `SearchOptions.Distinct`,
+    facet statistics (`FacetBucket.DistinctCount`, `NumericFacetBucket.Min`/`Max`), facet value
+    search (`FacetValueSearch`, `SearchFacetValues`/`SearchFacetValuesPage`, `FacetValueSearchResult`)
+    and typed `LexiSharpIndex<T>.SearchPage`; `FilterExpression.For<T>` gained null checks,
+    collection `Contains`/`Any` and custom array delimiters; `QueryParser.ParseStrict` with
+    positioned `QueryParseException`; `SearchTool<T>` / `SearchToolSchema` JSON schema + invocation
+    and `SearchToolOptions`.
+  - `lexisharp mcp`: `search` supports `filter`, `where`, `sort`, `search_after`, `distinct`,
+    `facets`, `numeric_facets`, `offset`, `parse_query_syntax` and returns `next_cursor`; `context`
+    accepts `filter`, `where` and `parse_query_syntax`; `facets` accepts filters/numeric facets;
+    new `facet_values` tool.
+  - `LexiSharp.AspNetCore`: `MapLexiSharpJsonSearch<T>()` maps structured `POST /search`
+    (`LexiSharpJsonSearchRequest`, polymorphic `LexiSharpJsonQueryFilter`/`LexiSharpJsonNumericFacet`)
+    and `MapLexiSharpJsonContext<T>()` maps structured `POST /context`
+    (`LexiSharpJsonContextRequest`), with `LexiSharpSearchResponse.NumericFacets`/`NextCursor`.
+  - `JsonSubTypes.Text.Json` lives at the MCP and ASP.NET Core boundaries (shared polymorphic
+    taxonomy source, AOT generator in the CLI, runtime converter in ASP.NET Core); the core
+    `LexiSharp` package stays free of JsonSubTypes dependencies and generated public types.
+  - `LexiSharpQueryOptions.ParseQuerySyntax` init property on the typed facade.
+  Tests: `SortedSearchTests`, `DistinctSearchTests`, `FacetValueSearchTests`,
+  `QueryStrictParserTests`, `SearchToolTests`, `McpServerTests`, `AspNetCoreJsonSearchEndpointTests`,
+  `AspNetCoreJsonContextEndpointTests`.
+
 - **`LexiSharp.AspNetCore` `GET /context` endpoint: cited context packed under a character budget.**
   `MapLexiSharpContext<TDocument>(pattern = "/context")` and the HTTP-agnostic
   `LexiSharpContextEndpoint.Handle` rank with the index's configured pipeline, pack the best

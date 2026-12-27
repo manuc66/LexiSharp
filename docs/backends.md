@@ -17,7 +17,7 @@ than a rewrite.
 |---|---|---|
 | `LexiSharp` | records, interfaces, in-memory index, scorers, tokenizer, all decorators | **nothing** |
 | `LexiSharp.MessagePack` | binary persistence for the in-memory index and the sparse engine | MessagePack |
-| `LexiSharp.AspNetCore` | `GET`/`POST /search` and `GET /context` minimal-API endpoints | ASP.NET Core |
+| `LexiSharp.AspNetCore` | `GET`/`POST /search` and `GET`/`POST /context` minimal-API endpoints | ASP.NET Core |
 | `LexiSharp.Postgres` | lexical, BM25, vector, sparse and fuzzy engines over PostgreSQL | Npgsql |
 
 `LexiSharp.Postgres` ships six engines over **one shared documents table**, picked at

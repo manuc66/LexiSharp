@@ -782,6 +782,8 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `LexiSharpIndexHealthCheckOptions` | class | — | Tuning for the registration helpers on LexiSharpObservabilityServiceCollectionExtensions. |
 | `LexiSharpJsonAndFilter` | record | `LexiSharpJsonQueryFilter` | A logical AND in a structured JSON filter. |
 | `LexiSharpJsonComparisonFilter` | record | `LexiSharpJsonQueryFilter` | A comparison leaf in a structured JSON filter. |
+| `LexiSharpJsonContextEndpoint` | class | — | The testable heart of the structured JSON context endpoint: an HTTP-agnostic function from an index and a LexiSharpJsonContextRequest to an IResult. |
+| `LexiSharpJsonContextRequest` | record | — | JSON body of a structured POST /context request: the query, character budget and candidate count of the GET route plus an optional filter string or structured… |
 | `LexiSharpJsonExistsFilter` | record | `LexiSharpJsonQueryFilter` | An exists leaf in a structured JSON filter. |
 | `LexiSharpJsonHistogramFacet` | record | `LexiSharpJsonNumericFacet` | A histogram numeric facet in a JSON search request. |
 | `LexiSharpJsonNotFilter` | record | `LexiSharpJsonQueryFilter` | A logical NOT in a structured JSON filter. |

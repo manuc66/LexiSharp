@@ -134,6 +134,16 @@ public static class LexiSharpContextEndpoint
             return Results.BadRequest(new LexiSharpContextError("q", exception.Message));
         }
 
+        return Results.Ok(BuildResponse(index, parameters.Query, parameters.Budget, hits));
+    }
+
+    internal static LexiSharpContextResponse BuildResponse<TDocument>(
+        LexiSharpIndex<TDocument> index,
+        string query,
+        int budget,
+        IReadOnlyList<LexiSharpHit<TDocument>> hits)
+        where TDocument : class
+    {
         // The facade returns typed hits; the packer reads the indexed SearchDocument, which is
         // where chunk provenance fields live, from the index by id.
         var ranked = new List<SearchResult>(hits.Count);
@@ -144,7 +154,7 @@ public static class LexiSharpContextEndpoint
                 ranked.Add(new SearchResult(hit.DocumentId, hit.Score, document));
         }
 
-        PackedContext packed = new ContextPacker().Pack(ranked, new ContextPackOptions(Budget: parameters.Budget));
+        PackedContext packed = new ContextPacker().Pack(ranked, new ContextPackOptions(Budget: budget));
         var sources = new List<LexiSharpContextSource>(packed.Items.Count);
 
         for (int i = 0; i < packed.Items.Count; i++)
@@ -161,14 +171,12 @@ public static class LexiSharpContextEndpoint
             });
         }
 
-        var response = new LexiSharpContextResponse(
-            parameters.Query,
+        return new LexiSharpContextResponse(
+            query,
             RenderContext(packed),
-            parameters.Budget,
+            budget,
             packed.TotalCost,
             sources);
-
-        return Results.Ok(response);
     }
 
     private static string RenderContext(PackedContext packed)

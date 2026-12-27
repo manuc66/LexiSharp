@@ -1,224 +1,22 @@
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using JsonSubTypes.Text.Json;
 using JsonSubTypes.Text.Json.Aot.Generated;
 using LexiSharp.Core;
 
 namespace LexiSharp.Cli;
 
-/// <summary>Structured filter tree accepted by the MCP <c>search</c> and <c>facets</c> tools.</summary>
-[JsonSubTypesAotConverter("kind")]
-[KnownSubType(typeof(McpComparisonFilter), "comparison")]
-[KnownSubType(typeof(McpRangeFilter), "range")]
-[KnownSubType(typeof(McpExistsFilter), "exists")]
-[KnownSubType(typeof(McpAndFilter), "and")]
-[KnownSubType(typeof(McpOrFilter), "or")]
-[KnownSubType(typeof(McpNotFilter), "not")]
-public abstract record McpQueryFilter
-{
-    /// <summary>Translates this MCP filter node to the core filter expression.</summary>
-    public abstract FilterExpression ToFilterExpression();
-
-    internal static string RequireField(string? field)
-    {
-        if (string.IsNullOrWhiteSpace(field))
-            throw new ArgumentException("A filter field name cannot be blank.");
-
-        return field;
-    }
-
-    internal static MetadataFilterOperator ParseOperator(string? text)
-    {
-        string value = (text ?? "=").Trim().ToLowerInvariant();
-
-        return value switch
-        {
-            "=" or "==" or "eq" or "equal" => MetadataFilterOperator.Equal,
-            "!=" or "<>" or "ne" or "notequal" => MetadataFilterOperator.NotEqual,
-            ">" or "gt" => MetadataFilterOperator.GreaterThan,
-            ">=" or "gte" => MetadataFilterOperator.GreaterThanOrEqual,
-            "<" or "lt" => MetadataFilterOperator.LessThan,
-            "<=" or "lte" => MetadataFilterOperator.LessThanOrEqual,
-            "contains" => MetadataFilterOperator.Contains,
-            _ => throw new ArgumentException($"Unknown filter operator '{text}'. Use =, !=, >, >=, <, <= or contains."),
-        };
-    }
-}
-
-/// <summary>A comparison leaf in an MCP structured filter.</summary>
-public sealed record McpComparisonFilter : McpQueryFilter
-{
-    /// <summary>Field name to compare.</summary>
-    [JsonPropertyName("field")]
-    public string Field { get; init; } = string.Empty;
-
-    /// <summary>Comparison operator.</summary>
-    [JsonPropertyName("op")]
-    public string Operator { get; init; } = "=";
-
-    /// <summary>Value to compare against.</summary>
-    [JsonPropertyName("value")]
-    public string Value { get; init; } = string.Empty;
-
-    /// <inheritdoc />
-    public override FilterExpression ToFilterExpression()
-    {
-        if (Value is null)
-            throw new ArgumentException("A comparison filter value cannot be null.");
-
-        return FilterExpression.Compare(RequireField(Field), ParseOperator(Operator), Value);
-    }
-}
-
-/// <summary>A range leaf in an MCP structured filter.</summary>
-public sealed record McpRangeFilter : McpQueryFilter
-{
-    /// <summary>Field name to compare.</summary>
-    [JsonPropertyName("field")]
-    public string Field { get; init; } = string.Empty;
-
-    /// <summary>Lower bound, or null when open.</summary>
-    [JsonPropertyName("lower")]
-    public string? Lower { get; init; }
-
-    /// <summary>Upper bound, or null when open.</summary>
-    [JsonPropertyName("upper")]
-    public string? Upper { get; init; }
-
-    /// <summary>Whether the lower bound is inclusive; defaults to true.</summary>
-    [JsonPropertyName("includeLower")]
-    public bool IncludeLower { get; init; } = true;
-
-    /// <summary>Whether the upper bound is inclusive; defaults to true.</summary>
-    [JsonPropertyName("includeUpper")]
-    public bool IncludeUpper { get; init; } = true;
-
-    /// <inheritdoc />
-    public override FilterExpression ToFilterExpression() =>
-        FilterExpression.Range(RequireField(Field), Lower, Upper, IncludeLower, IncludeUpper);
-}
-
-/// <summary>An exists leaf in an MCP structured filter.</summary>
-public sealed record McpExistsFilter : McpQueryFilter
-{
-    /// <summary>Field that must be present.</summary>
-    [JsonPropertyName("field")]
-    public string Field { get; init; } = string.Empty;
-
-    /// <inheritdoc />
-    public override FilterExpression ToFilterExpression() =>
-        FilterExpression.Range(RequireField(Field), null, null);
-}
-
-/// <summary>A logical AND in an MCP structured filter.</summary>
-public sealed record McpAndFilter : McpQueryFilter
-{
-    /// <summary>Operands; at least one is required.</summary>
-    [JsonPropertyName("operands")]
-    public IReadOnlyList<McpQueryFilter> Operands { get; init; } = Array.Empty<McpQueryFilter>();
-
-    /// <inheritdoc />
-    public override FilterExpression ToFilterExpression() =>
-        FilterExpression.And(McpFilterOperands.OperandsOrThrow(Operands));
-}
-
-/// <summary>A logical OR in an MCP structured filter.</summary>
-public sealed record McpOrFilter : McpQueryFilter
-{
-    /// <summary>Operands; at least one is required.</summary>
-    [JsonPropertyName("operands")]
-    public IReadOnlyList<McpQueryFilter> Operands { get; init; } = Array.Empty<McpQueryFilter>();
-
-    /// <inheritdoc />
-    public override FilterExpression ToFilterExpression() =>
-        FilterExpression.Or(McpFilterOperands.OperandsOrThrow(Operands));
-}
-
-/// <summary>A logical NOT in an MCP structured filter.</summary>
-public sealed record McpNotFilter : McpQueryFilter
-{
-    /// <summary>The negated filter; required.</summary>
-    [JsonPropertyName("operand")]
-    public McpQueryFilter? Operand { get; init; }
-
-    /// <inheritdoc />
-    public override FilterExpression ToFilterExpression()
-    {
-        McpQueryFilter operand = Operand ?? throw new ArgumentException("A 'not' filter requires an operand.");
-        return FilterExpression.Not(operand.ToFilterExpression());
-    }
-}
-
-/// <summary>Numeric facet specification accepted by MCP tools.</summary>
-[JsonSubTypesAotConverter("kind")]
-[KnownSubType(typeof(McpHistogramFacet), "histogram")]
-[KnownSubType(typeof(McpRangeFacet), "ranges")]
-public abstract record McpNumericFacet
-{
-    /// <summary>Field holding numeric values.</summary>
-    [JsonPropertyName("field")]
-    public string Field { get; init; } = string.Empty;
-
-    /// <summary>Translates this MCP facet to the core numeric facet request.</summary>
-    public abstract NumericFacetRequest ToRequest();
-
-    internal string RequireField() => McpQueryFilter.RequireField(Field);
-}
-
-/// <summary>Histogram numeric facet accepted by MCP tools.</summary>
-public sealed record McpHistogramFacet : McpNumericFacet
-{
-    /// <summary>Number of equal-width buckets, at least 1.</summary>
-    [JsonPropertyName("buckets")]
-    public int Buckets { get; init; } = 1;
-
-    /// <inheritdoc />
-    public override NumericFacetRequest ToRequest() => NumericFacetRequest.Histogram(RequireField(), Buckets);
-}
-
-/// <summary>Ranges numeric facet accepted by MCP tools.</summary>
-public sealed record McpRangeFacet : McpNumericFacet
-{
-    /// <summary>Strictly ascending range boundaries.</summary>
-    [JsonPropertyName("boundaries")]
-    public IReadOnlyList<double> Boundaries { get; init; } = Array.Empty<double>();
-
-    /// <inheritdoc />
-    public override NumericFacetRequest ToRequest() => NumericFacetRequest.Ranges(RequireField(), Boundaries);
-}
-
-internal static class McpFilterOperands
-{
-    public static FilterExpression[] OperandsOrThrow(IReadOnlyList<McpQueryFilter>? operands)
-    {
-        if (operands is null || operands.Count == 0)
-            throw new ArgumentException("An 'and'/'or' filter requires at least one operand.");
-
-        var result = new FilterExpression[operands.Count];
-
-        for (int i = 0; i < operands.Count; i++)
-        {
-            McpQueryFilter operand = operands[i]
-                ?? throw new ArgumentException("A filter operand cannot be null.");
-            result[i] = operand.ToFilterExpression();
-        }
-
-        return result;
-    }
-}
-
-[JsonSerializable(typeof(McpQueryFilter))]
-[JsonSerializable(typeof(McpComparisonFilter))]
-[JsonSerializable(typeof(McpRangeFilter))]
-[JsonSerializable(typeof(McpExistsFilter))]
-[JsonSerializable(typeof(McpAndFilter))]
-[JsonSerializable(typeof(McpOrFilter))]
-[JsonSerializable(typeof(McpNotFilter))]
-[JsonSerializable(typeof(McpNumericFacet))]
-[JsonSerializable(typeof(McpHistogramFacet))]
-[JsonSerializable(typeof(McpRangeFacet))]
-[JsonSerializable(typeof(List<McpQueryFilter>))]
+[JsonSerializable(typeof(LexiSharpJsonQueryFilter))]
+[JsonSerializable(typeof(LexiSharpJsonComparisonFilter))]
+[JsonSerializable(typeof(LexiSharpJsonRangeFilter))]
+[JsonSerializable(typeof(LexiSharpJsonExistsFilter))]
+[JsonSerializable(typeof(LexiSharpJsonAndFilter))]
+[JsonSerializable(typeof(LexiSharpJsonOrFilter))]
+[JsonSerializable(typeof(LexiSharpJsonNotFilter))]
+[JsonSerializable(typeof(LexiSharpJsonNumericFacet))]
+[JsonSerializable(typeof(LexiSharpJsonHistogramFacet))]
+[JsonSerializable(typeof(LexiSharpJsonRangeFacet))]
+[JsonSerializable(typeof(List<LexiSharpJsonQueryFilter>))]
 internal partial class McpJsonContext : JsonSerializerContext
 {
 }
@@ -236,8 +34,8 @@ internal static class McpJson
             Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
             DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
         };
-        options.Converters.Add(JsonSubTypesAotConverters.McpQueryFilter);
-        options.Converters.Add(JsonSubTypesAotConverters.McpNumericFacet);
+        options.Converters.Add(JsonSubTypesAotConverters.LexiSharpJsonQueryFilter);
+        options.Converters.Add(JsonSubTypesAotConverters.LexiSharpJsonNumericFacet);
         return options;
     }
 
@@ -245,11 +43,11 @@ internal static class McpJson
     {
         ValidateFilterElement(element, "where");
 
-        McpQueryFilter? filter;
+        LexiSharpJsonQueryFilter? filter;
 
         try
         {
-            filter = JsonSerializer.Deserialize<McpQueryFilter>(element.GetRawText(), Context.McpQueryFilter);
+            filter = JsonSerializer.Deserialize<LexiSharpJsonQueryFilter>(element.GetRawText(), Context.LexiSharpJsonQueryFilter);
         }
         catch (JsonException exception)
         {
@@ -290,11 +88,11 @@ internal static class McpJson
                 throw new ArgumentException($"{path} must be an object.");
 
             ValidateNumericFacetElement(item, path);
-            McpNumericFacet? spec;
+            LexiSharpJsonNumericFacet? spec;
 
             try
             {
-                spec = JsonSerializer.Deserialize<McpNumericFacet>(item.GetRawText(), Context.McpNumericFacet);
+                spec = JsonSerializer.Deserialize<LexiSharpJsonNumericFacet>(item.GetRawText(), Context.LexiSharpJsonNumericFacet);
             }
             catch (JsonException exception)
             {

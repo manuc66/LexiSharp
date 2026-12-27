@@ -600,6 +600,46 @@ public sealed class McpServerTests
         Assert.Matches("^[0-9A-F]{64}$", model.GetProperty("embedding_signature").GetString());
     }
 
+    [Fact]
+    public void ContextHonorsFilterWhereAndStrictSyntax()
+    {
+        McpServer server = CreateFilterableServer();
+
+        JsonElement filtered = ToolCall(server, "context", new Dictionary<string, object?>
+        {
+            ["query"] = "alpha",
+            ["filter"] = "kind = \"article\"",
+            ["budget"] = 1000,
+        }).GetProperty("result").GetProperty("structuredContent");
+        string[] filteredIds = filtered.GetProperty("sources").EnumerateArray()
+            .Select(source => source.GetProperty("id").GetString()!).ToArray();
+        Assert.Equal(["1", "2"], filteredIds.Order(StringComparer.Ordinal).ToArray());
+
+        JsonElement where = ToolCall(server, "context", new Dictionary<string, object?>
+        {
+            ["query"] = "alpha",
+            ["where"] = new Dictionary<string, object?>
+            {
+                ["kind"] = "comparison",
+                ["field"] = "kind",
+                ["op"] = "=",
+                ["value"] = "note",
+            },
+        }).GetProperty("result").GetProperty("structuredContent");
+        Assert.Equal("3", Assert.Single(where.GetProperty("sources").EnumerateArray()).GetProperty("id").GetString());
+
+        Assert.Equal(-32602, ToolCall(server, "context", new Dictionary<string, object?>
+        {
+            ["query"] = "\"unterminated",
+            ["parse_query_syntax"] = true,
+        }).GetProperty("error").GetProperty("code").GetInt32());
+        Assert.Equal(-32602, ToolCall(server, "context", new Dictionary<string, object?>
+        {
+            ["query"] = "alpha",
+            ["filter"] = "kind =",
+        }).GetProperty("error").GetProperty("code").GetInt32());
+    }
+
     private static McpServer CreateFilterableServer()
     {
         SearchDocument[] docs =

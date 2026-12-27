@@ -55,7 +55,8 @@ lexisharp mcp ./docs --model ./models/potion-base-8M  # hybrid: BM25 + static em
 `lexisharp mcp` speaks Model Context Protocol over stdin/stdout (newline-delimited JSON-RPC
 2.0); diagnostics go to stderr. It exposes `search` (BM25, or hybrid RRF when `--model` is
 given; lexical mode supports filters, structured `where`, sorting, cursors, `distinct` and
-facets), `context` (cited passages packed under a character budget in one call), `fetch`,
+facets), `context` (cited passages packed under a character budget in one call, with optional
+`filter`/`where`), `fetch`,
 `explain` (per-term BM25 and per-lane contributions), `facets`, `facet_values`, `stats`, and —
 with a model — `similar` over the dense lane. `--model` takes a Model2Vec checkpoint folder
 (`config.json`, `tokenizer.json`/`vocab.txt`, `model.safetensors`); `--top-k` sets the default

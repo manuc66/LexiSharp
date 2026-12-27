@@ -59,8 +59,11 @@ public sealed record LexiSharpQueryOptions(
     /// <summary>Optional field whose value collapses matches to one result per distinct value.</summary>
     public string? Distinct { get; init; }
 
+    /// <summary>Whether the query text uses query syntax. Default <c>true</c>.</summary>
+    public bool ParseQuerySyntax { get; init; } = true;
+
     /// <summary>Converts these options to the engine-level <see cref="SearchOptions"/>.</summary>
-    internal SearchOptions ToCore() => new(Limit, MinimumScore, Offset: Offset, Trace: Trace)
+    internal SearchOptions ToCore() => new(Limit, MinimumScore, Offset: Offset, Trace: Trace, ParseQuerySyntax: ParseQuerySyntax)
     {
         Filter = Filter,
         Sort = Sort,

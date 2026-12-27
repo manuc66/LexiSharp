@@ -335,6 +335,9 @@ internal sealed class McpServer
                 1,
                 MaxCharacters),
             ["top_k"] = IntegerProperty("Maximum number of candidate passages to pack.", 1, MaxTopK),
+            ["filter"] = StringProperty("Optional FilterString expression over metadata fields."),
+            ["where"] = StructuredFilterProperty(),
+            ["parse_query_syntax"] = BooleanProperty("Parse and strictly validate query syntax instead of treating the query as literal text.", false),
         };
 
         if (_model is not null)
@@ -743,8 +746,11 @@ internal sealed class McpServer
         int budget = input.OptionalInt("budget", DefaultContextBudget, 1, MaxCharacters);
         int topK = input.OptionalInt("top_k", _defaultTopK, 1, MaxTopK);
         string mode = ResolveMode(input);
+        bool parseSyntax = ResolveParseQuerySyntax(input, query);
+        FilterExpression? where = ReadStructuredFilter(input.OptionalElement("where"));
+        SearchOptions options = BuildMcpSearchOptions(
+            input.OptionalString("filter"), where, topK, 0, parseSyntax);
 
-        var options = new SearchOptions(Limit: topK, ParseQuerySyntax: false);
         IReadOnlyList<SearchResult> hits = mode switch
         {
             "lexical" => _lexical.Search(query, options),

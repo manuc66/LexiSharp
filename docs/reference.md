@@ -18,7 +18,7 @@ test and reproduce the numbers.
 | `LexiSharp` | records + interfaces + in-memory index + scorers + tokenizer + `IEmbeddingProvider` + `ISparseEmbeddingProvider` + sparse engine + in-memory dense engine + hashing embedding provider (export/import) + boost/rerank decorators + filters + highlighting + facets + similarity + keywords + metrics + hybrid federation (RRF, weighted, cascade, cross-encoder, MMR, MaxSim) |
 | `LexiSharp.Postgres` | PostgreSQL providers: `tsvector`+`unaccent` (lexical), `pgvector` ANN (vector), `pgvector sparsevec` (sparse), `pg_trgm`+`fuzzystrmatch` (fuzzy), `pg_search`/Tantivy (true BM25) |
 | `LexiSharp.MessagePack` | MessagePack (binary) persistence for the in-memory index and the sparse engine |
-| `LexiSharp.AspNetCore` | minimal-API `GET`/`POST /search` and `GET /context` endpoints over `LexiSharpIndex<T>` |
+| `LexiSharp.AspNetCore` | minimal-API `GET`/`POST /search` and `GET`/`POST /context` endpoints over `LexiSharpIndex<T>` |
 | `LexiSharp.Onnx` | ONNX Runtime embeddings and cross-encoder reranking (no model shipped) |
 | `LexiSharp.StaticEmbeddings` | Model2Vec static embeddings in pure managed code: WordPiece/WordLevel/Unigram tokenizers (multilingual pipelines), safetensors reader, mean pooling (no native library, no model shipped) |
 | `LexiSharp.Cli` | a .NET tool — `lexisharp search`, `mcp`, `segment build|search|info`, `benchmark`, `diff`, `baseline`, `verify` |
