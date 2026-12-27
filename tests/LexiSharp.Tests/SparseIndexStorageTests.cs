@@ -1,0 +1,65 @@
+using LexiSharp.Core;
+using LexiSharp.Indexing;
+using Xunit;
+
+namespace LexiSharp.Tests;
+
+public class SparseIndexStorageTests
+{
+    private static List<SparseIndexEntry> Entries() =>
+    [
+        new(new SearchDocument("d1", "first", Fields: new Dictionary<string, string> { ["b"] = "2", ["a"] = "1" }, Category: "c", TextFields: new Dictionary<string, string> { ["title"] = "T" }), new Dictionary<string, float> { ["zeta"] = 1.5f, ["alpha"] = 2f }),
+        new(new SearchDocument("d2", "second"), new Dictionary<string, float> { ["alpha"] = 0.25f }),
+    ];
+
+    [Fact]
+    public void RoundtripPreservesDocumentsFieldsWeightsAndBytesAreDeterministic()
+    {
+        byte[] first = SparseIndexStorage.Save(Entries());
+        byte[] second = SparseIndexStorage.Save(Entries());
+        Assert.Equal(first, second);
+
+        var loaded = SparseIndexStorage.Load(first);
+        Assert.Equal(2, loaded.Count);
+        Assert.Equal("d1", loaded[0].Document.Id);
+        Assert.Equal("first", loaded[0].Document.Text);
+        Assert.Equal("c", loaded[0].Document.Category);
+        Assert.Equal("1", loaded[0].Document.Fields!["a"]);
+        Assert.Equal("T", loaded[0].Document.TextFields!["title"]);
+        Assert.Equal(2f, loaded[0].Weights["alpha"]);
+        Assert.Equal(1.5f, loaded[0].Weights["zeta"]);
+        Assert.Equal(0.25f, loaded[1].Weights["alpha"]);
+        Assert.Null(loaded[1].Document.Fields);
+        Assert.Null(loaded[1].Document.TextFields);
+    }
+
+    [Fact]
+    public void EmptyCorpusRoundtrips()
+    {
+        byte[] bytes = SparseIndexStorage.Save([]);
+        Assert.Empty(SparseIndexStorage.Load(bytes));
+    }
+
+    [Fact]
+    public void InvalidAndCorruptPayloadsAreRejected()
+    {
+        byte[] valid = SparseIndexStorage.Save(Entries());
+        Assert.Throws<InvalidDataException>(() => SparseIndexStorage.Load(valid[..10]));
+        byte[] badMagic = valid.ToArray(); badMagic[0] = (byte)'X';
+        Assert.Throws<InvalidDataException>(() => SparseIndexStorage.Load(badMagic));
+        byte[] badVersion = valid.ToArray(); badVersion[4] = 2;
+        Assert.Throws<InvalidDataException>(() => SparseIndexStorage.Load(badVersion));
+        byte[] badBody = valid.ToArray(); badBody[^1] ^= 1;
+        Assert.Throws<InvalidDataException>(() => SparseIndexStorage.Load(badBody));
+    }
+
+    [Fact]
+    public void SaveRejectsNonStorableEntriesAndDuplicateIds()
+    {
+        Assert.Throws<ArgumentException>(() => SparseIndexStorage.Save([new SparseIndexEntry(new SearchDocument("d", "t"), new Dictionary<string, float> { ["a"] = -1f })]));
+        Assert.Throws<ArgumentException>(() => SparseIndexStorage.Save([
+            new SparseIndexEntry(new SearchDocument("d", "a"), new Dictionary<string, float> { ["x"] = 1 }),
+            new SparseIndexEntry(new SearchDocument("d", "b"), new Dictionary<string, float> { ["x"] = 1 }),
+        ]));
+    }
+}
