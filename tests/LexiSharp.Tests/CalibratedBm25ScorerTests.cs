@@ -44,6 +44,44 @@ public class CalibratedBm25ScorerTests
     }
 
     [Fact]
+    public void NonMatchingDocuments_ScoreZeroAndAreNotReturnedByTheEngine()
+    {
+        var index = new InMemoryTextIndex();
+        index.Add(new SearchDocument("d1", "the quick brown fox"));
+        index.Add(new SearchDocument("d2", "a lazy dog"));
+
+        var calibrated = new CalibratedBm25Scorer(new Bm25Scorer(), a: -0.5, b: 1.0);
+
+        Assert.Equal(0, calibrated.Score("d2", new[] { "quick" }, index));
+        Assert.Equal(0, calibrated.Score("missing", new[] { "quick" }, index));
+
+        var engine = new RankedTextSearchEngine(index, calibrated);
+        SearchResult result = Assert.Single(engine.Search("quick"));
+        Assert.Equal("d1", result.DocumentId);
+    }
+
+    [Fact]
+    public void Explain_ReportsTheCalibratedScoreAsItsTotal()
+    {
+        var index = new InMemoryTextIndex();
+        index.Add(new SearchDocument("d1", "the quick brown fox"));
+        index.Add(new SearchDocument("d2", "a lazy dog"));
+
+        var calibrated = new CalibratedBm25Scorer(new Bm25Scorer(), a: -0.5, b: 0.2);
+        string[] query = { "quick", "fox" };
+
+        ScoreExplanation explanation = calibrated.Explain("d1", query, index);
+
+        Assert.Equal(calibrated.Name, explanation.Algorithm);
+        Assert.Equal(calibrated.Score("d1", query, index), explanation.TotalScore);
+        Assert.Equal(explanation.TotalScore, explanation.Terms.Sum(term => term.Score), precision: 12);
+
+        ScoreExplanation nonMatch = calibrated.Explain("d2", query, index);
+        Assert.Equal(0, nonMatch.TotalScore);
+        Assert.Empty(nonMatch.Terms);
+    }
+
+    [Fact]
     public void Name_IncludesCalibrated()
     {
         var inner = new Bm25Scorer();

@@ -112,7 +112,11 @@ public sealed class CalibratedBm25Scorer : ITextScorer, IScoreExplainer
     public double Score(string documentId, IReadOnlyList<string> queryTerms, IReadOnlyTextIndex index)
     {
         double raw = _inner.Score(documentId, queryTerms, index);
-        return Calibrate(raw);
+
+        // A raw BM25 score of zero is the "no term matched" convention, not a relevance level to
+        // calibrate: mapping it through the sigmoid would give every non-matching document a
+        // positive probability and make the engine return the whole corpus for any query.
+        return raw > 0 ? Calibrate(raw) : 0;
     }
 
     private double Calibrate(double rawScore)
@@ -129,10 +133,23 @@ public sealed class CalibratedBm25Scorer : ITextScorer, IScoreExplainer
             ? explainer.Explain(documentId, queryTerms, index)
             : throw new InvalidOperationException("Inner scorer does not implement IScoreExplainer.");
 
-        // The explanation reports the raw BM25 contributions (calibration is a monotone
-        // transform of the total, so the per-term decomposition is unchanged). The calibrated
-        // score is available via Score(); callers who need the calibrated total can read it
-        // from the explanation's TotalScore passed through Calibrate().
-        return innerExplanation;
+        double raw = innerExplanation.TotalScore;
+        double calibrated = raw > 0 ? Calibrate(raw) : 0;
+
+        // The explanation's total is the calibrated value, matching Score and the IScoreExplainer
+        // contract. BM25 contributions are additive before the sigmoid, not after, so scale each
+        // term's share by the calibrated/raw ratio to keep the documented sum equal to the total.
+        var terms = new List<TermContribution>(innerExplanation.Terms.Count);
+        double factor = raw > 0 && calibrated > 0 ? calibrated / raw : 0;
+
+        foreach (var term in innerExplanation.Terms)
+            terms.Add(term with { Score = term.Score * factor });
+
+        return innerExplanation with
+        {
+            Algorithm = Name,
+            TotalScore = calibrated,
+            Terms = terms,
+        };
     }
 }
