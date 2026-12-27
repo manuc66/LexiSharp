@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "dependencies": {
+    "net10.0": {
+      "Microsoft.Extensions.VectorData.Abstractions": {
+        "type": "Direct",
+        "requested": "[11.1.0, )",
+        "resolved": "11.1.0",
+        "contentHash": "bv8SrcQJEey0BtDb5NW9pld9H9q/unzr4quWbwHLXKAjgb84G0XvWLkGL55NhkstKQ2H37OQiPcylEuyYkNzHw==",
+        "dependencies": {
+          "Microsoft.Extensions.AI.Abstractions": "11.1.0"
+        }
+      },
+      "Microsoft.Extensions.AI.Abstractions": {
+        "type": "Transitive",
+        "resolved": "11.1.0",
+        "contentHash": "LM+MEQoOk7r+QPXSWPePg6WY9qYKLa2kDyzsV6lkpoMCSifrrO5+XlqFmOPKRnqRQKjssVznBtRc2KkAC9U23A=="
+      },
+      "lexisharp": {
+        "type": "Project"
+      }
+    }
+  }
+}

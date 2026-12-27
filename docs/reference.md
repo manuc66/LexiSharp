@@ -21,9 +21,10 @@ test and reproduce the numbers.
 | `LexiSharp.AspNetCore` | minimal-API `GET`/`POST /search` and `GET`/`POST /context` endpoints over `LexiSharpIndex<T>` |
 | `LexiSharp.Onnx` | ONNX Runtime embeddings and cross-encoder reranking (no model shipped) |
 | `LexiSharp.StaticEmbeddings` | Model2Vec static embeddings in pure managed code: WordPiece/WordLevel/Unigram tokenizers (multilingual pipelines), safetensors reader, mean pooling (no native library, no model shipped) |
+| `LexiSharp.VectorData` | `Microsoft.Extensions.VectorData` adapter: `LexiSharpVectorStore` / `LexiSharpVectorStoreCollection<TKey, TRecord>` over `LexiSharpIndex<T>` with dense, BM25 and RRF hybrid search |
 | `LexiSharp.Cli` | a .NET tool — `lexisharp search`, `mcp`, `segment build|search|info`, `benchmark`, `diff`, `baseline`, `verify` |
 
-The six library packages target `net10.0` and are on [nuget.org](https://www.nuget.org/packages/LexiSharp/).
+The seven library packages target `net10.0` and are on [nuget.org](https://www.nuget.org/packages/LexiSharp/).
 `LexiSharp.Cli` is a tool rather than a library: it packs the core assembly inside itself, so
 `dotnet tool install -g LexiSharp.Cli` has no other package to resolve.
 The core package and `LexiSharp.StaticEmbeddings` have **no** third-party dependency; the others
@@ -47,11 +48,11 @@ dotnet publish tests/LexiSharp.AotSmoke -c Release -r linux-x64 -o /tmp/aot-smok
 Without `POSTGRES_TEST_CONNECTION` the Postgres half reports itself skipped; ILC compiles it
 either way, because the code is rooted whether or not the variable is set.
 
-**Not AOT-validated, and not claimed to be: `LexiSharp.MessagePack` and `LexiSharp.AspNetCore`.**
+**Not AOT-validated, and not claimed to be: `LexiSharp.MessagePack`, `LexiSharp.AspNetCore` and `LexiSharp.VectorData`.**
 MessagePack's resolver reaches for reflection on first use, so `Save` fails in an AOT binary
 (`MissingMethodException` on `ListFormatter<T>`); the AspNetCore endpoint's
 `MapGet(route, Delegate)` is annotated `RequiresUnreferencedCode`/`RequiresDynamicCode` and stops
-the build.
+the build; `LexiSharp.VectorData` maps record attributes with reflection.
 
 ## Architecture
 

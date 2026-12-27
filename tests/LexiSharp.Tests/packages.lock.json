@@ -192,6 +192,11 @@
         "resolved": "3.1.6",
         "contentHash": "jek4XYaQ/PGUwDKKhwR8K47Uh1189PFzMeLqO83mXrXQVIpARZCcfuDedH50YDTepBkfijCZN5U/vZi++erxtg=="
       },
+      "Microsoft.Extensions.AI.Abstractions": {
+        "type": "Transitive",
+        "resolved": "11.1.0",
+        "contentHash": "LM+MEQoOk7r+QPXSWPePg6WY9qYKLa2kDyzsV6lkpoMCSifrrO5+XlqFmOPKRnqRQKjssVznBtRc2KkAC9U23A=="
+      },
       "Microsoft.Extensions.DependencyInjection": {
         "type": "Transitive",
         "resolved": "6.0.0",
@@ -238,6 +243,14 @@
         "type": "Transitive",
         "resolved": "6.0.0",
         "contentHash": "9+PnzmQFfEFNR9J2aDTfJGGupShHjOuGw4VUv+JB044biSHrnmCIMD+mJHmb2H7YryrfBEXDurxQ47gJZdCKNQ=="
+      },
+      "Microsoft.Extensions.VectorData.Abstractions": {
+        "type": "Transitive",
+        "resolved": "11.1.0",
+        "contentHash": "bv8SrcQJEey0BtDb5NW9pld9H9q/unzr4quWbwHLXKAjgb84G0XvWLkGL55NhkstKQ2H37OQiPcylEuyYkNzHw==",
+        "dependencies": {
+          "Microsoft.Extensions.AI.Abstractions": "11.1.0"
+        }
       },
       "Microsoft.ML.OnnxRuntime": {
         "type": "Transitive",
@@ -563,6 +576,13 @@
         "type": "Project",
         "dependencies": {
           "LexiSharp": "[1.6.0, )"
+        }
+      },
+      "lexisharp.vectordata": {
+        "type": "Project",
+        "dependencies": {
+          "LexiSharp": "[1.6.0, )",
+          "Microsoft.Extensions.VectorData.Abstractions": "[11.1.0, )"
         }
       }
     }

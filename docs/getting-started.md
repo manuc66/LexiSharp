@@ -15,8 +15,9 @@ reading any of this.
 
 Everything on this page is in the core package unless a section says otherwise: the
 namespaces `LexiSharp.Sources`, `LexiSharp.Classification` and the rest all ship inside
-`LexiSharp`. The separate packages are only `LexiSharp.MessagePack`,
-`LexiSharp.AspNetCore` and `LexiSharp.Postgres`.
+`LexiSharp`. The separate packages are `LexiSharp.MessagePack`, `LexiSharp.AspNetCore`,
+`LexiSharp.Postgres`, `LexiSharp.Onnx`, `LexiSharp.StaticEmbeddings`, `LexiSharp.VectorData`
+and the `LexiSharp.Cli` tool.
 
 ## Quick start
 
@@ -283,6 +284,35 @@ var bm25Engine   = new RankedTextSearchEngine(index, new Bm25Scorer());
 var tfIdfEngine  = new RankedTextSearchEngine(index, new TfIdfScorer());
 var booleanEngine = new RankedTextSearchEngine(index, new BooleanScorer(BooleanMatch.AllTerms));
 ```
+
+## Microsoft.Extensions.VectorData adapter (`LexiSharp.VectorData`)
+
+A separate package implements `Microsoft.Extensions.VectorData` 11.1 over an in-process
+LexiSharp index, so Semantic Kernel, Microsoft.Extensions.AI-style pipelines and any other
+VectorData client can upsert records, retrieve them by key or LINQ filter, run dense cosine
+search and Fuse lexical BM25 with dense results through reciprocal rank fusion:
+
+```csharp
+using LexiSharp.VectorData;
+using Microsoft.Extensions.AI;
+using Microsoft.Extensions.VectorData;
+
+var store = new LexiSharpVectorStore(embeddingGenerator);
+var collection = store.GetCollection<string, Article>("articles");
+
+await collection.UpsertAsync(article);
+await foreach (var hit in collection.SearchAsync(
+    "neural search",
+    top: 5,
+    new VectorSearchOptions<Article> { Filter = a => a.Category == "article" }))
+{
+    Console.WriteLine($"{hit.Record.Id}: {hit.Score:0.###}");
+}
+```
+
+Records use `[VectorStoreKey]`, `[VectorStoreData]` and `[VectorStoreVector]` (or a
+`VectorStoreCollectionDefinition` for dynamic collections). See
+[VectorData integration](vector-data.md) for the full mapping, filters, hybrid search and limits.
 
 ## Reference demo (`samples/LexiSharp.Demo`)
 

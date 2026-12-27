@@ -2,6 +2,22 @@
 
 ### Added
 
+- **`LexiSharp.VectorData` — first-class `Microsoft.Extensions.VectorData` 11.1 adapter.**
+  New package `LexiSharp.VectorData` exposes `LexiSharpVectorStore : VectorStore` and
+  `LexiSharpVectorStoreCollection<TKey, TRecord> : VectorStoreCollection<TKey, TRecord>,
+  IKeywordHybridSearchable<TRecord>` over in-process LexiSharp indexes. Records map through
+  `[VectorStoreKey]`, `[VectorStoreData(IsFullTextIndexed = true)]` and `[VectorStoreVector]` (or a
+  `VectorStoreCollectionDefinition`, including dynamic `Dictionary<string, object?>` collections);
+  vectors may be supplied as `ReadOnlyMemory<float>`, `Memory<float>`, `float[]`, `IEnumerable<float>`
+  or `Embedding<float>`, or generated from the record text through an
+  `IEmbeddingGenerator<string, Embedding<float>>` configured on the store or collection definition.
+  Supports upsert/get/delete (single and batch), filtered `GetAsync` with `OrderBy`/`Skip`/`IncludeVectors`,
+  LINQ filters translated through `FilterExpression.For<TRecord>`, dense search with cosine,
+  dot-product, cosine-distance, negative-dot-product, Euclidean, squared-Euclidean, Manhattan and
+  Hamming metrics, `Skip`/`ScoreThreshold`/`IncludeVectors`, full-text BM25 hybrid RRF search with
+  `AdditionalProperty` scoping, collection existence/listing/deletion and deterministic disposal.
+  Tests: `tests/LexiSharp.Tests/VectorDataAdapterTests.cs`; guide in `docs/vector-data.md`.
+
 - **Exponentially weighted retrieval metrics (`DecayingNdcgAtK`, `DecayingMrrAtK`).** The rolling
   nDCG@k and MRR accumulators gain a `RecencyPolicy`-weighted variant: each query contributes
   `2^(-(now - at) / halfLife)` (via `RecencyPolicy.Weight`), `Value` is the weighted mean, and

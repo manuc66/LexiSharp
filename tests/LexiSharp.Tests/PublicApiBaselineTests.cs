@@ -34,6 +34,7 @@ public class PublicApiBaselineTests
         "LexiSharp.Postgres",
         "LexiSharp.Onnx",
         "LexiSharp.StaticEmbeddings",
+        "LexiSharp.VectorData",
     ];
 
     private const string BaselineRelativePath = "tests/LexiSharp.Tests/PublicApiBaseline.txt";

@@ -842,3 +842,12 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `StaticEmbeddingModelOptions` | class | — | Explicit overrides for the settings a Model2Vec checkpoint declares in its config.json. |
 | `StaticEmbeddingTokenizer` | class | — | A pure-BCL tokenizer matching the Hugging Face tokenizers pipelines used by Model2Vec checkpoints: added tokens matched literally or after normalization, the… |
 
+### `LexiSharp.VectorData` package
+
+#### `LexiSharp.VectorData`
+
+| Type | Kind | Contracts | What it is |
+| --- | --- | --- | --- |
+| `LexiSharpVectorStore` | class | `VectorStore` | In-process VectorStore backed by LexiSharp: collections hold typed records with vector properties, metadata fields and full-text search. |
+| `LexiSharpVectorStoreCollection<TKey, TRecord>` | class | `IKeywordHybridSearchable`, `VectorStoreCollection` | A VectorStoreCollection over LexiSharp: stores records with dense vectors, metadata fields and a lexical BM25 index, and supports dense, lexical and RRF hybrid… |
+

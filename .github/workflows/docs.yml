@@ -10,6 +10,7 @@ on:
       - "samples/LexiSharp.WasmDemo/**"
       - "src/LexiSharp/**"
       - "src/LexiSharp.StaticEmbeddings/**"
+      - "src/LexiSharp.VectorData/**"
       - ".github/workflows/docs.yml"
   workflow_dispatch:
 

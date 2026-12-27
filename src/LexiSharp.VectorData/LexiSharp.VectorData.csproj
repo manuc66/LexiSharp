@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <RootNamespace>LexiSharp.VectorData</RootNamespace>
+    <PackageId>LexiSharp.VectorData</PackageId>
+    <Title>LexiSharp.VectorData</Title>
+    <Description>Microsoft.Extensions.VectorData adapter for LexiSharp: VectorStore and VectorStoreCollection over LexiSharpIndex, with dense cosine search, BM25 lexical search, RRF hybrid search, metadata filters and in-process storage.</Description>
+    <Authors>manu</Authors>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <RepositoryType>git</RepositoryType>
+    <PackageTags>search;vector;vectordata;semantic-kernel;microsoft-extensions-ai;rag;embeddings;bm25;rrf;in-memory</PackageTags>
+    <IsPackable>true</IsPackable>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.VectorData.Abstractions" Version="11.1.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../LexiSharp/LexiSharp.csproj" />
+    <None Include="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="LexiSharp.Tests" />
+  </ItemGroup>
+
+</Project>

@@ -47,7 +47,7 @@ public partial class VersionTests
         }
     }
 
-    /// <summary>The six library packages, by assembly name. All six are referenced by this project.</summary>
+    /// <summary>The seven library packages, by assembly name. All seven are referenced by this project.</summary>
     private static readonly string[] ShippedAssemblies =
     [
         "LexiSharp",
@@ -56,6 +56,7 @@ public partial class VersionTests
         "LexiSharp.Postgres",
         "LexiSharp.Onnx",
         "LexiSharp.StaticEmbeddings",
+        "LexiSharp.VectorData",
     ];
 
     [GeneratedRegex(@"<Version>(?<value>[^<]*)</Version>")]
