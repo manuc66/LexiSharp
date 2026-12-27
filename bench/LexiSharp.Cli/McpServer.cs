@@ -41,6 +41,7 @@ internal sealed class McpServer
     private readonly Dictionary<string, SearchDocument> _documentById;
     private readonly string _analyzerName;
     private readonly int _defaultTopK;
+    private readonly ITokenizer _tokenizer;
     private readonly RankedTextSearchEngine _lexical;
     private readonly InMemoryVectorSearchEngine? _dense;
     private readonly HybridTextSearchEngine? _hybrid;
@@ -77,6 +78,7 @@ internal sealed class McpServer
 
         var index = new InMemoryTextIndex(tokenizer);
         index.Index(_documents);
+        _tokenizer = tokenizer;
         _lexical = new RankedTextSearchEngine(index, new Bm25Scorer(), tokenizer);
 
         if (model is not null)
@@ -283,6 +285,7 @@ internal sealed class McpServer
 
         tools.Add(BuildExplainTool());
         tools.Add(BuildFacetsTool());
+        tools.Add(BuildFacetValuesTool());
         tools.Add(BuildStatsTool());
         return tools;
     }
@@ -293,7 +296,16 @@ internal sealed class McpServer
         {
             ["query"] = StringProperty("Query text."),
             ["top_k"] = IntegerProperty("Maximum number of results to return.", 1, MaxTopK),
+            ["offset"] = IntegerProperty("Number of ranked results to skip.", 0, MaxCharacters),
             ["max_chars"] = IntegerProperty("Maximum snippet length in characters.", 1, MaxCharacters),
+            ["filter"] = StringProperty("Optional FilterString expression over metadata fields."),
+            ["where"] = StructuredFilterProperty(),
+            ["sort"] = SortProperty(),
+            ["search_after"] = StringProperty("Opaque cursor from a previous result's next_cursor; requires sort and offset 0."),
+            ["distinct"] = StringProperty("Optional metadata field whose value collapses matches to one result per distinct value."),
+            ["facets"] = StringArrayProperty("Metadata fields whose value counts are returned over the whole match set."),
+            ["numeric_facets"] = NumericFacetsProperty(),
+            ["parse_query_syntax"] = BooleanProperty("Parse and strictly validate query syntax instead of treating the query as literal text.", false),
         };
 
         if (_model is not null)
@@ -383,18 +395,108 @@ internal sealed class McpServer
     private static Dictionary<string, object?> BuildFacetsTool() =>
         Tool(
             "facets",
-            "Count metadata field values across the documents matching a lexical query. With no fields argument, facets every metadata field present in the corpus.",
+            "Count metadata field values and numeric facets across the documents matching a lexical query. With no fields argument, facets every metadata field present in the corpus.",
             new Dictionary<string, object?>
             {
                 ["query"] = StringProperty("Lexical query text."),
-                ["fields"] = new Dictionary<string, object?>
-                {
-                    ["type"] = "array",
-                    ["items"] = new Dictionary<string, object?> { ["type"] = "string" },
-                    ["description"] = "Metadata fields to count; defaults to every field carried by the corpus.",
-                },
+                ["fields"] = StringArrayProperty("Metadata fields to count; defaults to every field carried by the corpus."),
+                ["filter"] = StringProperty("Optional FilterString expression over metadata fields."),
+                ["where"] = StructuredFilterProperty(),
+                ["numeric_facets"] = NumericFacetsProperty(),
+                ["parse_query_syntax"] = BooleanProperty("Parse and strictly validate query syntax instead of treating the query as literal text.", false),
             },
             "query");
+
+    private static Dictionary<string, object?> BuildFacetValuesTool() =>
+        Tool(
+            "facet_values",
+            "Search within the values of one metadata facet over the whole match set, returning matching values and counts in the requested order.",
+            new Dictionary<string, object?>
+            {
+                ["query"] = StringProperty("Lexical query text."),
+                ["field"] = StringProperty("Facet field to search."),
+                ["text"] = StringProperty("Text to match values against; omit to keep every value."),
+                ["limit"] = IntegerProperty("Maximum number of values to return.", 1, 1000),
+                ["sort"] = new Dictionary<string, object?>
+                {
+                    ["type"] = "string",
+                    ["enum"] = new[] { "alpha", "count" },
+                    ["description"] = "Value ordering: alphabetical or by document count descending.",
+                },
+                ["filter"] = StringProperty("Optional FilterString expression over metadata fields."),
+                ["where"] = StructuredFilterProperty(),
+                ["parse_query_syntax"] = BooleanProperty("Parse and strictly validate query syntax instead of treating the query as literal text.", false),
+            },
+            "query",
+            "field");
+
+    private static Dictionary<string, object?> StructuredFilterProperty() => new()
+    {
+        ["type"] = "object",
+        ["description"] = "Structured filter tree (QueryFilter JSON: kind is comparison, range, exists, and, or or not).",
+    };
+
+    private static Dictionary<string, object?> SortProperty() => new()
+    {
+        ["type"] = "array",
+        ["description"] = "Field sort order; ties break by ordinal document id.",
+        ["items"] = new Dictionary<string, object?>
+        {
+            ["type"] = "object",
+            ["properties"] = new Dictionary<string, object?>
+            {
+                ["field"] = StringProperty("Metadata field to sort by."),
+                ["direction"] = new Dictionary<string, object?>
+                {
+                    ["type"] = "string",
+                    ["enum"] = new[] { "ascending", "descending" },
+                    ["description"] = "Sort direction; defaults to ascending.",
+                },
+            },
+            ["required"] = new[] { "field" },
+        },
+    };
+
+    private static Dictionary<string, object?> NumericFacetsProperty() => new()
+    {
+        ["type"] = "array",
+        ["description"] = "Numeric facets over metadata fields; each item asks for histogram buckets or explicit boundaries.",
+        ["items"] = new Dictionary<string, object?>
+        {
+            ["type"] = "object",
+            ["properties"] = new Dictionary<string, object?>
+            {
+                ["kind"] = new Dictionary<string, object?>
+                {
+                    ["type"] = "string",
+                    ["enum"] = new[] { "histogram", "ranges" },
+                },
+                ["field"] = StringProperty("Metadata field holding numeric values."),
+                ["buckets"] = IntegerProperty("Number of equal-width histogram buckets.", 1, 200),
+                ["boundaries"] = new Dictionary<string, object?>
+                {
+                    ["type"] = "array",
+                    ["items"] = new Dictionary<string, object?> { ["type"] = "number" },
+                    ["description"] = "Strictly ascending explicit range boundaries.",
+                },
+            },
+            ["required"] = new[] { "kind", "field" },
+        },
+    };
+
+    private static Dictionary<string, object?> StringArrayProperty(string description) => new()
+    {
+        ["type"] = "array",
+        ["items"] = new Dictionary<string, object?> { ["type"] = "string" },
+        ["description"] = description,
+    };
+
+    private static Dictionary<string, object?> BooleanProperty(string description, bool defaultValue) => new()
+    {
+        ["type"] = "boolean",
+        ["default"] = defaultValue,
+        ["description"] = description,
+    };
 
     private Dictionary<string, object?> BuildStatsTool() =>
         Tool(
@@ -470,6 +572,7 @@ internal sealed class McpServer
                 "similar" when _model is not null => CallSimilar(arguments),
                 "explain" => CallExplain(arguments),
                 "facets" => CallFacets(arguments),
+                "facet_values" => CallFacetValues(arguments),
                 "stats" => CallStats(arguments),
                 _ => throw new McpRpcException(
                     -32602,
@@ -496,17 +599,69 @@ internal sealed class McpServer
         var input = new ToolInput(arguments);
         string query = input.RequireString("query");
         int topK = input.OptionalInt("top_k", _defaultTopK, 1, MaxTopK);
+        int offset = input.OptionalInt("offset", 0, 0, MaxCharacters);
         int maxChars = input.OptionalInt("max_chars", DefaultSnippetChars, 1, MaxCharacters);
         string mode = ResolveMode(input);
+        bool parseSyntax = ResolveParseQuerySyntax(input, query);
+        IReadOnlyList<string>? facetFields = input.OptionalStringArray("facets");
+        IReadOnlyList<NumericFacetSpec>? numericFacetSpecs = ReadNumericFacetSpecs(input.OptionalElement("numeric_facets"));
+        IReadOnlyList<SortField>? sort = ReadSortFields(input.OptionalElement("sort"));
+        QueryFilter? where = ReadStructuredFilter(input.OptionalElement("where"));
+        string? filterText = input.OptionalString("filter");
+        string? searchAfter = input.OptionalString("search_after");
+        string? distinct = input.OptionalString("distinct");
 
-        var options = new SearchOptions(Limit: topK, ParseQuerySyntax: false);
+        if (mode != "lexical"
+            && (sort is not null || searchAfter is not null || distinct is not null
+                || facetFields is not null || numericFacetSpecs is not null))
+        {
+            throw new McpRpcException(
+                -32602,
+                "Invalid params: sort, search_after, distinct, facets and numeric_facets are only supported in lexical mode.");
+        }
+
+        var request = new QueryRequest
+        {
+            Query = query,
+            Filter = filterText,
+            Where = where,
+            Sort = sort,
+            SearchAfter = searchAfter,
+            Distinct = distinct,
+            Limit = topK,
+            Offset = offset,
+            ParseQuerySyntax = parseSyntax,
+        };
+
+        SearchOptions options;
+
+        try
+        {
+            options = request.ToSearchOptions();
+        }
+        catch (Exception exception) when (exception is ArgumentException or FormatException)
+        {
+            throw new McpRpcException(-32602, "Invalid params: " + exception.Message);
+        }
+
         var entries = new List<(SearchResult Result, IReadOnlyDictionary<string, double>? Contributions)>();
         string usedMode = mode;
+        FacetedSearchResult? faceted = null;
+        string? nextCursor = null;
 
         switch (mode)
         {
             case "lexical":
-                foreach (SearchResult result in _lexical.Search(query, options))
+                var lexicalRun = _lexical.SearchWithNumericFacetsAndCursor(
+                    query,
+                    options,
+                    facetFields,
+                    ToNumericRequests(numericFacetSpecs),
+                    CancellationToken.None);
+                faceted = lexicalRun.Result;
+                nextCursor = lexicalRun.NextCursor;
+
+                foreach (SearchResult result in faceted.Results)
                     entries.Add((result, null));
                 break;
             case "semantic":
@@ -547,6 +702,18 @@ internal sealed class McpServer
             ["count"] = items.Count,
             ["results"] = items,
         };
+
+        if (offset != 0)
+            payload["offset"] = offset;
+
+        if (faceted is not null && facetFields is not null)
+            payload["facets"] = SerializeFacetBuckets(faceted.Buckets);
+
+        if (faceted is not null && numericFacetSpecs is not null)
+            payload["numeric_facets"] = SerializeNumericBuckets(faceted.NumericBuckets);
+
+        if (nextCursor is not null)
+            payload["next_cursor"] = nextCursor;
 
         var text = new StringBuilder();
         text.Append(usedMode).Append(" search for \"").Append(query).Append("\": ")
@@ -938,7 +1105,9 @@ internal sealed class McpServer
     {
         var input = new ToolInput(arguments);
         string query = input.RequireString("query");
+        bool parseSyntax = ResolveParseQuerySyntax(input, query);
         IReadOnlyList<string>? requestedFields = input.OptionalStringArray("fields");
+        IReadOnlyList<NumericFacetSpec>? numericSpecs = ReadNumericFacetSpecs(input.OptionalElement("numeric_facets"));
         IReadOnlyList<string> fields;
 
         if (requestedFields is not null)
@@ -961,17 +1130,37 @@ internal sealed class McpServer
             fields = inferred.ToList();
         }
 
-        FacetedSearchResult faceted = _lexical.SearchWithFacets(
+        var request = new QueryRequest
+        {
+            Query = query,
+            Filter = input.OptionalString("filter"),
+            Where = ReadStructuredFilter(input.OptionalElement("where")),
+            Limit = 1,
+            ParseQuerySyntax = parseSyntax,
+        };
+
+        SearchOptions options;
+
+        try
+        {
+            options = request.ToSearchOptions();
+        }
+        catch (Exception exception) when (exception is ArgumentException or FormatException)
+        {
+            throw new McpRpcException(-32602, "Invalid params: " + exception.Message);
+        }
+
+        FacetedSearchResult faceted = _lexical.SearchWithNumericFacets(
             query,
-            new SearchOptions(Limit: 1, ParseQuerySyntax: false),
-            fields);
-        var buckets = new List<Dictionary<string, object?>>(faceted.Buckets.Count);
+            options,
+            fields,
+            ToNumericRequests(numericSpecs));
+        var buckets = SerializeFacetBuckets(faceted.Buckets);
         var text = new StringBuilder();
         text.Append("Facets for \"").Append(query).Append("\":");
 
         foreach (FacetBucket bucket in faceted.Buckets)
         {
-            var values = new List<Dictionary<string, object?>>(bucket.Values.Count);
             text.Append('\n').Append(bucket.Field).Append(':');
 
             if (bucket.Values.Count == 0)
@@ -983,21 +1172,9 @@ internal sealed class McpServer
                 for (int i = 0; i < bucket.Values.Count; i++)
                 {
                     FacetValue value = bucket.Values[i];
-                    values.Add(new Dictionary<string, object?>
-                    {
-                        ["value"] = value.Value,
-                        ["count"] = value.Count,
-                    });
-
                     text.Append(i == 0 ? " " : ", ").Append(value.Value).Append(" (").Append(value.Count).Append(')');
                 }
             }
-
-            buckets.Add(new Dictionary<string, object?>
-            {
-                ["field"] = bucket.Field,
-                ["values"] = values,
-            });
         }
 
         if (faceted.Buckets.Count == 0)
@@ -1009,7 +1186,263 @@ internal sealed class McpServer
             ["facets"] = buckets,
         };
 
+        if (numericSpecs is not null)
+        {
+            payload["numeric_facets"] = SerializeNumericBuckets(faceted.NumericBuckets);
+
+            foreach (NumericFacetBucket bucket in faceted.NumericBuckets)
+            {
+                text.Append('\n').Append(bucket.Field).Append(" (numeric): ");
+                text.Append(bucket.Min?.ToString("0.###", CultureInfo.InvariantCulture) ?? "n/a")
+                    .Append(" .. ")
+                    .Append(bucket.Max?.ToString("0.###", CultureInfo.InvariantCulture) ?? "n/a");
+
+                for (int i = 0; i < bucket.Ranges.Count; i++)
+                {
+                    NumericFacetRange range = bucket.Ranges[i];
+                    text.Append(i == 0 ? " {" : ", {").Append(range.From.ToString("0.###", CultureInfo.InvariantCulture))
+                        .Append("..").Append(range.To.ToString("0.###", CultureInfo.InvariantCulture))
+                        .Append("}=").Append(range.Count);
+                }
+            }
+        }
+
         return ToolResult(text.ToString(), payload);
+    }
+
+    private Dictionary<string, object?> CallFacetValues(JsonElement? arguments)
+    {
+        var input = new ToolInput(arguments);
+        string query = input.RequireString("query");
+        string field = input.RequireString("field");
+        string? text = input.OptionalString("text");
+        int limit = input.OptionalInt("limit", FacetValueSearch.DefaultLimit, 1, 1000);
+        string sortText = input.OptionalString("sort") ?? "alpha";
+        FacetSort sortBy = sortText switch
+        {
+            "alpha" => FacetSort.Alpha,
+            "count" => FacetSort.Count,
+            _ => throw new McpRpcException(-32602, "Invalid params: 'sort' must be 'alpha' or 'count'."),
+        };
+        bool parseSyntax = ResolveParseQuerySyntax(input, query);
+        var request = new QueryRequest
+        {
+            Query = query,
+            Filter = input.OptionalString("filter"),
+            Where = ReadStructuredFilter(input.OptionalElement("where")),
+            Limit = 1,
+            ParseQuerySyntax = parseSyntax,
+        };
+
+        SearchOptions options;
+
+        try
+        {
+            options = request.ToSearchOptions();
+        }
+        catch (Exception exception) when (exception is ArgumentException or FormatException)
+        {
+            throw new McpRpcException(-32602, "Invalid params: " + exception.Message);
+        }
+
+        FacetValueSearchResult page = ((IFacetedSearchEngine)_lexical).SearchFacetValuesPage(
+            query,
+            field,
+            text,
+            limit,
+            sortBy,
+            options);
+        var values = new List<Dictionary<string, object?>>(page.Values.Count);
+        var summary = new StringBuilder();
+        summary.Append("Facet values for \"").Append(query).Append("\" on ").Append(field).Append(':');
+
+        if (page.Values.Count == 0)
+        {
+            summary.Append(" (none)");
+        }
+        else
+        {
+            for (int i = 0; i < page.Values.Count; i++)
+            {
+                FacetValue value = page.Values[i];
+                values.Add(new Dictionary<string, object?>
+                {
+                    ["value"] = value.Value,
+                    ["count"] = value.Count,
+                });
+
+                summary.Append(i == 0 ? " " : ", ").Append(value.Value).Append(" (").Append(value.Count).Append(')');
+            }
+        }
+
+        var payload = new Dictionary<string, object?>
+        {
+            ["query"] = query,
+            ["field"] = field,
+            ["sort"] = sortText,
+            ["limit"] = limit,
+            ["values"] = values,
+            ["total_matched"] = page.TotalMatched,
+            ["total_values"] = page.TotalValues,
+            ["has_more"] = page.HasMore,
+        };
+
+        if (text is not null)
+            payload["text"] = text;
+
+        return ToolResult(summary.ToString(), payload);
+    }
+
+    private static List<Dictionary<string, object?>> SerializeFacetBuckets(IReadOnlyList<FacetBucket> buckets)
+    {
+        var result = new List<Dictionary<string, object?>>(buckets.Count);
+
+        foreach (FacetBucket bucket in buckets)
+        {
+            var values = new List<Dictionary<string, object?>>(bucket.Values.Count);
+
+            foreach (FacetValue value in bucket.Values)
+            {
+                values.Add(new Dictionary<string, object?>
+                {
+                    ["value"] = value.Value,
+                    ["count"] = value.Count,
+                });
+            }
+
+            result.Add(new Dictionary<string, object?>
+            {
+                ["field"] = bucket.Field,
+                ["distinct_count"] = bucket.DistinctCount,
+                ["values"] = values,
+            });
+        }
+
+        return result;
+    }
+
+    private static List<Dictionary<string, object?>> SerializeNumericBuckets(IReadOnlyList<NumericFacetBucket> buckets)
+    {
+        var result = new List<Dictionary<string, object?>>(buckets.Count);
+
+        foreach (NumericFacetBucket bucket in buckets)
+        {
+            var ranges = new List<Dictionary<string, object?>>(bucket.Ranges.Count);
+
+            foreach (NumericFacetRange range in bucket.Ranges)
+            {
+                ranges.Add(new Dictionary<string, object?>
+                {
+                    ["from"] = range.From,
+                    ["to"] = range.To,
+                    ["count"] = range.Count,
+                    ["upper_inclusive"] = range.UpperInclusive,
+                });
+            }
+
+            var item = new Dictionary<string, object?>
+            {
+                ["field"] = bucket.Field,
+                ["ranges"] = ranges,
+                ["unparseable_count"] = bucket.UnparseableCount,
+            };
+
+            if (bucket.Min is double min)
+                item["min"] = min;
+
+            if (bucket.Max is double max)
+                item["max"] = max;
+
+            result.Add(item);
+        }
+
+        return result;
+    }
+
+    private static IReadOnlyList<NumericFacetRequest>? ToNumericRequests(IReadOnlyList<NumericFacetSpec>? specs)
+    {
+        if (specs is null)
+            return null;
+
+        var requests = new List<NumericFacetRequest>(specs.Count);
+
+        foreach (NumericFacetSpec spec in specs)
+        {
+            try
+            {
+                requests.Add(spec.ToRequest());
+            }
+            catch (ArgumentException exception)
+            {
+                throw new McpRpcException(-32602, "Invalid params: " + exception.Message);
+            }
+        }
+
+        return requests;
+    }
+
+    private static IReadOnlyList<NumericFacetSpec>? ReadNumericFacetSpecs(JsonElement? element)
+    {
+        if (element is null)
+            return null;
+
+        try
+        {
+            return QueryJson.Read($"{{\"v\":1,\"numericFacets\":{element.Value.GetRawText()}}}").NumericFacets;
+        }
+        catch (Exception exception) when (exception is ArgumentException or FormatException)
+        {
+            throw new McpRpcException(-32602, "Invalid params: " + exception.Message);
+        }
+    }
+
+    private static QueryFilter? ReadStructuredFilter(JsonElement? element)
+    {
+        if (element is null)
+            return null;
+
+        try
+        {
+            return QueryJson.Read($"{{\"v\":1,\"where\":{element.Value.GetRawText()}}}").Where;
+        }
+        catch (Exception exception) when (exception is ArgumentException or FormatException)
+        {
+            throw new McpRpcException(-32602, "Invalid params: " + exception.Message);
+        }
+    }
+
+    private static IReadOnlyList<SortField>? ReadSortFields(JsonElement? element)
+    {
+        if (element is null)
+            return null;
+
+        try
+        {
+            return QueryJson.Read($"{{\"v\":1,\"sort\":{element.Value.GetRawText()}}}").Sort;
+        }
+        catch (Exception exception) when (exception is ArgumentException or FormatException)
+        {
+            throw new McpRpcException(-32602, "Invalid params: " + exception.Message);
+        }
+    }
+
+    private bool ResolveParseQuerySyntax(ToolInput input, string query)
+    {
+        bool parse = input.OptionalBool("parse_query_syntax", false);
+
+        if (!parse)
+            return false;
+
+        try
+        {
+            _ = QueryParser.ParseStrict(query, _tokenizer);
+        }
+        catch (QueryParseException exception)
+        {
+            throw new McpRpcException(-32602, "Invalid params: " + exception.Message);
+        }
+
+        return true;
     }
 
     private Dictionary<string, object?> CallStats(JsonElement? arguments)
@@ -1227,6 +1660,25 @@ internal sealed class McpServer
                 throw new McpRpcException(-32602, $"Invalid params: argument '{name}' must be a non-empty string.");
 
             return text;
+        }
+
+        public bool OptionalBool(string name, bool defaultValue)
+        {
+            if (!TryGetValue(name, out JsonElement element))
+                return defaultValue;
+
+            if (element.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                throw new McpRpcException(-32602, $"Invalid params: argument '{name}' must be a boolean.");
+
+            return element.GetBoolean();
+        }
+
+        public JsonElement? OptionalElement(string name)
+        {
+            if (!TryGetValue(name, out JsonElement element))
+                return null;
+
+            return element;
         }
 
         public int OptionalInt(string name, int defaultValue, int minimum, int maximum)

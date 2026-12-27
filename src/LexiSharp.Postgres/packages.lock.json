@@ -18,6 +18,11 @@
           "Microsoft.Extensions.Logging.Abstractions": "11.0.0"
         }
       },
+      "JsonSubTypes.Text.Json": {
+        "type": "Transitive",
+        "resolved": "1.0.0-rc.5",
+        "contentHash": "d5CZ4QnD0mAWcKUIa01PTe5M3nUrXI8nwqNQHN5CBK0DUJAp/uwIFB1db10lbmEtMrGqy5slOql0EmWpu9QPoA=="
+      },
       "Microsoft.Extensions.DependencyInjection.Abstractions": {
         "type": "Transitive",
         "resolved": "11.0.0",
@@ -38,7 +43,10 @@
         "contentHash": "+boRR9uSKiIPtFeRLGwO5xylhDF80xpwM+dmk5jgIqqeUKLbujGkGICMTKqQrBzKO6fIp8BU8DV6YZkQukqo3A=="
       },
       "lexisharp": {
-        "type": "Project"
+        "type": "Project",
+        "dependencies": {
+          "JsonSubTypes.Text.Json": "[1.0.0-rc.5, )"
+        }
       }
     }
   }

@@ -122,12 +122,12 @@ public sealed class McpServerTests
         JsonElement lexical = Request(CreateLexicalServer(), "tools/list");
         string[] lexNames = lexical.GetProperty("result").GetProperty("tools").EnumerateArray()
             .Select(tool => tool.GetProperty("name").GetString()!).ToArray();
-        Assert.Equal(["search", "context", "fetch", "explain", "facets", "stats"], lexNames);
+        Assert.Equal(["search", "context", "fetch", "explain", "facets", "facet_values", "stats"], lexNames);
 
         JsonElement hybrid = Request(CreateHybridServer(), "tools/list");
         string[] hybridNames = hybrid.GetProperty("result").GetProperty("tools").EnumerateArray()
             .Select(tool => tool.GetProperty("name").GetString()!).ToArray();
-        Assert.Equal(["search", "context", "fetch", "similar", "explain", "facets", "stats"], hybridNames);
+        Assert.Equal(["search", "context", "fetch", "similar", "explain", "facets", "facet_values", "stats"], hybridNames);
 
         JsonElement search = hybrid.GetProperty("result").GetProperty("tools").EnumerateArray()
             .First(tool => tool.GetProperty("name").GetString() == "search");
@@ -598,6 +598,192 @@ public sealed class McpServerTests
         Assert.Equal(17, model.GetProperty("vocabulary_size").GetInt32());
         Assert.Equal(17, model.GetProperty("embedded_token_count").GetInt32());
         Assert.Matches("^[0-9A-F]{64}$", model.GetProperty("embedding_signature").GetString());
+    }
+
+    private static McpServer CreateFilterableServer()
+    {
+        SearchDocument[] docs =
+        [
+            new SearchDocument("1", "alpha beta", new Dictionary<string, string>
+            {
+                ["kind"] = "article", ["rank"] = "2", ["sku"] = "a", ["year"] = "2024",
+            }),
+            new SearchDocument("2", "alpha", new Dictionary<string, string>
+            {
+                ["kind"] = "article", ["rank"] = "1", ["sku"] = "a", ["year"] = "2022",
+            }),
+            new SearchDocument("3", "alpha", new Dictionary<string, string>
+            {
+                ["kind"] = "note", ["rank"] = "3", ["sku"] = "b", ["year"] = "2023",
+            }),
+        ];
+
+        return new McpServer(docs, Tokenizer.Default, "default");
+    }
+
+    [Fact]
+    public void SearchExposesFilterSortCursorDistinctFacetsAndStructuredWhere()
+    {
+        McpServer server = CreateFilterableServer();
+
+        JsonElement first = ToolCall(server, "search", new Dictionary<string, object?>
+        {
+            ["query"] = "alpha",
+            ["filter"] = "kind = \"article\"",
+            ["sort"] = new object[] { new Dictionary<string, object?> { ["field"] = "rank", ["direction"] = "ascending" } },
+            ["facets"] = new[] { "kind" },
+            ["numeric_facets"] = new object[] { new Dictionary<string, object?> { ["kind"] = "histogram", ["field"] = "year", ["buckets"] = 2 } },
+            ["top_k"] = 1,
+        }).GetProperty("result");
+        Assert.False(first.GetProperty("isError").GetBoolean());
+        JsonElement firstPayload = first.GetProperty("structuredContent");
+        Assert.Equal("2", firstPayload.GetProperty("results")[0].GetProperty("id").GetString());
+        Assert.NotNull(firstPayload.GetProperty("next_cursor").GetString());
+        Assert.Equal("article", firstPayload.GetProperty("facets")[0].GetProperty("values")[0].GetProperty("value").GetString());
+        Assert.Equal(2022, firstPayload.GetProperty("numeric_facets")[0].GetProperty("min").GetDouble());
+        Assert.Equal(2024, firstPayload.GetProperty("numeric_facets")[0].GetProperty("max").GetDouble());
+
+        JsonElement second = ToolCall(server, "search", new Dictionary<string, object?>
+        {
+            ["query"] = "alpha",
+            ["filter"] = "kind = \"article\"",
+            ["sort"] = new object[] { new Dictionary<string, object?> { ["field"] = "rank", ["direction"] = "ascending" } },
+            ["search_after"] = firstPayload.GetProperty("next_cursor").GetString(),
+            ["top_k"] = 1,
+        }).GetProperty("result").GetProperty("structuredContent");
+        Assert.Equal("1", second.GetProperty("results")[0].GetProperty("id").GetString());
+        Assert.False(second.TryGetProperty("next_cursor", out _));
+
+        JsonElement distinct = ToolCall(server, "search", new Dictionary<string, object?>
+        {
+            ["query"] = "alpha",
+            ["distinct"] = "sku",
+            ["sort"] = new object[] { new Dictionary<string, object?> { ["field"] = "rank", ["direction"] = "descending" } },
+            ["top_k"] = 10,
+        }).GetProperty("result").GetProperty("structuredContent");
+        Assert.Equal(["3", "1"], distinct.GetProperty("results").EnumerateArray().Select(item => item.GetProperty("id").GetString()));
+
+        JsonElement where = ToolCall(server, "search", new Dictionary<string, object?>
+        {
+            ["query"] = "alpha",
+            ["where"] = new Dictionary<string, object?>
+            {
+                ["kind"] = "comparison",
+                ["field"] = "kind",
+                ["op"] = "=",
+                ["value"] = "note",
+            },
+        }).GetProperty("result").GetProperty("structuredContent");
+        Assert.Equal("3", Assert.Single(where.GetProperty("results").EnumerateArray()).GetProperty("id").GetString());
+
+        JsonElement syntax = ToolCall(server, "search", new Dictionary<string, object?>
+        {
+            ["query"] = "\"alpha beta\"",
+            ["parse_query_syntax"] = true,
+        }).GetProperty("result").GetProperty("structuredContent");
+        Assert.Equal("1", Assert.Single(syntax.GetProperty("results").EnumerateArray()).GetProperty("id").GetString());
+    }
+
+    [Fact]
+    public void SearchValidatesAdvancedArgumentsAndModeRestrictions()
+    {
+        McpServer lexical = CreateFilterableServer();
+
+        Assert.Equal(-32602, ToolCall(lexical, "search", new Dictionary<string, object?>
+        {
+            ["query"] = "alpha",
+            ["filter"] = "kind =",
+        }).GetProperty("error").GetProperty("code").GetInt32());
+        Assert.Equal(-32602, ToolCall(lexical, "search", new Dictionary<string, object?>
+        {
+            ["query"] = "alpha",
+            ["where"] = new Dictionary<string, object?> { ["kind"] = "nope" },
+        }).GetProperty("error").GetProperty("code").GetInt32());
+        Assert.Equal(-32602, ToolCall(lexical, "search", new Dictionary<string, object?>
+        {
+            ["query"] = "alpha",
+            ["sort"] = new object[] { new Dictionary<string, object?> { ["field"] = "rank", ["direction"] = "up" } },
+        }).GetProperty("error").GetProperty("code").GetInt32());
+        Assert.Equal(-32602, ToolCall(lexical, "search", new Dictionary<string, object?>
+        {
+            ["query"] = "\"unterminated",
+            ["parse_query_syntax"] = true,
+        }).GetProperty("error").GetProperty("code").GetInt32());
+        Assert.Equal(-32602, ToolCall(lexical, "search", new Dictionary<string, object?>
+        {
+            ["query"] = "alpha",
+            ["offset"] = -1,
+        }).GetProperty("error").GetProperty("code").GetInt32());
+
+        McpServer hybrid = CreateHybridServer();
+        Assert.Equal(-32602, ToolCall(hybrid, "search", new Dictionary<string, object?>
+        {
+            ["query"] = "refresh",
+            ["sort"] = new object[] { new Dictionary<string, object?> { ["field"] = "rank" } },
+        }).GetProperty("error").GetProperty("code").GetInt32());
+
+        JsonElement filtered = ToolCall(hybrid, "search", new Dictionary<string, object?>
+        {
+            ["query"] = "refresh",
+            ["filter"] = "category = \"auth\"",
+        }).GetProperty("result");
+        Assert.False(filtered.GetProperty("isError").GetBoolean());
+    }
+
+    [Fact]
+    public void FacetsAndFacetValuesExposeFiltersNumericStatsAndValueSearch()
+    {
+        McpServer server = CreateFilterableServer();
+
+        JsonElement facets = ToolCall(server, "facets", new Dictionary<string, object?>
+        {
+            ["query"] = "alpha",
+            ["filter"] = "kind = \"article\"",
+            ["fields"] = new[] { "kind" },
+            ["numeric_facets"] = new object[]
+            {
+                new Dictionary<string, object?> { ["kind"] = "ranges", ["field"] = "rank", ["boundaries"] = new[] { 0, 2, 10 } },
+            },
+        }).GetProperty("result").GetProperty("structuredContent");
+        JsonElement kind = facets.GetProperty("facets")[0];
+        Assert.Equal("article", kind.GetProperty("values")[0].GetProperty("value").GetString());
+        Assert.Equal(1, kind.GetProperty("distinct_count").GetInt32());
+        JsonElement numeric = facets.GetProperty("numeric_facets")[0];
+        Assert.Equal(1, numeric.GetProperty("min").GetDouble());
+        Assert.Equal(2, numeric.GetProperty("max").GetDouble());
+        Assert.Equal(2, numeric.GetProperty("ranges").GetArrayLength());
+
+        JsonElement values = ToolCall(server, "facet_values", new Dictionary<string, object?>
+        {
+            ["query"] = "alpha",
+            ["field"] = "kind",
+            ["text"] = "art",
+            ["limit"] = 1,
+        }).GetProperty("result").GetProperty("structuredContent");
+        Assert.Equal("article", Assert.Single(values.GetProperty("values").EnumerateArray()).GetProperty("value").GetString());
+        Assert.Equal(1, values.GetProperty("total_matched").GetInt32());
+        Assert.Equal(2, values.GetProperty("total_values").GetInt32());
+        Assert.False(values.GetProperty("has_more").GetBoolean());
+
+        JsonElement byCount = ToolCall(server, "facet_values", new Dictionary<string, object?>
+        {
+            ["query"] = "alpha",
+            ["field"] = "kind",
+            ["sort"] = "count",
+        }).GetProperty("result").GetProperty("structuredContent");
+        Assert.Equal("article", byCount.GetProperty("values")[0].GetProperty("value").GetString());
+        Assert.Equal(2, byCount.GetProperty("values")[0].GetProperty("count").GetInt32());
+
+        Assert.Equal(-32602, ToolCall(server, "facet_values", new Dictionary<string, object?>
+        {
+            ["query"] = "alpha",
+            ["field"] = "kind",
+            ["sort"] = "nope",
+        }).GetProperty("error").GetProperty("code").GetInt32());
+        Assert.Equal(-32602, ToolCall(server, "facet_values", new Dictionary<string, object?>
+        {
+            ["query"] = "alpha",
+        }).GetProperty("error").GetProperty("code").GetInt32());
     }
 
     [Fact]

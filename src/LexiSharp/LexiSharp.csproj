@@ -6,6 +6,11 @@
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <!-- The JsonSubTypes.Text.Json.Aot source generator emits public converter classes in
+         obj/ under JsonSubTypes.Text.Json.Aot.Generated without XML comments. CS1591 stays on
+         everywhere else; the API-docs test still requires every public type in this assembly
+         (including generated ones) to carry a summary. -->
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
     <RootNamespace>LexiSharp</RootNamespace>
     <PackageId>LexiSharp</PackageId>
     <Title>LexiSharp</Title>
@@ -19,6 +24,11 @@
     <!-- AOT EXPERIMENT (local, not for commit): turns on the trim/AOT analyzers. -->
     <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="JsonSubTypes.Text.Json" Version="1.0.0-rc.5" />
+    <PackageReference Include="JsonSubTypes.Text.Json.Aot" Version="1.0.0-rc.3" PrivateAssets="all" />
+  </ItemGroup>
 
   <ItemGroup>
     <None Include="../../README.md" Pack="true" PackagePath="\" />

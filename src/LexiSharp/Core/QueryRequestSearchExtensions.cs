@@ -27,4 +27,28 @@ public static class QueryRequestSearchExtensions
             request.ToSearchOptions(baseline),
             cancellationToken);
     }
+
+    /// <summary>
+    /// Runs a faceted search with the query, options, string facets and numeric facets carried by
+    /// <paramref name="request"/>.
+    /// </summary>
+    /// <param name="engine">The faceted engine to search.</param>
+    /// <param name="request">The request to execute.</param>
+    /// <param name="baseline">Optional options to preserve for fields the request does not name.</param>
+    /// <returns>The ranked page and requested facets.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="engine"/> or <paramref name="request"/> is null.</exception>
+    public static FacetedSearchResult SearchWithFacets(
+        this IFacetedSearchEngine engine,
+        QueryRequest request,
+        SearchOptions? baseline = null)
+    {
+        ArgumentNullException.ThrowIfNull(engine);
+        ArgumentNullException.ThrowIfNull(request);
+
+        return engine.SearchWithNumericFacets(
+            request.Query ?? string.Empty,
+            request.ToSearchOptions(baseline),
+            request.Facets,
+            request.ToNumericFacetRequests());
+    }
 }

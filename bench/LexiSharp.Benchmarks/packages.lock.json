@@ -40,20 +40,25 @@
         "resolved": "1.21.0",
         "contentHash": "dv5+81Q1TBQvVMSOOOmRcjJmvWcX3BZPZsIq31+RLc5cNft0IHAyNlkdb7ZarOWG913PyBoFDsDXoCIlKmLclg=="
       },
+      "JsonSubTypes.Text.Json": {
+        "type": "Transitive",
+        "resolved": "1.0.0-rc.5",
+        "contentHash": "d5CZ4QnD0mAWcKUIa01PTe5M3nUrXI8nwqNQHN5CBK0DUJAp/uwIFB1db10lbmEtMrGqy5slOql0EmWpu9QPoA=="
+      },
       "MessagePack": {
         "type": "Transitive",
-        "resolved": "4.1.1",
-        "contentHash": "K3Nf2mwp+yeFfZpmKrCMiJqrdMIUGrIxp0HwzO7JOfkWz4uxel4A3cczaZP5VOUUFVxmKyfOiwCzaQwQqEl5kw==",
+        "resolved": "4.1.2",
+        "contentHash": "8CsjMfy56ivujRm3bhJAZGHfDQOXRthGdKfq/ZmKLXOCK+qXUGwdZTvTwLknkDkZy6ux2j3iGZdtFjM8v0bYQA==",
         "dependencies": {
           "SerializerFoundation": "1.4.2"
         }
       },
       "MessagePack.LZ4": {
         "type": "Transitive",
-        "resolved": "4.1.1",
-        "contentHash": "CGk8xApvK02XhGkioLs/ldpPva+QkhkpsK0XuKSBuRSAlSKtKijLCQ9bzu8Hd7D3ADpIkk8XHtOjRnP4n0zCIA==",
+        "resolved": "4.1.2",
+        "contentHash": "QVieglaH+hLy+O/Qrc0dPeqKlEIuumw9tyKnvNhiHOSvsObxJ59MtuLJeaeQQMX1sGLHOCwnju4f95gI8lYI9A==",
         "dependencies": {
-          "MessagePack": "4.1.1",
+          "MessagePack": "4.1.2",
           "NativeCompressions.LZ4": "1.3.4"
         }
       },
@@ -344,7 +349,10 @@
         "contentHash": "VybpaOQQhqE6siHppMktjfGBw1GCwvCqiufqmP8F1nj7fTUNtW35LOEt3UZTEsECfo+ELAl/9o9nJx3U91i7vA=="
       },
       "lexisharp": {
-        "type": "Project"
+        "type": "Project",
+        "dependencies": {
+          "JsonSubTypes.Text.Json": "[1.0.0-rc.5, )"
+        }
       },
       "lexisharp.eval": {
         "type": "Project",
@@ -362,8 +370,8 @@
         "type": "Project",
         "dependencies": {
           "LexiSharp": "[1.6.0, )",
-          "MessagePack": "[4.1.1, )",
-          "MessagePack.LZ4": "[4.1.1, )"
+          "MessagePack": "[4.1.2, )",
+          "MessagePack.LZ4": "[4.1.2, )"
         }
       },
       "lexisharp.onnx": {

@@ -45,6 +45,11 @@
           "xunit.extensibility.execution": "2.4.0"
         }
       },
+      "JsonSubTypes.Text.Json": {
+        "type": "Transitive",
+        "resolved": "1.0.0-rc.5",
+        "contentHash": "d5CZ4QnD0mAWcKUIa01PTe5M3nUrXI8nwqNQHN5CBK0DUJAp/uwIFB1db10lbmEtMrGqy5slOql0EmWpu9QPoA=="
+      },
       "Microsoft.CodeCoverage": {
         "type": "Transitive",
         "resolved": "18.13.0",
@@ -135,12 +140,15 @@
         }
       },
       "lexisharp": {
-        "type": "Project"
+        "type": "Project",
+        "dependencies": {
+          "JsonSubTypes.Text.Json": "[1.0.0-rc.5, )"
+        }
       },
       "lexisharp.onnx": {
         "type": "Project",
         "dependencies": {
-          "LexiSharp": "[1.3.1, )",
+          "LexiSharp": "[1.6.0, )",
           "Microsoft.ML.OnnxRuntime": "[1.32.0, )",
           "Microsoft.ML.Tokenizers": "[3.0.0, )"
         }

@@ -824,25 +824,51 @@ page plus buckets and cursor in one call.
 
 ## Query JSON
 
-`QueryRequest` is the JSON-friendly request envelope: raw query text, an optional filter string,
-limit, offset and the query-syntax flag. `QueryJson` reads and writes it in a versioned,
-deterministic canonical form; `ToSearchOptions` converts it, and the `SearchExtension` on
-`ITextSearchEngine` runs it directly:
+`QueryRequest` is the JSON-friendly request envelope: raw query text, a filter string or structured
+filter tree, sorting, cursor paging, distinct collapsing, string/numeric facets, paging and the
+query-syntax flag. `QueryJson` reads and writes it in a versioned, deterministic canonical form;
+`ToSearchOptions` converts it, and the `Search`/`SearchWithFacets` extensions on an engine run it
+directly:
 
 ```csharp
 var request = QueryJson.Read("""
-    {"v":1,"q":"machine -draft","filter":"year >= 2023","limit":20,"offset":5}
+    {
+      "v": 1,
+      "q": "machine -draft",
+      "filter": "year >= 2023",
+      "where": {
+        "kind": "and",
+        "operands": [
+          { "kind": "comparison", "field": "kind", "op": "=", "value": "article" },
+          { "kind": "not", "operand": { "kind": "exists", "field": "draft" } }
+        ]
+      },
+      "sort": [{ "field": "year", "direction": "descending" }, { "field": "kind" }],
+      "facets": ["kind"],
+      "numericFacets": [
+        { "kind": "histogram", "field": "year", "buckets": 5 },
+        { "kind": "ranges", "field": "price", "boundaries": [0, 10, 50] }
+      ],
+      "distinct": "sku",
+      "limit": 20,
+      "offset": 5
+    }
     """);
 
 IReadOnlyList<SearchResult> hits = engine.Search(request);
-
+FacetedSearchResult faceted = ((IFacetedSearchEngine)engine).SearchWithFacets(request);
 string canonical = QueryJson.Write(request);
 ```
 
-The document accepts `v` (required, `1`), `q`, `filter`, `limit`, `offset` and
-`parseQuerySyntax`. Defaults are omitted when written, unknown properties are rejected with the
-path in the message, and the filter string is normalized through `FilterString`. Reading a
-canonical document and writing it back produces the same bytes.
+The document accepts `v` (required, `1`), `q`, `filter`, `where`, `sort`, `searchAfter`,
+`distinct`, `facets`, `numericFacets`, `limit`, `offset` and `parseQuerySyntax`. `where` is a
+polymorphic `QueryFilter` tree discriminated by `kind` (`comparison`, `range`, `exists`, `and`,
+`or`, `not`); `numericFacets` items are polymorphic `NumericFacetSpec` values discriminated by
+`kind` (`histogram` with `buckets`, or `ranges` with `boundaries`). Both are serialized through
+`JsonSubTypes.Text.Json`'s AOT source generator. When both `filter` and `where` are present they
+combine by AND. Defaults are omitted when written, unknown properties and wrong types are rejected
+with the path in the message, and the filter string is normalized through `FilterString`. Reading
+a canonical document and writing it back produces the same bytes.
 
 ## Span-first API
 
