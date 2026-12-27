@@ -424,6 +424,9 @@ public sealed class NearestNeighborClassifier
     {
         byte mode = reader.ReadByte();
 
+        if (mode > 1)
+            throw new InvalidDataException($"A stored nearest-neighbour mode is invalid ({mode}).");
+
         int k = reader.ReadInt32();
         var vote = (NeighborVote)reader.ReadInt32();
         double temperature = reader.ReadDouble();
@@ -446,6 +449,9 @@ public sealed class NearestNeighborClassifier
             TrainingUse = trainingUse,
             PredictionUse = predictionUse,
         };
+
+        if (!options.IsValid)
+            throw new InvalidDataException("The stored nearest-neighbour options are not valid.");
 
         if (mode == 0)
         {
@@ -1226,16 +1232,36 @@ public sealed class NearestNeighborClassifier
             int count = reader.ReadInt32();
             int dimension = reader.ReadInt32();
 
+            if (count < 0 || dimension < 0)
+                throw new InvalidDataException("A dense nearest-neighbour state has a negative count or dimension.");
+
             if (expectedDimension > 0 && dimension != expectedDimension)
                 throw new InvalidDataException("Dense nearest-neighbour dimension mismatch.");
 
+            if (count > 0 && dimension == 0)
+                throw new InvalidDataException("A dense nearest-neighbour state has vectors of dimension zero.");
+
+            long requiredLong = (long)count * dimension;
+
+            if (requiredLong > int.MaxValue)
+                throw new InvalidDataException("A dense nearest-neighbour state declares too many vector components.");
+
+            // Each entry needs at least two length prefixes and a norm, and every component is a
+            // float. Reject a count the stream cannot possibly hold before allocating it.
+            if (reader.BaseStream.CanSeek
+                && 8L + 12L * count + 4L * requiredLong > reader.BaseStream.Length - reader.BaseStream.Position)
+            {
+                throw new InvalidDataException("A dense nearest-neighbour state is truncated.");
+            }
+
+            int required = (int)requiredLong;
+
             _dimension = dimension;
             _count = 0;
+            _indexById.Clear();
 
             if (_entries.Length < count && count > 0)
                 Array.Resize(ref _entries, count);
-
-            int required = count * dimension;
 
             if (_vectors.Length < required)
                 Array.Resize(ref _vectors, Math.Max(_vectors.Length, required));
@@ -1254,16 +1280,28 @@ public sealed class NearestNeighborClassifier
                     ?? throw new InvalidDataException("A dense nearest-neighbour category is null.");
                 float norm = reader.ReadSingle();
 
+                if (string.IsNullOrEmpty(id) || !_indexById.TryAdd(id, i))
+                    throw new InvalidDataException("A dense nearest-neighbour id is empty or duplicated.");
+                if (!float.IsFinite(norm))
+                    throw new InvalidDataException("A dense nearest-neighbour norm is not finite.");
+
                 _entries[i] = new Entry(id, category, norm);
             }
 
             int vectorCount = reader.ReadInt32();
 
-            if (vectorCount != count * dimension)
+            if (vectorCount != required)
                 throw new InvalidDataException("Dense nearest-neighbour vector count mismatch.");
 
             for (int i = 0; i < vectorCount; i++)
-                _vectors[i] = reader.ReadSingle();
+            {
+                float value = reader.ReadSingle();
+
+                if (!float.IsFinite(value))
+                    throw new InvalidDataException("A dense nearest-neighbour vector contains a non-finite value.");
+
+                _vectors[i] = value;
+            }
 
             _count = count;
         }

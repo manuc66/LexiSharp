@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using LexiSharp.Classification;
 using LexiSharp.Core;
 using LexiSharp.Embeddings;
@@ -481,6 +482,77 @@ public class ModelPersistenceTests
     }
 
     [Fact]
+    public void Load_WithInvalidStoredOptions_ThrowsInvalidData()
+    {
+        // DecisionTree: Alpha (third option double) = 0.
+        byte[] treeBytes = Save(TrainTree());
+        int treePayload = PayloadOffset(treeBytes);
+        BinaryPrimitives.WriteDoubleLittleEndian(treeBytes.AsSpan(treePayload + 16), 0.0);
+        Assert.Throws<InvalidDataException>(
+            () => ClassificationModelSerializer.LoadDecisionTree(new MemoryStream(treeBytes)));
+
+        // Linear: CorrectionWeight (second bool pair + MinProbability + this double) = 0.
+        byte[] linearBytes = Save(TrainLinear());
+        int linearPayload = PayloadOffset(linearBytes);
+        BinaryPrimitives.WriteDoubleLittleEndian(linearBytes.AsSpan(linearPayload + 10), 0.0);
+        Assert.Throws<InvalidDataException>(
+            () => ClassificationModelSerializer.LoadLinear(new MemoryStream(linearBytes)));
+
+        // RandomForest: MinProbability = 2.
+        byte[] forestBytes = SaveModel(TrainForest());
+        int forestPayload = PayloadOffset(forestBytes);
+        BinaryPrimitives.WriteDoubleLittleEndian(forestBytes.AsSpan(forestPayload), 2.0);
+        Assert.Throws<InvalidDataException>(
+            () => ClassificationModelSerializer.LoadRandomForest(new MemoryStream(forestBytes)));
+
+        // Calibrated: Temperature = 0.
+        var calibrated = new CalibratedClassifier(TrainLinear(), new TemperatureCalibrator(0.75));
+        byte[] calibratedBytes = SaveModel(calibrated);
+        BinaryPrimitives.WriteDoubleLittleEndian(calibratedBytes.AsSpan(PayloadOffset(calibratedBytes)), 0.0);
+        Assert.Throws<InvalidDataException>(
+            () => ClassificationModelSerializer.Load(new MemoryStream(calibratedBytes)));
+
+        // NearestNeighbor: MinProbability = 2, and an unknown mode byte, surface directly rather
+        // than wrapped in TargetInvocationException by the reflective dispatch.
+        var embeddings = new HashingEmbeddingProvider(dimension: 16);
+        var neighbor = new NearestNeighborClassifier(embeddings);
+        neighbor.Train(Corpus);
+        byte[] neighborBytes = SaveModel(neighbor);
+        int neighborPayload = PayloadOffset(neighborBytes);
+        BinaryPrimitives.WriteDoubleLittleEndian(neighborBytes.AsSpan(neighborPayload + 17), 2.0);
+        Assert.Throws<InvalidDataException>(
+            () => ClassificationModelSerializer.LoadNearestNeighbor(
+                new MemoryStream(neighborBytes), embeddings: embeddings));
+
+        byte[] badMode = (byte[])neighborBytes.Clone();
+        badMode[neighborPayload] = 2; // mode is the first byte of the state
+        Assert.Throws<InvalidDataException>(
+            () => ClassificationModelSerializer.LoadNearestNeighbor(
+                new MemoryStream(badMode), embeddings: embeddings));
+    }
+
+    [Fact]
+    public void DenseNearestNeighbor_RoundTripsAndKeepsItsIndexForUnlearn()
+    {
+        var embeddings = new HashingEmbeddingProvider(dimension: 16);
+        var model = new NearestNeighborClassifier(embeddings);
+        model.Train(Corpus);
+
+        var loaded = ClassificationModelSerializer.LoadNearestNeighbor(
+            new MemoryStream(SaveModel(model)), embeddings: embeddings);
+
+        Assert.Equal(model.Count, loaded.Count);
+        IReadOnlyList<ClassificationResult> expected = model.Predict("alpha red", limit: 5);
+        IReadOnlyList<ClassificationResult> actual = loaded.Predict("alpha red", limit: 5);
+        Assert.Equal(expected.Select(r => r.Category), actual.Select(r => r.Category));
+        Assert.Equal(expected.Select(r => r.Probability), actual.Select(r => r.Probability));
+
+        loaded.Unlearn(Corpus[0]);
+        Assert.Equal(Corpus.Length - 1, loaded.Count);
+        Assert.Throws<ArgumentException>(() => loaded.Learn(Corpus[1]));
+    }
+
+    [Fact]
     public void Save_WithAnUnknownKind_Throws()
     {
         Assert.Throws<NotSupportedException>(() =>
@@ -506,6 +578,19 @@ public class ModelPersistenceTests
             Array.Empty<ClassificationResult>();
 
         public string? PredictBest(string text, IReadOnlySet<string>? excludedCategories = null) => null;
+    }
+
+    private static int PayloadOffset(byte[] bytes)
+    {
+        int hashLength = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(9));
+        return 13 + hashLength;
+    }
+
+    private static byte[] SaveModel(ITextClassifier model)
+    {
+        using var buffer = new MemoryStream();
+        ClassificationModelSerializer.Save(model, buffer);
+        return buffer.ToArray();
     }
 
     private static byte[] Save(DecisionTreeClassifier tree)

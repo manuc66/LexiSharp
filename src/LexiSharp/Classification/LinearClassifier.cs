@@ -1393,16 +1393,19 @@ public sealed class LinearClassifier : ITextClassifier, IReinforceableTextClassi
     {
         var (idfWeighting, standardizeNumeric, minProbability, correctionWeight, unseenCategoryBias) =
             LinearClassifier<SearchDocument>.ReadPredictionOptions(reader);
-        var model = new LinearClassifier(
-            features ?? new TextFeatureSource(),
-            new LinearClassifierOptions
-            {
-                IdfWeighting = idfWeighting,
-                StandardizeNumericFeatures = standardizeNumeric,
-                MinProbability = minProbability,
-                CorrectionWeight = correctionWeight,
-                UnseenCategoryBias = unseenCategoryBias,
-            });
+        var options = new LinearClassifierOptions
+        {
+            IdfWeighting = idfWeighting,
+            StandardizeNumericFeatures = standardizeNumeric,
+            MinProbability = minProbability,
+            CorrectionWeight = correctionWeight,
+            UnseenCategoryBias = unseenCategoryBias,
+        };
+
+        if (!options.IsValid)
+            throw new InvalidDataException("The stored linear-model options are not valid.");
+
+        var model = new LinearClassifier(features ?? new TextFeatureSource(), options);
 
         model._inner.ReadBody(reader);
         return model;

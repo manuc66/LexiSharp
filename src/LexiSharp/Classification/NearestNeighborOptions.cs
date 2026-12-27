@@ -73,6 +73,7 @@ public sealed record NearestNeighborOptions
 
     internal bool IsValid =>
         K >= 0
+        && Enum.IsDefined(Vote)
         && Temperature > 0
         && double.IsFinite(Temperature)
         && MinProbability >= 0

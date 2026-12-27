@@ -1,3 +1,5 @@
+using System.Reflection;
+using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -179,7 +181,8 @@ public static class ClassificationModelSerializer
         ReadHeader(reader, ModelKind.NearestNeighbor, out _);
         var nnType = Type.GetType("LexiSharp.Classification.NearestNeighborClassifier, LexiSharp");
         var readMethod = nnType!.GetMethod("ReadState", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
-        return (NearestNeighborClassifier)readMethod!.Invoke(null, new object?[] { reader, tokenizer, embeddings })!;
+        return (NearestNeighborClassifier)InvokeUnwrapped(
+            readMethod!, instance: null, reader, tokenizer, embeddings)!;
     }
 
     /// <summary>Loads a Fuzzy-Pattern Tsetlin model.</summary>
@@ -290,7 +293,7 @@ public static class ClassificationModelSerializer
 
         using var reader = new BinaryReader(source, Encoding.UTF8, leaveOpen: true);
         ReadHeader(reader, ModelKind.Calibrated, out _);
-        double temperature = reader.ReadDouble();
+        double temperature = ReadTemperature(reader);
         ITextClassifier inner = ReadEnvelope(reader, features, embeddings);
 
         return new CalibratedClassifier(inner, new TemperatureCalibrator(temperature));
@@ -351,7 +354,7 @@ public static class ClassificationModelSerializer
                 {
                     var nnType = Type.GetType("LexiSharp.Classification.NearestNeighborClassifier, LexiSharp");
                     var writeMethod = nnType!.GetMethod("WriteState", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
-                    writeMethod!.Invoke(model, new object[] { writer });
+                    InvokeUnwrapped(writeMethod!, model, writer);
                 }
                 break;
 
@@ -389,7 +392,7 @@ public static class ClassificationModelSerializer
                 break;
 
             case ModelKind.Calibrated:
-                double temperature = reader.ReadDouble();
+                double temperature = ReadTemperature(reader);
                 ITextClassifier inner = ReadEnvelope(reader, features, embeddings);
                 return new CalibratedClassifier(inner, new TemperatureCalibrator(temperature));
 
@@ -413,7 +416,8 @@ public static class ClassificationModelSerializer
                 {
                     var nnType = Type.GetType("LexiSharp.Classification.NearestNeighborClassifier, LexiSharp");
                     var readMethod = nnType!.GetMethod("ReadState", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
-                    model = (ITextClassifier)readMethod!.Invoke(null, new object?[] { reader, null, embeddings })!;
+                    model = (ITextClassifier)InvokeUnwrapped(
+                        readMethod!, instance: null, reader, null, embeddings)!;
                     actual = string.Empty;
                 }
                 break;
@@ -472,10 +476,39 @@ public static class ClassificationModelSerializer
         return kind;
     }
 
+    private static double ReadTemperature(BinaryReader reader)
+    {
+        double temperature = reader.ReadDouble();
+
+        if (!double.IsFinite(temperature) || temperature <= 0)
+            throw new InvalidDataException($"The stored calibration temperature is invalid ({temperature}).");
+
+        return temperature;
+    }
+
     private static void VerifyHash(string stored, string actual)
     {
         if (stored.Length > 0 && !string.Equals(stored, actual, StringComparison.Ordinal))
             throw new InvalidDataException("The stored feature-space hash does not match the model.");
+    }
+
+    /// <summary>
+    /// Reflection wraps every exception its target throws in <see cref="TargetInvocationException"/>.
+    /// The nearest-neighbour serializer is reached through reflection only because that type lives in
+    /// another assembly; leaking the wrapper would hide the documented <see cref="InvalidDataException"/>
+    /// (and <see cref="IOException"/>) behind an implementation detail, so unwrap it here.
+    /// </summary>
+    private static object? InvokeUnwrapped(MethodInfo method, object? instance, params object?[] arguments)
+    {
+        try
+        {
+            return method.Invoke(instance, arguments);
+        }
+        catch (TargetInvocationException exception) when (exception.InnerException is not null)
+        {
+            ExceptionDispatchInfo.Capture(exception.InnerException).Throw();
+            throw;
+        }
     }
 }
 

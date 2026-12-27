@@ -1997,14 +1997,17 @@ public sealed class DecisionTreeClassifier : ITextClassifier, IReinforceableText
     {
         var (minLeafProbability, minLeafSupport, alpha) =
             DecisionTreeClassifier<SearchDocument>.ReadPredictionOptions(reader);
-        var model = new DecisionTreeClassifier(
-            features ?? new TextFeatureSource(),
-            new DecisionTreeOptions
-            {
-                MinLeafProbability = minLeafProbability,
-                MinLeafSupport = minLeafSupport,
-                Alpha = alpha,
-            });
+        var options = new DecisionTreeOptions
+        {
+            MinLeafProbability = minLeafProbability,
+            MinLeafSupport = minLeafSupport,
+            Alpha = alpha,
+        };
+
+        if (!options.IsValid)
+            throw new InvalidDataException("The stored decision-tree options are not valid.");
+
+        var model = new DecisionTreeClassifier(features ?? new TextFeatureSource(), options);
 
         model._inner.ReadBody(reader);
         return model;

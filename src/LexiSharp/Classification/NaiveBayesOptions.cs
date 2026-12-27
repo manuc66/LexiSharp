@@ -141,7 +141,8 @@ public sealed record NaiveBayesOptions
     public double ClassSpecificThreshold { get; init; } = 0.3;
 
     internal bool IsValid =>
-        Temperature > 0 && !double.IsNaN(Temperature) && !double.IsInfinity(Temperature)
+        Enum.IsDefined(IdfMode)
+        && Temperature > 0 && !double.IsNaN(Temperature) && !double.IsInfinity(Temperature)
         && Alpha > 0 && !double.IsNaN(Alpha) && !double.IsInfinity(Alpha)
         && ClassSpecificThreshold >= 0 && !double.IsNaN(ClassSpecificThreshold)
         && !double.IsInfinity(ClassSpecificThreshold);

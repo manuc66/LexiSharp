@@ -318,16 +318,21 @@ public sealed class RandomForestClassifier<TItem>
         {
             var (minLeafProbability, minLeafSupport, alpha) =
                 DecisionTreeClassifier<Item>.ReadPredictionOptions(reader);
+            var treeOptions = new DecisionTreeOptions
+            {
+                MinLeafProbability = minLeafProbability,
+                MinLeafSupport = minLeafSupport,
+                Alpha = alpha,
+            };
+
+            if (!treeOptions.IsValid)
+                throw new InvalidDataException("A stored forest tree has invalid options.");
+
             var tree = new DecisionTreeClassifier<Item>(
                 new CachedFeatureSource(),
                 item => item.Category,
                 weightOf: null,
-                new DecisionTreeOptions
-                {
-                    MinLeafProbability = minLeafProbability,
-                    MinLeafSupport = minLeafSupport,
-                    Alpha = alpha,
-                });
+                treeOptions);
 
             tree.ReadBody(reader);
             _trees.Add(tree);
@@ -451,9 +456,12 @@ public sealed class RandomForestClassifier : ITextClassifier
         IFeatureSource<SearchDocument>? features)
     {
         double minProbability = RandomForestClassifier<SearchDocument>.ReadPredictionOptions(reader);
-        var model = new RandomForestClassifier(
-            features ?? new TextFeatureSource(),
-            new RandomForestOptions { MinProbability = minProbability });
+        var options = new RandomForestOptions { MinProbability = minProbability };
+
+        if (!options.IsValid)
+            throw new InvalidDataException("The stored random-forest options are not valid.");
+
+        var model = new RandomForestClassifier(features ?? new TextFeatureSource(), options);
 
         model._inner.ReadBody(reader);
         return model;
