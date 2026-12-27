@@ -655,6 +655,25 @@ internal sealed class SegmentChain : IReadOnlyTextIndex, IAccumulatingIndex, ICa
         _overlay.Accumulate(weight, accumulator, _segmentOrdinalSpace, _overlay.Lengths);
     }
 
+    /// <inheritdoc />
+    public void AccumulateGated<TWeight>(TWeight weight, ScoreAccumulator accumulator, OrdinalEligibility? eligibility)
+        where TWeight : struct, IPostingWeight
+    {
+        if (eligibility is null)
+        {
+            Accumulate(weight, accumulator);
+            return;
+        }
+
+        var lengths = _lengths;
+        var dead = _dead;
+
+        for (int i = 0; i < _segments.Length; i++)
+            _segments[i].AccumulateGated(weight, accumulator, _bases[i], lengths, dead.Count == 0 ? null : dead, eligibility);
+
+        _overlay.AccumulateGated(weight, accumulator, _segmentOrdinalSpace, _overlay.Lengths, eligibility);
+    }
+
     /// <summary>
     /// Whether this chain can lend its postings as arrays: one segment at base zero, no overlay and
     /// no tombstones, so a segment-local ordinal is a chain ordinal and one array covers the space.

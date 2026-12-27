@@ -633,6 +633,30 @@ internal sealed class SegmentOverlay
         }
     }
 
+    /// <summary>Gated fold at the chain offset.</summary>
+    public void AccumulateGated<TWeight>(
+        TWeight weight,
+        ScoreAccumulator accumulator,
+        int offset,
+        ReadOnlySpan<int> lengths,
+        OrdinalEligibility eligibility)
+        where TWeight : struct, IPostingWeight
+    {
+        if (!_positionsByTerm.TryGetValue(weight.Term, out var entry))
+            return;
+
+        var postings = entry.Postings;
+
+        for (int i = 0; i < postings.Count; i++)
+        {
+            var (ordinal, frequency) = postings[i];
+            int global = ordinal + offset;
+
+            if (eligibility.IsEligible(global))
+                accumulator.Record(global, weight.Weight(frequency, lengths[ordinal]));
+        }
+    }
+
     /// <summary>How many of this term's postings the overlay holds, for <c>DocumentFrequency</c>.</summary>
     public int DocumentFrequency(string term) =>
         term is not null && _positionsByTerm.TryGetValue(term, out var entry) ? CountDistinct(entry.Postings) : 0;

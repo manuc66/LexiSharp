@@ -760,6 +760,65 @@ internal sealed class SegmentTextIndex : IReadOnlyTextIndex, IAccumulatingIndex,
         where TWeight : struct, IPostingWeight =>
         Accumulate(weight, accumulator, 0, _lengths);
 
+    /// <inheritdoc />
+    public void AccumulateGated<TWeight>(TWeight weight, ScoreAccumulator accumulator, OrdinalEligibility? eligibility)
+        where TWeight : struct, IPostingWeight
+    {
+        if (eligibility is null)
+        {
+            Accumulate(weight, accumulator);
+            return;
+        }
+
+        if (!_reader.TryFindTerm(weight.Term.AsSpan(), out _, out var postings))
+            return;
+
+        while (postings.MoveNext())
+        {
+            while (postings.TryReadEntry(out int ordinal, out int frequency))
+            {
+                if (eligibility.IsEligible(ordinal))
+                    accumulator.Record(ordinal, weight.Weight(frequency, _lengths[ordinal]));
+            }
+        }
+    }
+
+    /// <summary>Gated fold with chain offset and optional tombstones.</summary>
+    internal void AccumulateGated<TWeight>(
+        TWeight weight,
+        ScoreAccumulator accumulator,
+        int offset,
+        int[] lengths,
+        HashSet<int>? dead,
+        OrdinalEligibility? eligibility)
+        where TWeight : struct, IPostingWeight
+    {
+        if (eligibility is null)
+        {
+            if (dead is null)
+                Accumulate(weight, accumulator, offset, lengths);
+            else
+                Accumulate(weight, accumulator, offset, lengths, dead);
+            return;
+        }
+
+        if (!_reader.TryFindTerm(weight.Term.AsSpan(), out _, out var postings))
+            return;
+
+        while (postings.MoveNext())
+        {
+            while (postings.TryReadEntry(out int ordinal, out int frequency))
+            {
+                int global = ordinal + offset;
+
+                if ((dead is not null && dead.Contains(global)) || !eligibility.IsEligible(global))
+                    continue;
+
+                accumulator.Record(global, weight.Weight(frequency, lengths[global]));
+            }
+        }
+    }
+
     /// <summary>
     /// Folds this segment's postings for one term into <paramref name="accumulator"/>, each entry
     /// recorded at <c>segmentLocalOrdinal + <paramref name="offset"/></c>, skipping the ordinals in

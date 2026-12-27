@@ -885,6 +885,10 @@ public sealed class SegmentedTextIndex : ITextIndex, IVocabularyIndex, IAccumula
     void IAccumulatingIndex.Accumulate<TWeight>(TWeight weight, ScoreAccumulator accumulator) =>
         _chain.Accumulate(weight, accumulator);
 
+    void IAccumulatingIndex.AccumulateGated<TWeight>(
+        TWeight weight, ScoreAccumulator accumulator, OrdinalEligibility? eligibility) =>
+        _chain.AccumulateGated(weight, accumulator, eligibility);
+
     /// <inheritdoc />
     int[]? IPostingArrayIndex.LengthsByOrdinal =>
         ((IPostingArrayIndex)_chain).LengthsByOrdinal;
