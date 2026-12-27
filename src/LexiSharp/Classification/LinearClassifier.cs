@@ -842,7 +842,21 @@ public sealed class LinearClassifier<TItem>
         AdjustReinforcement(item, category, weight, sign: -1.0);
 
     /// <summary>Clears every correction; the model returns to its training weights.</summary>
-    public void ForgetReinforcement() => _reinforcement.Clear();
+    public void ForgetReinforcement()
+    {
+        _reinforcement.Clear();
+        _learned.Clear();
+
+        // A virtual category exists only because Learn created correction mass for it; once that
+        // mass is gone it must disappear with it. Leaving it published would both show an untrained
+        // label in Predict with only the unseen-category bias and let a later Unlearn(token) apply
+        // a negative correction to a ledger that ForgetReinforcement already emptied.
+        if (_virtualCategories.Count > 0)
+        {
+            _virtualCategories.Clear();
+            InvalidateEffective();
+        }
+    }
 
     /// <summary>
     /// Folds one labelled item into the model's correction ledger and returns a token for

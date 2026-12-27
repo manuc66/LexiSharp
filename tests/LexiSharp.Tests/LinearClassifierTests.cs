@@ -353,6 +353,52 @@ public class LinearClassifierTests
     }
 
     [Fact]
+    public void ForgetReinforcement_ClearsTheLearnLedgerAndVirtualCategories()
+    {
+        var classifier = Trained(new LinearClassifierOptions
+        {
+            Epochs = 50,
+            LearningRate = 0.5,
+            L2 = 0,
+            MinDocumentFrequency = 1,
+            Seed = 7,
+            CorrectionWeight = 20,
+        });
+
+        long token = classifier.Learn("alpha", "D");
+        Assert.Equal("D", classifier.PredictBest("alpha"));
+
+        classifier.ForgetReinforcement();
+
+        Assert.DoesNotContain(classifier.Predict("alpha", limit: 10), result => result.Category == "D");
+        Assert.False(classifier.Unlearn(token));
+        Assert.DoesNotContain(classifier.Predict("alpha", limit: 10), result => result.Category == "D");
+        Assert.Equal("A", classifier.PredictBest("alpha one"));
+    }
+
+    [Fact]
+    public void ForgetReinforcement_ForgetsTokensLearnedOnATrainedCategory()
+    {
+        var classifier = Trained(new LinearClassifierOptions
+        {
+            Epochs = 50,
+            LearningRate = 0.5,
+            L2 = 0,
+            MinDocumentFrequency = 1,
+            Seed = 7,
+            CorrectionWeight = 20,
+        });
+
+        long token = classifier.Learn("gamma", "A");
+        Assert.Equal("A", classifier.PredictBest("gamma one"));
+
+        classifier.ForgetReinforcement();
+
+        Assert.False(classifier.Unlearn(token));
+        Assert.Equal("C", classifier.PredictBest("gamma one"));
+    }
+
+    [Fact]
     public void TheCorrectionWeightMustBePositiveAndFinite()
     {
         Assert.Throws<ArgumentException>(() => new LinearClassifier(options: new LinearClassifierOptions
