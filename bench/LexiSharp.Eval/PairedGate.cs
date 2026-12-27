@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace LexiSharp.Eval;
 
 /// <summary>Decision of the paired non-regression gate for one configuration.</summary>
@@ -46,5 +48,31 @@ internal static class PairedGate
             decisions[row.Name] = Decide(row, alpha, minDelta);
 
         return decisions;
+    }
+
+    public static string ToJson(
+        IReadOnlyList<BootstrapRow> rows,
+        double alpha = 0.05,
+        double minDelta = 0.0)
+    {
+        ArgumentNullException.ThrowIfNull(rows);
+
+        var payload = new
+        {
+            v = 1,
+            alpha,
+            minDelta,
+            rows = rows.Select(row => new
+            {
+                name = row.Name,
+                delta = row.Delta,
+                deltaLower = row.DeltaLower,
+                deltaUpper = row.DeltaUpper,
+                adjustedP = row.AdjustedPValue,
+                decision = Decide(row, alpha, minDelta).ToString(),
+            }).ToArray(),
+        };
+
+        return JsonSerializer.Serialize(payload);
     }
 }

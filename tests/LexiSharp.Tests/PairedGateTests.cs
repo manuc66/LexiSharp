@@ -35,6 +35,16 @@ public class PairedGateTests
     }
 
     [Fact]
+    public void JsonReportIsVersionedAndCarriesDecisions()
+    {
+        string json = PairedGate.ToJson([Row(0.05, 0.01, 0.09, 0.01)]);
+
+        Assert.Contains("\"v\":1", json);
+        Assert.Contains("\"decision\":\"Accept\"", json);
+        Assert.Contains("\"adjustedP\":0.01", json);
+    }
+
+    [Fact]
     public void InvalidAlphaIsRejected()
     {
         Assert.Throws<ArgumentOutOfRangeException>(() => PairedGate.Decide(Row(0.05, 0.01, 0.09, 0.01), alpha: 0));
