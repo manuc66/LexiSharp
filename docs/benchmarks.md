@@ -1580,6 +1580,40 @@ at b=8. Choose by query length and corpus: `SparseTextSearchEngine` for long bro
 snapshot/quantized options). Limitations: one shared host, no SIMD scoring, no concurrent writes
 (the engine is immutable), and Uint8 scores are in quantized units, not the original weight scale.
 
+## Sparse durable layout lane (`sparse-store`): LXSP v1 block-max round-trip
+
+`SparseIndexStorage` serializes the canonical sparse entries and, for the block-max engine, its
+immutable snapshot (`DocumentOrder`, sparse term-block CSR, postings and `quantizationMaxWeight`).
+`sparse-store` writes the real SPLADE vector sets to LXSP in memory, reloads them through the
+restored-layout constructor (no re-clustering, no re-quantization) and compares pages/scores with
+the fresh engine:
+
+```bash
+dotnet run --project bench/LexiSharp.Benchmarks -c Release -- sparse-store \
+  --vectors bench/LexiSharp.Eval/data/sparse-vectors --corpus nfcorpus \
+  --sizes 8,32 --precision float,uint8
+```
+
+One shared-host run (bytes are exact; timings indicative):
+
+| Corpus | Config | Bytes | Build | Save | Load | Query fresh / restored | Mismatches |
+|---|---|---:|---:|---:|---:|---:|---:|
+| NFCorpus | b=8 float | 13,552,901 | 641 ms | 97 ms | 111 ms | 0.103 / 0.102 ms | 0 |
+| NFCorpus | b=8 uint8 | 9,396,252 | 648 ms | 70 ms | 57 ms | 0.097 / 0.092 ms | 0 |
+| NFCorpus | b=32 float | 11,109,725 | 495 ms | 74 ms | 70 ms | 0.088 / 0.086 ms | 0 |
+| NFCorpus | b=32 uint8 | 7,572,519 | 522 ms | 48 ms | 49 ms | 0.080 / 0.077 ms | 0 |
+| SciFact | b=8 float | 20,214,851 | 1,236 ms | 144 ms | 129 ms | 0.376 / 0.374 ms | 0 |
+| SciFact | b=8 uint8 | 13,996,415 | 971 ms | 103 ms | 98 ms | 0.500 / 0.501 ms | 0 |
+| SciFact | b=32 float | 16,442,183 | 957 ms | 96 ms | 89 ms | 0.388 / 0.386 ms | 0 |
+| SciFact | b=32 uint8 | 11,176,850 | 976 ms | 69 ms | 47 ms | 0.490 / 0.491 ms | 0 |
+
+Loading the stored layout is **5–20× faster than rebuilding the snapshot** (the clustered k-means
+build dominates), and restored pages/scores match fresh ones with 0 mismatches for both precisions.
+The file is uncompressed; uint8 cuts bytes by ~30 % on this corpus, and the format stores full
+documents plus both postings and block-max arrays. Limits: in-memory byte arrays, no mmap/lazy
+section reads yet, no fuzz mutation suite for the block-max payload, and the serializer is still
+internal (no public API decision until these figures and a corruption suite are reviewed).
+
 ## Cursor lane (`cursor`): a tail query's p50, p99 and allocation
 
 The accumulating pass walks the posting lists term at a time and folds them into a buffer as long as

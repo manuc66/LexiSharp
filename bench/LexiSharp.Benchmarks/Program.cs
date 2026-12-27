@@ -66,6 +66,13 @@ public static class Program
             return;
         }
 
+        // LXSP durable block-max layout round-trip and latency. See SparseStoreLane.
+        if (args.Length > 0 && args[0] == "sparse-store")
+        {
+            SparseBlockLane.RunStore(args[1..]);
+            return;
+        }
+
         // Prototype planner measurements on the same vector set. See SparsePlannerLane.
         if (args.Length > 0 && args[0] == "sparse-planner")
         {
