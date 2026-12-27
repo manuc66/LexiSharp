@@ -248,19 +248,15 @@ public sealed class InMemoryVectorSearchEngine : ITextSearchEngine, IQuerySyntax
             }
         }
 
-        // Validate before mutating: AddVector would reject a wrong shape, but by then the old
-        // corpus would already be gone.
+        // Validate before mutating: AddVector would reject a wrong shape or a non-finite value,
+        // but by then the old corpus would already be gone.
         for (int i = 0; i < vectors.Length; i++)
-        {
-            if (vectors[i].Length != Dimension)
-                throw new InvalidOperationException(
-                    $"The provider returned a {vectors[i].Length}D vector but the engine expects {Dimension}D.");
-        }
+            ValidateVector(documents[i].Id, vectors[i]);
 
         Clear();
 
         for (int i = 0; i < documents.Count; i++)
-            AddVector(documents[i], vectors[i]);
+            AddValidatedVector(documents[i], vectors[i]);
     }
 
     /// <inheritdoc />
@@ -349,14 +345,21 @@ public sealed class InMemoryVectorSearchEngine : ITextSearchEngine, IQuerySyntax
     {
         ArgumentNullException.ThrowIfNull(entries);
 
-        Clear();
+        // Materialize and validate before clearing so a malformed entry cannot destroy the live
+        // corpus or leave it half-imported.
+        var materialized = entries.ToList();
 
-        foreach (var entry in entries)
+        foreach (var entry in materialized)
         {
             ArgumentNullException.ThrowIfNull(entry);
             ArgumentNullException.ThrowIfNull(entry.Document);
-            AddVector(entry.Document, entry.Vector);
+            ValidateVector(entry.Document.Id, entry.Vector);
         }
+
+        Clear();
+
+        foreach (var entry in materialized)
+            AddValidatedVector(entry.Document, entry.Vector);
     }
 
     /// <summary>
@@ -693,24 +696,35 @@ public sealed class InMemoryVectorSearchEngine : ITextSearchEngine, IQuerySyntax
         return options.IsEmpty ? 0 : _documents.Count;
     }
 
-    private void AddVector(SearchDocument document, ReadOnlyMemory<float> vector)
+    private void ValidateVector(string documentId, ReadOnlyMemory<float> vector)
     {
         if (vector.Length != _embeddings.Dimension)
         {
             throw new InvalidOperationException(
-                $"The embedding provider returned a {vector.Length}-dimension vector for '{document.Id}' but declares Dimension={_embeddings.Dimension}.");
+                $"The embedding provider returned a {vector.Length}-dimension vector for '{documentId}' but declares Dimension={_embeddings.Dimension}.");
         }
 
-        for (int i = 0; i < vector.Length; i++)
+        ReadOnlySpan<float> span = vector.Span;
+
+        for (int i = 0; i < span.Length; i++)
         {
-            if (!float.IsFinite(vector.Span[i]))
+            if (!float.IsFinite(span[i]))
             {
                 throw new ArgumentOutOfRangeException(
                     nameof(vector),
-                    $"The embedding provider returned a non-finite value ({vector.Span[i]}) at index {i} for '{document.Id}'.");
+                    $"The embedding provider returned a non-finite value ({span[i]}) at index {i} for '{documentId}'.");
             }
         }
+    }
 
+    private void AddVector(SearchDocument document, ReadOnlyMemory<float> vector)
+    {
+        ValidateVector(document.Id, vector);
+        AddValidatedVector(document, vector);
+    }
+
+    private void AddValidatedVector(SearchDocument document, ReadOnlyMemory<float> vector)
+    {
         InvalidateQueryCache();
 
         if (_documents.ContainsKey(document.Id))

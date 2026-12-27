@@ -47,7 +47,50 @@ public class VectorFiniteValidationTests
             engine.Import(new[] { new VectorIndexEntry(new SearchDocument("d", "t"), new float[] { 1f, float.NaN, 0f, 0f }) }));
     }
 
+    [Fact]
+    public void Index_WithANonFiniteEmbedding_LeavesThePreviousCorpusIntact()
+    {
+        var provider = new SelectiveEmbeddingProvider();
+        var engine = new InMemoryVectorSearchEngine(provider);
+        engine.Index(new[] { new SearchDocument("old", "old document") });
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => engine.Index(new[]
+        {
+            new SearchDocument("new", "new document"),
+            new SearchDocument("bad", "bad document"),
+        }));
+
+        Assert.Contains(engine.Search("old"), result => result.DocumentId == "old");
+        Assert.DoesNotContain(engine.Search("new"), result => result.DocumentId == "new");
+    }
+
+    [Fact]
+    public void Import_WithANonFiniteVector_LeavesThePreviousCorpusIntact()
+    {
+        var provider = new SelectiveEmbeddingProvider();
+        var engine = new InMemoryVectorSearchEngine(provider);
+        engine.Index(new[] { new SearchDocument("old", "old document") });
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => engine.Import(new[]
+        {
+            new VectorIndexEntry(new SearchDocument("new", "new document"), new float[] { 1f, 0f }),
+            new VectorIndexEntry(new SearchDocument("bad", "bad document"), new float[] { 1f, float.NaN }),
+        }));
+
+        Assert.Contains(engine.Search("old"), result => result.DocumentId == "old");
+        Assert.DoesNotContain(engine.Search("new"), result => result.DocumentId == "new");
+    }
+
     // Helpers
+    private sealed class SelectiveEmbeddingProvider : IEmbeddingProvider
+    {
+        public int Dimension => 2;
+
+        public Task<ReadOnlyMemory<float>> GetTextEmbeddingAsync(string text, EmbeddingUse use, CancellationToken cancellationToken = default) =>
+            Task.FromResult<ReadOnlyMemory<float>>(
+                text.Contains("bad", StringComparison.Ordinal) ? new[] { 1f, float.NaN } : new[] { 1f, 0f });
+    }
+
     private sealed class ConstantEmbeddingProvider : IEmbeddingProvider
     {
         private readonly float[] _vector;
