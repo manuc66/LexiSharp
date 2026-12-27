@@ -35,6 +35,12 @@
   NFCorpus stays at 0.081–0.098 ms; protocol and synthetic third-corpus validation are in
   `docs/benchmarks.md`. Tests: `SparseQueryPlannerTests` and the expanded
   `SparseBlockMaxSearchEngineTests`.
+- **Additive sourced-fact/provenance surface for GraphRAG (`SourcedGraphFact`,
+  `IProvenanceGraphBridge`, `SearchWithSourcedGraphFacts`).** A bridge can return facts with
+  `SourceDocumentId` and optional `ValidFrom`/`ValidUntil`; `GraphAwareSearchEngine` filters them
+  to the requested `asOf` instant while keeping the lexical page unchanged. Bridges without the
+  capability return no sourced facts and keep the existing GraphRAG contract. Tests:
+  `GraphProvenanceTests`.
 - **Optional graph overview for global GraphRAG questions (`IGraphOverviewProvider`).**
   A knowledge-graph bridge can additionally implement `IGraphOverviewProvider`
   (`QueryCommunitySummariesAsync(entities, maxHops, ct)`). `GraphAwareSearchEngine` calls it with
