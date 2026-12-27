@@ -68,6 +68,29 @@ public class DecisionTreeFeedbackTests
     }
 
     [Fact]
+    public void ForgetReinforcement_ClearsTheLearnLedger()
+    {
+        var classifier = Trained();
+        var before = classifier.Predict("alpha", limit: 2);
+
+        long token = classifier.Learn("alpha", "B");
+        Assert.Equal("B", classifier.PredictBest("alpha"));
+
+        classifier.ForgetReinforcement();
+
+        Assert.False(classifier.Unlearn(token));
+        Assert.Equal("A", classifier.PredictBest("alpha"));
+
+        var after = classifier.Predict("alpha", limit: 2);
+        Assert.Equal(before.Count, after.Count);
+        for (int i = 0; i < before.Count; i++)
+        {
+            Assert.Equal(before[i].Category, after[i].Category);
+            Assert.Equal(before[i].Probability, after[i].Probability, precision: 12);
+        }
+    }
+
+    [Fact]
     public void Explain_ShowsTheAdjustedLeaf()
     {
         var classifier = Trained();

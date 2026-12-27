@@ -791,7 +791,15 @@ public sealed class DecisionTreeClassifier<TItem>
         AdjustReinforcement(item, category, weight, sign: -1.0);
 
     /// <summary>Clears every correction; the tree returns to its training distribution.</summary>
-    public void ForgetReinforcement() => _reinforcement.Clear();
+    public void ForgetReinforcement()
+    {
+        _reinforcement.Clear();
+
+        // Learn writes into the same correction ledger and keeps a token per contribution. Once
+        // the ledger is cleared, the tokens must be forgotten too: otherwise a later Unlearn would
+        // subtract a contribution that no longer exists and push the leaf the wrong way.
+        _learned.Clear();
+    }
 
     /// <summary>
     /// Folds one labelled item into the leaf it reaches and returns a token for
