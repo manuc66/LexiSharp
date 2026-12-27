@@ -2583,9 +2583,14 @@ before decoding a segment document. Unsupported index/plan/decorator implementat
 fold and the finish gate, so results remain identical; a query with no filters and no exclusions
 rents no cache and takes the unchanged path. Parity and no-regression coverage:
 `AccumulateFilteredQueriesTests`, `CursorPassParityTests`, `ScoringPassSelectionTests`,
-`FilteredSearchAllocationTests`, segment chain/overlay tests and `QueryPlanParityTests`. A
-selectivity latency sweep lane for the lexical engine is still to be added alongside the sparse
-`--filters` lane.
+`FilteredSearchAllocationTests`, segment chain/overlay tests and `QueryPlanParityTests`.
+
+A selectivity sweep lane (`filter-selectivity`, 5,000 synthetic documents, 100 queries, five runs
+per query on a shared host) measures p50 **171 µs** no filter, **615 µs** at 100 %, **215 µs** at
+10 %, **194 µs** at 1 %, **184 µs** at 0.1 %: the filter expression itself dominates at high
+selectivity. Reproduce with
+`dotnet run --project bench/LexiSharp.Benchmarks -c Release -- filter-selectivity`; the lane is a
+current snapshot and can be run against a prior commit for A/B.
 
 ## Sparse engine lane (`sparse-engine`): where a learned-sparse query spends its time
 
