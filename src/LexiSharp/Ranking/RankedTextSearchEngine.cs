@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Runtime.InteropServices;
+using System.Text;
 using LexiSharp.Core;
 using LexiSharp.Linguistics;
 using LexiSharp.Similarity;
@@ -75,7 +76,7 @@ namespace LexiSharp.Ranking;
 /// must reduce to exactly one term or the constructor throws.
 /// </para>
 /// </remarks>
-public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQueryCostProbe, IExplainableSearchEngine, IQuerySyntaxSupport, IScoreBoundSearchEngine
+public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, ISortedSearchEngine, IQueryCostProbe, IExplainableSearchEngine, IQuerySyntaxSupport, IScoreBoundSearchEngine
 {
     /// <summary>
     /// Upper bound on how many vocabulary terms a single prefix/fuzzy atom may contribute to
@@ -332,6 +333,26 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
         RunQuery(query, options ?? SearchOptions.Default, null, cancellationToken, destination, writeInto: true).Count;
 
     /// <inheritdoc />
+    public SearchPage SearchSorted(string query, SearchOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        return SearchSorted(query.AsSpan(), options, cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public SearchPage SearchSorted(ReadOnlySpan<char> query, SearchOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        options ??= SearchOptions.Default;
+
+        if (!options.HasSort)
+            throw new ArgumentException("SearchSorted requires SearchOptions.Sort with at least one field.", nameof(options));
+
+        var capture = new SortedCapture();
+        QueryPage page = RunQuery(query, options, null, cancellationToken, default, writeInto: false, capture);
+        return new SearchPage(page.AsList(), capture.NextCursor);
+    }
+
+    /// <inheritdoc />
     /// <remarks>
     /// <para>
     /// The tokenizer is the engine's own and the scorer is the one the search would run, so the bound
@@ -497,12 +518,24 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
         FacetCollector? facets,
         CancellationToken cancellationToken,
         Span<SearchResult> destination,
-        bool writeInto)
+        bool writeInto,
+        SortedCapture? sortedCapture = null)
     {
         // A search whose token is already cancelled does no work. The loops below check again every
         // 1024 candidates: one branch per search here, and one per thousand on the scoring path, so a
         // long corpus stays interruptible without putting a check in front of every document.
         cancellationToken.ThrowIfCancellationRequested();
+
+        if (options.HasSort || options.SearchAfter is not null)
+            ValidateSortOptions(options);
+
+        string?[]? cursorKeys = null;
+        string? cursorId = null;
+
+        if (options.HasSort && options.SearchAfter is not null)
+            (cursorKeys, cursorId) = DecodeCursor(options.SearchAfter, options.Sort!.Count);
+
+        List<SortedMatch>? sortedMatches = options.HasSort ? new List<SortedMatch>() : null;
 
         // One clock read per search, and only when a sink is attached: an un-instrumented engine
         // never reads the timer at all.
@@ -545,9 +578,9 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
 
         if (spanRun is { } span)
         {
-            return CutPage(
+            return FinishPage(
                 options, top, span.Counts.ScoredDocuments, span.ScoreStarted, started, instrumented,
-                destination, writeInto);
+                destination, writeInto, sortedMatches, cursorKeys, cursorId, sortedCapture);
         }
 
         var prepared = BuildQuery(query, options, knownFields);
@@ -667,7 +700,9 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
                     ScoreCandidate(document.Id, document);
                 }
 
-                return CutPage(options, top, scoredDocuments, scoreStarted, started, instrumented, destination, writeInto);
+                return FinishPage(
+                    options, top, scoredDocuments, scoreStarted, started, instrumented,
+                    destination, writeInto, sortedMatches, cursorKeys, cursorId, sortedCapture);
             }
 
             // A candidate's document is read only by a metadata filter and by a facet counter. Scoring
@@ -678,7 +713,8 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
             // materializing documents it read one field of.
             bool documentFree = !options.HasFilters
                 && facets is null
-                && parsed is not { HasRanges: true };
+                && parsed is not { HasRanges: true }
+                && sortedMatches is null;
 
             // The ids, from the candidate enumeration when the terms reach little enough of the corpus
             // and from the ordinal space when they do not. Both are ids-only, so a store never decodes
@@ -716,7 +752,9 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
                     ScoreCandidate(documentId, document: null);
                 }
 
-                return CutPage(options, top, scoredDocuments, scoreStarted, started, instrumented, destination, writeInto);
+                return FinishPage(
+                    options, top, scoredDocuments, scoreStarted, started, instrumented,
+                    destination, writeInto, sortedMatches, cursorKeys, cursorId, sortedCapture);
             }
 
             // Convention: a score of exactly 0 means "not a match".
@@ -793,6 +831,14 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
             if (document is not null)
                 facets?.Count(document);
 
+            if (sortedMatches is not null)
+            {
+                if (document is not null)
+                    sortedMatches.Add(new SortedMatch(document, score, BuildSortKeys(document, options.Sort!)));
+
+                return;
+            }
+
             top.Add(score, TryOrdinalOf(documentId), document, ordinal);
             ordinal++;
         }
@@ -812,8 +858,248 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
                 ? 0
                 : _scopedScorer.ScoreScoped(documentId, scopedTerms, _index);
 
-        return CutPage(options, top, scoredDocuments, scoreStarted, started, instrumented, destination, writeInto);
+        return FinishPage(
+            options, top, scoredDocuments, scoreStarted, started, instrumented,
+            destination, writeInto, sortedMatches, cursorKeys, cursorId, sortedCapture);
     }
+
+    private QueryPage FinishPage(
+        SearchOptions options,
+        TopRankedWindow top,
+        long scoredDocuments,
+        long scoreStarted,
+        long started,
+        bool instrumented,
+        Span<SearchResult> destination,
+        bool writeInto,
+        List<SortedMatch>? sortedMatches,
+        string?[]? cursorKeys,
+        string? cursorId,
+        SortedCapture? sortedCapture) =>
+        sortedMatches is null
+            ? CutPage(options, top, scoredDocuments, scoreStarted, started, instrumented, destination, writeInto)
+            : CutSortedPage(
+                sortedMatches, options, cursorKeys, cursorId, sortedCapture,
+                scoredDocuments, scoreStarted, started, instrumented, destination, writeInto);
+
+    private sealed class SortedCapture
+    {
+        public string? NextCursor { get; set; }
+    }
+
+    private readonly record struct SortedMatch(SearchDocument Document, double Score, string?[] Keys);
+
+    private QueryPage CutSortedPage(
+        List<SortedMatch> matches,
+        SearchOptions options,
+        string?[]? cursorKeys,
+        string? cursorId,
+        SortedCapture? capture,
+        long scoredDocuments,
+        long scoreStarted,
+        long started,
+        bool instrumented,
+        Span<SearchResult> destination,
+        bool writeInto)
+    {
+        IReadOnlyList<SortField> sort = options.Sort!;
+
+        if (options.Costs is { } costs)
+            costs.Record(new SearchCostStage("score", scoredDocuments, 0, RetrievalTelemetry.ElapsedMs(scoreStarted)));
+
+        matches.Sort((left, right) => CompareSorted(left, right, sort));
+
+        int start = 0;
+
+        if (cursorId is not null)
+        {
+            while (start < matches.Count
+                && CompareKeys(matches[start].Keys, matches[start].Document.Id, cursorKeys!, cursorId, sort) <= 0)
+            {
+                start++;
+            }
+        }
+
+        start = Math.Min(matches.Count, start + Math.Max(0, options.Offset));
+
+        int available = matches.Count - start;
+        int count = Math.Min(available, Math.Max(0, options.Limit));
+
+        if (writeInto)
+            count = Math.Min(count, destination.Length);
+
+        if (capture is not null && count > 0 && start + count < matches.Count)
+            capture.NextCursor = EncodeCursor(matches[start + count - 1]);
+
+        SearchResult[]? allocated = null;
+        Span<SearchResult> results;
+
+        if (writeInto)
+        {
+            results = destination[..count];
+        }
+        else
+        {
+            allocated = new SearchResult[count];
+            results = allocated;
+        }
+
+        for (int i = 0; i < count; i++)
+        {
+            SortedMatch match = matches[start + i];
+            results[i] = new SearchResult(match.Document.Id, match.Score, match.Document);
+        }
+
+        if (options.ScoreRounding == ScoreRounding.FourDecimals)
+            ScoreRoundingStep.Apply(results);
+
+        if (options.Trace is { } trace)
+        {
+            trace.RecordScoreStage(_scorer.Name, results);
+            trace.RecordDiscrimination(results, options.Limit, complete: available < options.Limit);
+        }
+
+        if (instrumented)
+        {
+            _telemetry.SearchCompleted(
+                EngineName, started, results.Length, (int)Math.Min(scoredDocuments, (long)int.MaxValue));
+        }
+
+        return allocated is not null ? QueryPage.Of(allocated) : QueryPage.Of(results);
+    }
+
+    private static void ValidateSortOptions(SearchOptions options)
+    {
+        if (options.SearchAfter is not null)
+        {
+            if (!options.HasSort)
+                throw new ArgumentException("SearchAfter requires SearchOptions.Sort with at least one field.", nameof(options));
+
+            if (options.Offset != 0)
+                throw new ArgumentException("SearchAfter cannot be combined with a non-zero Offset.", nameof(options));
+        }
+
+        if (options.Sort is not { Count: > 0 } sort)
+            return;
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        for (int i = 0; i < sort.Count; i++)
+        {
+            SortField field = sort[i];
+
+            if (string.IsNullOrWhiteSpace(field.Field))
+                throw new ArgumentException("A sort field name cannot be blank.", nameof(options));
+
+            if (!seen.Add(field.Field))
+                throw new ArgumentException($"Sort field '{field.Field}' is repeated.", nameof(options));
+
+            if (field.Direction is not (SortDirection.Ascending or SortDirection.Descending))
+                throw new ArgumentException($"Unknown sort direction '{field.Direction}'.", nameof(options));
+        }
+    }
+
+    private static string?[] BuildSortKeys(SearchDocument document, IReadOnlyList<SortField> sort)
+    {
+        var keys = new string?[sort.Count];
+
+        for (int i = 0; i < sort.Count; i++)
+        {
+            keys[i] = document.Fields is not null && document.Fields.TryGetValue(sort[i].Field, out string? value)
+                ? value
+                : null;
+        }
+
+        return keys;
+    }
+
+    private static int CompareSorted(SortedMatch left, SortedMatch right, IReadOnlyList<SortField> sort) =>
+        CompareKeys(left.Keys, left.Document.Id, right.Keys, right.Document.Id, sort);
+
+    private static int CompareKeys(
+        string?[] left,
+        string leftId,
+        string?[] right,
+        string rightId,
+        IReadOnlyList<SortField> sort)
+    {
+        for (int i = 0; i < sort.Count; i++)
+        {
+            string? a = left[i];
+            string? b = right[i];
+            int comparison;
+
+            if (a is null && b is null)
+            {
+                comparison = 0;
+            }
+            else if (a is null)
+            {
+                comparison = 1;
+            }
+            else if (b is null)
+            {
+                comparison = -1;
+            }
+            else
+            {
+                comparison = MetadataFilter.CompareValues(a, b);
+
+                if (sort[i].Direction == SortDirection.Descending)
+                    comparison = -comparison;
+            }
+
+            if (comparison != 0)
+                return comparison;
+        }
+
+        return string.CompareOrdinal(leftId, rightId);
+    }
+
+    private static string EncodeCursor(SortedMatch match)
+    {
+        var parts = new string[match.Keys.Length + 1];
+
+        for (int i = 0; i < match.Keys.Length; i++)
+        {
+            parts[i] = match.Keys[i] is null
+                ? "~"
+                : Convert.ToBase64String(Encoding.UTF8.GetBytes(match.Keys[i]!));
+        }
+
+        parts[^1] = Convert.ToBase64String(Encoding.UTF8.GetBytes(match.Document.Id));
+        return string.Join('.', parts);
+    }
+
+    private static (string?[] Keys, string Id) DecodeCursor(string token, int fieldCount)
+    {
+        string[] parts = token.Split('.');
+
+        if (parts.Length != fieldCount + 1)
+            throw InvalidCursor();
+
+        var keys = new string?[fieldCount];
+
+        try
+        {
+            for (int i = 0; i < fieldCount; i++)
+            {
+                keys[i] = parts[i] == "~"
+                    ? null
+                    : Encoding.UTF8.GetString(Convert.FromBase64String(parts[i]));
+            }
+
+            string id = Encoding.UTF8.GetString(Convert.FromBase64String(parts[^1]));
+            return (keys, id);
+        }
+        catch (FormatException)
+        {
+            throw InvalidCursor();
+        }
+    }
+
+    private static ArgumentException InvalidCursor() =>
+        new("SearchAfter is not a valid cursor for this sort.", nameof(SearchOptions.SearchAfter));
 
     /// <summary>
     /// Cuts the requested page out of the window and records what the search cost.
@@ -1005,6 +1291,9 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
         TopRankedWindow top,
         CancellationToken cancellationToken)
     {
+        if (options.HasSort || options.SearchAfter is not null)
+            return null;
+
         ITokenizer queryTokenizer = options.QueryTokenizer ?? _tokenizer;
 
         if (_synonyms is not null || queryTokenizer is not ISpanTokenizer tokenizer)
@@ -1252,6 +1541,8 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
             parsed is { HasQualifiers: true } ||
             parsed is { HasFieldScopes: true } ||
             parsed is { HasRanges: true } ||
+            options.HasSort ||
+            options.SearchAfter is not null ||
             (filterWouldBeHonoured && !options.AccumulateFilteredQueries))
         {
             return null;

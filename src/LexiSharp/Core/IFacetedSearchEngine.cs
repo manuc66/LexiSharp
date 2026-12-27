@@ -79,6 +79,39 @@ public interface IFacetedSearchEngine : ITextSearchEngine
         SearchOptions? options = null,
         IReadOnlyList<string>? facetFields = null) =>
         SearchWithFacets(query.ToString(), options, facetFields);
+    /// <summary>
+    /// Counts the values of one facet over the whole match set and keeps those matching
+    /// <paramref name="text"/>, in the requested order.
+    /// </summary>
+    /// <remarks>
+    /// A convenience over <see cref="SearchWithFacets(string, SearchOptions?, IReadOnlyList{string}?)"/>:
+    /// it counts over every matching document regardless of paging, then filters and sorts the
+    /// values with <see cref="FacetValueSearch.Match"/>.
+    /// </remarks>
+    /// <param name="query">Raw query text.</param>
+    /// <param name="field">Facet field to search.</param>
+    /// <param name="text">Text to match values against; null or empty keeps every value.</param>
+    /// <param name="limit">Maximum values returned; at least 1. Default <see cref="FacetValueSearch.DefaultLimit"/>.</param>
+    /// <param name="sortBy">Value or count ordering. Default <see cref="FacetSort.Alpha"/>.</param>
+    /// <param name="options">Optional search options.</param>
+    /// <returns>The matching facet values and counts.</returns>
+    IReadOnlyList<FacetValue> SearchFacetValues(
+        string query,
+        string field,
+        string? text = null,
+        int limit = FacetValueSearch.DefaultLimit,
+        FacetSort sortBy = FacetSort.Alpha,
+        SearchOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        ArgumentException.ThrowIfNullOrWhiteSpace(field);
+
+        FacetedSearchResult faceted = SearchWithFacets(query, options, [field]);
+        return faceted.Buckets.Count == 0
+            ? Array.Empty<FacetValue>()
+            : FacetValueSearch.Match(faceted.Buckets[0].Values, text, limit, sortBy);
+    }
+
 
     /// <summary>
     /// Same search as <see cref="SearchWithFacets(string, SearchOptions?, IReadOnlyList{string}?)"/>,

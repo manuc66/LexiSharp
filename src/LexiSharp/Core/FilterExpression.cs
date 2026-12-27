@@ -17,7 +17,7 @@ namespace LexiSharp.Core;
 /// <see cref="And"/> is true and an empty <see cref="Or"/> is false.
 /// </para>
 /// <para>
-/// <see cref="For{T}(Expression{Func{T, bool}}, IReadOnlyDictionary{string, string}?)"/> translates
+/// <see cref="For{T}"/> translates
 /// a deliberately small expression subset: <c>&amp;&amp;</c>, <c>||</c>, <c>!</c>, comparisons
 /// (<c>==</c>, <c>!=</c>, <c>&gt;</c>, <c>&gt;=</c>, <c>&lt;</c>, <c>&lt;=</c>), and string
 /// <c>Contains</c>. One side of a comparison must be a property path on the lambda parameter; the
@@ -159,27 +159,35 @@ public sealed class FilterExpression
     /// </summary>
     /// <remarks>
     /// Supported syntax is intentionally limited: <c>&amp;&amp;</c>, <c>||</c>, <c>!</c>,
-    /// comparisons, and <c>string.Contains</c>. A captured variable or constant may sit on either
-    /// side of a comparison. When <paramref name="fieldNames"/> is supplied, every property path
-    /// used must have an entry mapping it to the field name; without it the property path itself
-    /// (for example <c>Address.City</c>) is the field name.
+    /// comparisons (including <c>== null</c> / <c>!= null</c>), <c>string.Contains</c>, collection
+    /// <c>Contains</c> and <c>Any</c> with an equality or <c>Contains</c> element predicate. A
+    /// captured variable or constant may sit on either side of a comparison.
+    /// <para>
+    /// When <paramref name="fieldNames"/> is supplied, every property path used must have an entry
+    /// mapping it to the field name; without it the property path itself (for example
+    /// <c>Address.City</c>) is the field name. Collection membership reads the field as
+    /// <see cref="FieldType.StringArray"/> with <c>|</c> as the delimiter by default; entries in
+    /// <paramref name="arrayDelimiters"/> override it, keyed by property path or mapped field name.
+    /// </para>
     /// </remarks>
     /// <typeparam name="T">The mapped document type.</typeparam>
     /// <param name="predicate">The predicate to translate.</param>
     /// <param name="fieldNames">Optional property-path to field-name map.</param>
+    /// <param name="arrayDelimiters">Optional per-field delimiter for collection membership.</param>
     /// <returns>The equivalent filter expression.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="predicate"/> is null.</exception>
     /// <exception cref="NotSupportedException">The expression uses an unsupported construct or a member without a mapping.</exception>
     public static FilterExpression For<T>(
         Expression<Func<T, bool>> predicate,
-        IReadOnlyDictionary<string, string>? fieldNames = null)
+        IReadOnlyDictionary<string, string>? fieldNames = null,
+        IReadOnlyDictionary<string, char>? arrayDelimiters = null)
     {
         ArgumentNullException.ThrowIfNull(predicate);
 
         if (predicate.Parameters.Count != 1)
             throw new NotSupportedException("A filter predicate must have exactly one parameter.");
 
-        var builder = new ExpressionBuilder(predicate.Parameters[0], fieldNames);
+        var builder = new ExpressionBuilder(predicate.Parameters[0], fieldNames, arrayDelimiters);
         return new FilterExpression(builder.BuildBoolean(predicate.Body, depth: 0));
     }
 
@@ -247,7 +255,10 @@ public sealed class FilterExpression
         yield return node;
     }
 
-    private sealed class ExpressionBuilder(ParameterExpression parameter, IReadOnlyDictionary<string, string>? fieldNames)
+    private sealed class ExpressionBuilder(
+        ParameterExpression parameter,
+        IReadOnlyDictionary<string, string>? fieldNames,
+        IReadOnlyDictionary<string, char>? arrayDelimiters)
     {
         private const int MaxDepth = 64;
 
@@ -284,7 +295,7 @@ public sealed class FilterExpression
                     case ExpressionType.GreaterThanOrEqual:
                     case ExpressionType.LessThan:
                     case ExpressionType.LessThanOrEqual:
-                        return BuildComparison(binary);
+                        return BuildComparison(binary, depth);
                 }
             }
 
@@ -298,28 +309,17 @@ public sealed class FilterExpression
                 return BuildBoolean(unary.Operand, depth + 1);
             }
 
-            if (expression is MethodCallExpression call
-                && call.Method.Name == nameof(string.Contains)
-                && call.Object is not null
-                && call.Arguments.Count == 1
-                && TryReadFieldPath(call.Object, out string? path))
-            {
-                object? value = EvaluateConstant(call.Arguments[0]);
-
-                if (value is not string text)
-                    throw new NotSupportedException("string.Contains requires a string argument in a filter expression.");
-
-                return new ComparisonFilterNode(new MetadataFilter(MapField(path!), MetadataFilterOperator.Contains, text));
-            }
+            if (expression is MethodCallExpression call && TryBuildMethodCall(call, depth, out FilterNode? callNode))
+                return callNode!;
 
             if (expression is ConstantExpression { Value: bool constant })
                 return constant ? new AllFilterNode() : new NoneFilterNode();
 
             throw new NotSupportedException(
-                $"Unsupported filter expression node '{expression.NodeType}'. Supported: &&, ||, !, comparisons and string.Contains.");
+                $"Unsupported filter expression node '{expression.NodeType}'. Supported: &&, ||, !, comparisons, string/collection Contains and Any.");
         }
 
-        private ComparisonFilterNode BuildComparison(BinaryExpression binary)
+        private FilterNode BuildComparison(BinaryExpression binary, int depth)
         {
             bool leftIsField = TryReadFieldPath(binary.Left, out string? leftPath);
             bool rightIsField = TryReadFieldPath(binary.Right, out string? rightPath);
@@ -335,7 +335,16 @@ public sealed class FilterExpression
             object? value = EvaluateConstant(valueExpression);
 
             if (value is null)
-                throw new NotSupportedException("Comparisons with null are not supported; compare with a string value instead.");
+            {
+                if (binary.NodeType is not (ExpressionType.Equal or ExpressionType.NotEqual))
+                {
+                    throw new NotSupportedException(
+                        "Only == and != can compare a field with null.");
+                }
+
+                var exists = new RangeFilterNode(new FieldRange(MapField(path), null, null));
+                return binary.NodeType == ExpressionType.Equal ? new NotFilterNode(exists) : exists;
+            }
 
             MetadataFilterOperator @operator = binary.NodeType switch
             {
@@ -355,6 +364,185 @@ public sealed class FilterExpression
                 MapField(path),
                 @operator,
                 FormatValue(value)));
+        }
+
+        private bool TryBuildMethodCall(MethodCallExpression call, int _depth, out FilterNode? node)
+        {
+            node = null;
+
+            if (call.Method.Name == nameof(string.Contains))
+            {
+                if (call.Object is not null
+                    && call.Arguments.Count == 1
+                    && call.Object.Type == typeof(string)
+                    && TryReadFieldPath(call.Object, out string? path))
+                {
+                    string text = RequireString(EvaluateConstant(call.Arguments[0]), "string.Contains");
+                    node = new ComparisonFilterNode(new MetadataFilter(MapField(path!), MetadataFilterOperator.Contains, text));
+                    return true;
+                }
+
+                Expression? source = null;
+                Expression? valueExpression = null;
+
+                if (call.Object is not null && call.Arguments.Count == 1)
+                {
+                    source = call.Object;
+                    valueExpression = call.Arguments[0];
+                }
+                else if (call.Object is null && call.Arguments.Count == 2)
+                {
+                    source = call.Arguments[0];
+                    valueExpression = call.Arguments[1];
+                }
+
+                if (source is not null
+                    && TryStringCollectionSource(source, out Expression? collection))
+                {
+                    source = collection;
+                }
+                else
+                {
+                    source = null;
+                }
+
+                if (source is not null
+                    && TryReadFieldPath(source, out string? collectionPath))
+                {
+                    string text = RequireString(EvaluateConstant(valueExpression!), "collection Contains");
+                    string field = MapField(collectionPath!);
+                    node = new ComparisonFilterNode(new MetadataFilter(
+                        field,
+                        MetadataFilterOperator.Equal,
+                        text,
+                        FieldType.StringArray,
+                        DelimiterFor(collectionPath!, field)));
+                    return true;
+                }
+            }
+
+            if (call.Method.Name == nameof(Enumerable.Any)
+                && call.Object is null
+                && call.Method.DeclaringType == typeof(Enumerable)
+                && call.Arguments.Count == 2
+                && IsStringCollection(call.Arguments[0].Type)
+                && TryReadFieldPath(call.Arguments[0], out string? anyPath))
+            {
+                LambdaExpression? lambda = StripQuotes(call.Arguments[1]) as LambdaExpression;
+
+                if (lambda is null || lambda.Parameters.Count != 1)
+                {
+                    throw new NotSupportedException(
+                        "Any needs a single-parameter lambda over a collection of strings.");
+                }
+
+                string field = MapField(anyPath!);
+                node = BuildAnyPredicate(lambda.Body, lambda.Parameters[0], field, DelimiterFor(anyPath!, field), _depth);
+                return true;
+            }
+
+            return false;
+        }
+
+        private FilterNode BuildAnyPredicate(
+            Expression body,
+            ParameterExpression element,
+            string field,
+            char delimiter,
+            int depth)
+        {
+            if (depth > MaxDepth)
+                throw new NotSupportedException("The filter expression is nested too deeply.");
+
+            body = StripConvert(body);
+
+            if (body is BinaryExpression { NodeType: ExpressionType.OrElse or ExpressionType.Or } orExpression)
+            {
+                return new OrFilterNode(
+                [
+                    BuildAnyPredicate(orExpression.Left, element, field, delimiter, depth + 1),
+                    BuildAnyPredicate(orExpression.Right, element, field, delimiter, depth + 1),
+                ]);
+            }
+
+            if (body is BinaryExpression { NodeType: ExpressionType.Equal } equal)
+            {
+                Expression left = StripConvert(equal.Left);
+                Expression right = StripConvert(equal.Right);
+
+                if (left == element && right != element)
+                    return new ComparisonFilterNode(new MetadataFilter(
+                        field, MetadataFilterOperator.Equal, RequireString(EvaluateConstant(right), "Any equality"), FieldType.StringArray, delimiter));
+
+                if (right == element && left != element)
+                    return new ComparisonFilterNode(new MetadataFilter(
+                        field, MetadataFilterOperator.Equal, RequireString(EvaluateConstant(left), "Any equality"), FieldType.StringArray, delimiter));
+            }
+
+            if (body is MethodCallExpression contains
+                && contains.Method.Name == nameof(string.Contains)
+                && contains.Object is not null
+                && StripConvert(contains.Object) == element
+                && contains.Arguments.Count == 1)
+            {
+                return new ComparisonFilterNode(new MetadataFilter(
+                    field,
+                    MetadataFilterOperator.Contains,
+                    RequireString(EvaluateConstant(contains.Arguments[0]), "Any Contains"),
+                    FieldType.StringArray,
+                    delimiter));
+            }
+
+            throw new NotSupportedException(
+                "Any supports an equality or string.Contains predicate on the element, optionally joined by ||.");
+        }
+
+        private static string RequireString(object? value, string context) =>
+            value as string ?? throw new NotSupportedException($"{context} requires a string argument in a filter expression.");
+
+        private static bool IsStringCollection(Type type) =>
+            type != typeof(string) && typeof(IEnumerable<string>).IsAssignableFrom(type);
+
+        private static bool TryStringCollectionSource(Expression expression, out Expression? collection)
+        {
+            collection = null;
+            expression = StripConvert(expression);
+
+            if (IsStringCollection(expression.Type))
+            {
+                collection = expression;
+                return true;
+            }
+
+            // .NET 10 binds array.Contains(value) to MemoryExtensions.Contains(ReadOnlySpan<string>, string),
+            // with an op_Implicit conversion from the array around the member expression.
+            if (expression is MethodCallExpression
+                {
+                    Method.Name: "op_Implicit",
+                    Arguments.Count: 1,
+                    Type: var resultType,
+                } conversion
+                && resultType == typeof(ReadOnlySpan<string>))
+            {
+                collection = StripConvert(conversion.Arguments[0]);
+                return IsStringCollection(collection.Type);
+            }
+
+            return false;
+        }
+
+        private char DelimiterFor(string path, string field)
+        {
+            if (arrayDelimiters is null)
+                return '|';
+
+            if (arrayDelimiters.TryGetValue(path, out char delimiter) ||
+                arrayDelimiters.TryGetValue(field, out delimiter))
+            {
+                return delimiter;
+            }
+
+            return '|';
         }
 
         private bool TryReadFieldPath(Expression expression, out string? path)

@@ -3881,7 +3881,7 @@ T|LexiSharp.Ranking.ProximityReranker|class||LexiSharp.Core.IReranker
 T|LexiSharp.Ranking.QueryFeedbackHistory|class||System.IDisposable
 T|LexiSharp.Ranking.QueryLikelihoodScorer|class||LexiSharp.Core.IScoreExplainer,LexiSharp.Core.ITermOverlapScorer,LexiSharp.Core.ITextScorer
 T|LexiSharp.Ranking.QueryTermWeighting|enum||System.IComparable,System.IConvertible,System.IFormattable,System.ISpanFormattable
-T|LexiSharp.Ranking.RankedTextSearchEngine|class||LexiSharp.Core.IExplainableSearchEngine,LexiSharp.Core.IFacetedSearchEngine,LexiSharp.Core.IQueryCostProbe,LexiSharp.Core.IQuerySyntaxSupport,LexiSharp.Core.IScoreBoundSearchEngine,LexiSharp.Core.ITextSearchEngine
+T|LexiSharp.Ranking.RankedTextSearchEngine|class||LexiSharp.Core.IExplainableSearchEngine,LexiSharp.Core.IFacetedSearchEngine,LexiSharp.Core.IQueryCostProbe,LexiSharp.Core.IQuerySyntaxSupport,LexiSharp.Core.IScoreBoundSearchEngine,LexiSharp.Core.ISortedSearchEngine,LexiSharp.Core.ITextSearchEngine
 T|LexiSharp.Ranking.ReliabilityBin|class||System.IEquatable<LexiSharp.Ranking.ReliabilityBin>
 T|LexiSharp.Ranking.RetrievalMetrics|class||
 T|LexiSharp.Ranking.SaturatingQueryTermWeighter|class||LexiSharp.Core.IQueryTermWeighter

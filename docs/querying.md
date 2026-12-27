@@ -97,20 +97,30 @@ syntax with a positioned `FormatException`. A `MetadataFilter` list remains supp
 `SearchOptions.Filters`.
 
 For typed code, `FilterExpression.For<T>` translates a small lambda subset — `&&`, `||`, `!`,
-comparisons and `string.Contains` — into the same tree:
+comparisons, null checks, `string.Contains`, collection `Contains` and `Any` with an equality or
+`Contains` element predicate — into the same tree:
 
 ```csharp
 FilterExpression filter = FilterExpression.For<Product>(
-    p => p.Kind == "article" && p.Year >= 2023 && p.Title.Contains("machine"),
+    p => p.Kind == "article"
+        && p.Year >= 2023
+        && p.Title.Contains("machine")
+        && p.Tags.Any(tag => tag == "nlp" || tag.Contains("search"))
+        && p.Note == null,
     new Dictionary<string, string>
     {
         ["Kind"] = "kind",
         ["Year"] = "year",
         ["Title"] = "title",
+        ["Tags"] = "tags",
+        ["Note"] = "note",
     });
 ```
 
 Without the field-name map, property paths (`Kind`, `Address.City`) are used as field names.
+`== null` / `!= null` test field presence; collection membership reads the field as
+`FieldType.StringArray` with `|` as default delimiter, and an optional third argument
+(`arrayDelimiters`) maps a path or field name to another delimiter.
 
 ## Pagination
 
@@ -131,6 +141,32 @@ Two consequences worth knowing before wiring `Offset` to a request field:
 
 `LexiSharpIndex<T>.Search(query, options, cancellationToken)` stops the ranking when the token
 is cancelled; the mapped endpoint passes `RequestAborted` through it.
+
+## Sorting and search-after
+
+Set `SearchOptions.Sort` (an init property) to order matches by fields instead of relevance:
+
+```csharp
+var options = new SearchOptions
+{
+    Sort = [new SortField("year", SortDirection.Descending), new SortField("kind")],
+};
+
+var first = ((ISortedSearchEngine)engine).SearchSorted("machine", options with { Limit = 20 });
+
+if (first.NextCursor is not null)
+{
+    var second = ((ISortedSearchEngine)engine).SearchSorted(
+        "machine",
+        options with { Limit = 20, SearchAfter = first.NextCursor });
+}
+```
+
+Field values compare numerically when both sides parse as numbers (invariant culture) and
+ordinally otherwise; missing fields sort last regardless of direction, and ties break by ordinal
+document id. `Search` also honours `Sort` and `SearchAfter` (returning the page only), while
+`SearchSorted` adds `SearchPage.NextCursor`. The cursor requires `Sort`, a zero `Offset`, and must
+come from the same sort shape. Query gates, filters, facets and minimum score still apply.
 
 ## Phrase queries
 
@@ -547,6 +583,24 @@ passes the metadata filters, the phrase gates and the score thresholds — the w
 independently of `Offset`/`Limit`, which only cut `Results`. A document missing a field does
 not count for it (faceting reads `Fields` only, not `Category`), and fields no matching
 document carries are omitted from `Buckets`. Currently stock-engine only.
+
+### Facet value search
+
+To search within a facet's values (counted over the whole match set, ignoring paging):
+
+```csharp
+IReadOnlyList<FacetValue> values = ((IFacetedSearchEngine)engine).SearchFacetValues(
+    "machine",
+    "kind",
+    text: "art",
+    limit: 20,
+    sortBy: FacetSort.Alpha);
+```
+
+`FacetValueSearch.Match(values, text, limit, sortBy)` applies the same rules to counts already in
+hand. Matching normalizes case and accents, accepts whole-value prefixes, matches words by prefix,
+and allows `0`/`1`/`2` edits by input-word length (up to 4/5–8/9+ characters). The default order is
+`FacetSort.Alpha`; `FacetSort.Count` orders by document count then value.
 
 ### Numeric ranges and histograms
 

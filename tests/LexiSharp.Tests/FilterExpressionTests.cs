@@ -134,8 +134,89 @@ public class FilterExpressionTests
         Assert.Throws<NotSupportedException>(() => FilterExpression.For<Document>(
             d => d.Kind == "x",
             new Dictionary<string, string>()));
-        Assert.Throws<NotSupportedException>(() => FilterExpression.For<Document>(d => d.Title == null));
         Assert.Throws<NotSupportedException>(() => FilterExpression.For<Document>(d => d.Title == d.Kind));
+        Assert.Throws<NotSupportedException>(() => FilterExpression.For<Document>(d => d.Year.ToString().StartsWith("2")));
+    }
+
+    [Fact]
+    public void For_NullComparisons_TranslateToFieldExistence()
+    {
+        var fields = new Dictionary<string, string>
+        {
+            ["Title"] = "title",
+            ["Note"] = "note",
+        };
+        string? captured = null;
+        var present = new SearchDocument("p", "x", new Dictionary<string, string> { ["title"] = "" });
+        var absent = new SearchDocument("a", "x");
+
+        var titleNotNull = FilterExpression.For<Document>(d => d.Title != null, fields);
+        var noteIsNull = FilterExpression.For<Document>(d => d.Note == null, fields);
+        var capturedIsNull = FilterExpression.For<Document>(d => d.Note == captured, fields);
+        var reversed = FilterExpression.For<Document>(d => null != d.Title, fields);
+
+        Assert.True(titleNotNull.Matches(present));
+        Assert.False(titleNotNull.Matches(absent));
+        Assert.True(noteIsNull.Matches(present));
+        Assert.False(noteIsNull.Matches(new SearchDocument("n", "x", new Dictionary<string, string> { ["note"] = "" })));
+        Assert.True(capturedIsNull.Matches(present));
+        Assert.True(reversed.Matches(present));
+    }
+
+    [Fact]
+    public void For_CollectionContainsAndAny_MapToStringArrayFields()
+    {
+        var fields = new Dictionary<string, string>
+        {
+            ["Tags"] = "tags",
+        };
+        var document = new SearchDocument("d", "x", new Dictionary<string, string>
+        {
+            ["tags"] = "ml|deep-learning|nlp",
+        });
+        var absent = new SearchDocument("e", "x");
+
+        var contains = FilterExpression.For<Document>(d => d.Tags.Contains("ml"), fields);
+        var anyOr = FilterExpression.For<Document>(d => d.Tags.Any(tag => tag == "search" || tag == "nlp"), fields);
+        var anyContains = FilterExpression.For<Document>(d => d.Tags.Any(tag => tag.Contains("learn")), fields);
+        var none = FilterExpression.For<Document>(d => !d.Tags.Any(tag => tag == "vision"), fields);
+
+        Assert.True(contains.Matches(document));
+        Assert.False(contains.Matches(absent));
+        Assert.True(anyOr.Matches(document));
+        Assert.True(anyContains.Matches(document));
+        Assert.True(none.Matches(document));
+        Assert.False(FilterExpression.For<Document>(d => d.Tags.Contains("vision"), fields).Matches(document));
+    }
+
+    [Fact]
+    public void For_CollectionContains_UsesCustomDelimiterAndCapturedCollectionValue()
+    {
+        var fields = new Dictionary<string, string> { ["Tags"] = "tags" };
+        var delimiters = new Dictionary<string, char> { ["tags"] = ',' };
+        string wanted = "nlp";
+        var document = new SearchDocument("d", "x", new Dictionary<string, string> { ["tags"] = "ml,nlp" });
+
+        var expression = FilterExpression.For<Document>(
+            d => d.Tags.Contains(wanted),
+            fields,
+            delimiters);
+
+        Assert.True(expression.Matches(document));
+        Assert.False(expression.Matches(new SearchDocument("e", "x", new Dictionary<string, string> { ["tags"] = "ml|nlp" })));
+    }
+
+    [Fact]
+    public void For_RejectsUnsupportedAnyPredicates()
+    {
+        var fields = new Dictionary<string, string> { ["Tags"] = "tags" };
+
+        Assert.Throws<NotSupportedException>(() => FilterExpression.For<Document>(
+            d => d.Tags.Any(tag => tag == "a" && tag == "b"), fields));
+        Assert.Throws<NotSupportedException>(() => FilterExpression.For<Document>(
+            d => d.Tags.Any(tag => tag.StartsWith("a")), fields));
+        Assert.Throws<NotSupportedException>(() => FilterExpression.For<Document>(
+            d => d.Tags.Any(tag => tag == null), fields));
     }
 
     [Fact]
@@ -243,5 +324,9 @@ public class FilterExpressionTests
         public string Title { get; set; } = string.Empty;
 
         public bool Active { get; set; }
+
+        public string? Note { get; set; }
+
+        public string[] Tags { get; set; } = [];
     }
 }

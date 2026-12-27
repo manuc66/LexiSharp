@@ -87,6 +87,7 @@ are listed first.
 | `IScoreBoundScorer` | `ITextScorer` | Optional capability of an ITextScorer that can state a query's theoretical upper bound from corpus statistics alone, without scoring a document. | [guide](reference.md) |
 | `IScoreBoundSearchEngine` | `ITextSearchEngine` | Optional capability of an ITextSearchEngine that can report the theoretical upper bound of the ranking it would produce for a query. | [guide](reference.md) |
 | `IScoreExplainer` | `ITextScorer` | Optional capability of an ITextScorer that can justify its scores: it produces a ScoreExplanation decomposing the contribution of every matched query term. | [guide](reference.md) |
+| `ISortedSearchEngine` | `ITextSearchEngine` | Optional capability of an engine that can sort matches by fields and return a cursor for the next page. | [guide](reference.md) |
 | `ISparseEmbeddingProvider` | — | Contract for producing sparse text embeddings — e.g. SPLADE/SPLADE-v2, uniCOIL, or any learned sparse model. Sparse embeddings map vocabulary terms to weights,… | [guide](reference.md) |
 | `IStructureAwareSearchEngine` | `ITextSearchEngine` | Optional capability of an ITextSearchEngine that knows the hierarchical structure its documents live in — the « structure-aware retriever » seam. Flat retrieval… | [guide](reference.md) |
 | `ITemporalPriorSource` | — | Produces additive log-prior evidence for categories based on a temporal context. | [guide](reference.md) |
@@ -387,7 +388,9 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `EntityTriplet` | record | — | One fact of a knowledge graph: a subject and an object linked by a predicate — the subject-verb-object shape relation extraction produces (« acme » → « supplies… |
 | `ExtractedEntity` | record | — | A candidate entity extracted from text. |
 | `FacetBucket` | record | — | Value counts for one facet field. |
+| `FacetSort` | enum | — | Ordering of matched facet values. |
 | `FacetValue` | record | — | A distinct field value and how many counted documents carry it. |
+| `FacetValueSearch` | class | — | Searches the values of a facet: keeps the counted values matching what the user typed, matching after normalization (case, accents, ligatures), by whole-value… |
 | `FacetedSearchResult` | record | — | Ranked results plus one bucket per requested facet field. |
 | `FieldRange` | record | — | A range constraint over a structured document field, produced by the query syntax (year:[2020 TO 2024], year:&gt;=2020). |
 | `FieldScopedPhrase` | record | — | A double-quoted phrase restricted to a single field: title:"ssh tunnel" asks for the phrase at consecutive positions inside that field. |
@@ -462,10 +465,13 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `SearchCosts` | class | — | The per-query cost sheet a caller opts into: what the query was made of, and what each pipeline stage it went through processed and cost. |
 | `SearchDocument` | record | — | A single unit of text that can be indexed and searched. |
 | `SearchOptions` | record | — | Controls how a search is performed and how results are returned. |
+| `SearchPage` | record | — | One page of a sorted search and, when more matches remain, the cursor for the next page. |
 | `SearchResult` | record struct | — | A document ranked against a query. |
 | `SearchRoute` | record | — | A named route a RoutingSearchEngine can run: an engine plus optional metadata filters AND-ed onto the caller's own filters when this route is selected. |
 | `SearchTrace` | class | — | Collects a TraceStep per document per stage, so a ranking can be explained end to end: which engine scored a document, what each merger contributed, what the… |
 | `SignificanceTests` | class | — | Non-parametric significance tests for paired samples. |
+| `SortDirection` | enum | — | Direction of one SortField. |
+| `SortField` | record | — | One field to sort search matches by. Values compare numerically when both parse as numbers (invariant culture) and ordinally otherwise; a document missing the… |
 | `SourcedGraphFact` | record | — | A graph fact with its source document and optional validity window. |
 | `SourcedGraphResults` | record | — | Graph facts with provenance returned beside the unchanged search page. |
 | `SparseEmbeddingProviderExtensions` | class | — | Backwards-compatible call shape: embeds text as a Passage. |
@@ -667,7 +673,7 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `QueryFeedbackHistory` | class | `IDisposable` | A learned relevance feedback channel: it records which document a user chose for past queries, and uses those associations to boost matching documents in future… |
 | `QueryLikelihoodScorer` | class | `IScoreExplainer`, `ITermOverlapScorer`, `ITextScorer` | Query likelihood retrieval model with Jelinek-Mercer smoothing, a probabilistic language-model alternative to BM25. |
 | `QueryTermWeighting` | enum | — | How a scorer treats a term that occurs more than once in a query. |
-| `RankedTextSearchEngine` | class | `IExplainableSearchEngine`, `IFacetedSearchEngine`, `IQueryCostProbe`, `IQuerySyntaxSupport`, `IScoreBoundSearchEngine`, `ITextSearchEngine` | The stock search engine: delegates the corpus storage to an IReadOnlyTextIndex, delegates the relevance math to an ITextScorer, and takes care of query… |
+| `RankedTextSearchEngine` | class | `IExplainableSearchEngine`, `IFacetedSearchEngine`, `IQueryCostProbe`, `IQuerySyntaxSupport`, `IScoreBoundSearchEngine`, `ISortedSearchEngine`,… | The stock search engine: delegates the corpus storage to an IReadOnlyTextIndex, delegates the relevance math to an ITextScorer, and takes care of query… |
 | `ReliabilityBin` | record | — | Per-bin statistics for a reliability diagram. |
 | `RetrievalMetrics` | class | — | Standard top-k retrieval metrics over a ranked list of document ids, used to evaluate (and tune) ranking quality against a validation set. |
 | `RollingMrrAtK` | class | — | An incremental MRR contribution — the mean reciprocal rank over a sliding window of queries, bounded either by observation count or elapsed time. |

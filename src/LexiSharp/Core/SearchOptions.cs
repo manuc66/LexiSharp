@@ -163,6 +163,22 @@ public sealed record SearchOptions(
     internal Ranking.ScoreRounding ScoreRounding { get; init; } = Ranking.ScoreRounding.None;
 
     /// <summary>
+    /// Optional sort order over <see cref="SearchDocument.Fields"/>, instead of relevance order.
+    /// Empty or <c>null</c> keeps the normal score ordering. Default <c>null</c>.
+    /// </summary>
+    public IReadOnlyList<SortField>? Sort { get; init; }
+
+    /// <summary>
+    /// Opaque cursor from a previous <see cref="SearchPage.NextCursor"/>; returns only matches after
+    /// that key in <see cref="Sort"/> order. Requires <see cref="Sort"/> and a zero
+    /// <see cref="Offset"/>. Default <c>null</c>.
+    /// </summary>
+    public string? SearchAfter { get; init; }
+
+    /// <summary>Whether <see cref="Sort"/> has at least one field.</summary>
+    public bool HasSort => Sort is { Count: > 0 };
+
+    /// <summary>
     /// Optional boolean filter expression over <see cref="SearchDocument.Fields"/>, combined with
     /// <see cref="Filters"/> by AND. Default <c>null</c>.
     /// </summary>

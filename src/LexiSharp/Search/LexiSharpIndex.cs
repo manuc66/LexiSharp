@@ -476,6 +476,41 @@ public sealed class LexiSharpIndex<TDocument> : IDisposable
     }
 
     /// <summary>
+    /// Searches the values of one facet over the whole match set and keeps those matching
+    /// <paramref name="text"/>, in the requested order.
+    /// </summary>
+    /// <param name="query">Raw query text.</param>
+    /// <param name="field">Facet field to search.</param>
+    /// <param name="text">Text to match values against; null or empty keeps every value.</param>
+    /// <param name="limit">Maximum values returned; at least 1. Default <see cref="FacetValueSearch.DefaultLimit"/>.</param>
+    /// <param name="sortBy">Value or count ordering. Default <see cref="FacetSort.Alpha"/>.</param>
+    /// <param name="options">Optional per-search options.</param>
+    /// <returns>The matching facet values and counts.</returns>
+    public IReadOnlyList<FacetValue> SearchFacetValues(
+        string query,
+        string field,
+        string? text = null,
+        int limit = FacetValueSearch.DefaultLimit,
+        FacetSort sortBy = FacetSort.Alpha,
+        LexiSharpQueryOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        ArgumentException.ThrowIfNullOrWhiteSpace(field);
+
+        var effectiveQuery = Fuzzify(query);
+        var coreOptions = (options ?? LexiSharpQueryOptions.Default).ToCore()
+            with { FuzzyOnlyOutOfVocabulary = _fuzzyOnlyOutOfVocabulary };
+
+        if (coreOptions.IsEmpty)
+            return Array.Empty<FacetValue>();
+
+        var faceted = _baseEngine.SearchWithFacets(effectiveQuery, coreOptions, [field]);
+        return faceted.Buckets.Count == 0
+            ? Array.Empty<FacetValue>()
+            : FacetValueSearch.Match(faceted.Buckets[0].Values, text, limit, sortBy);
+    }
+
+    /// <summary>
     /// Same search as <see cref="Search(string, LexiSharpQueryOptions?)"/>, plus string-facet buckets and numeric ranges or
     /// histograms over the whole match set.
     /// </summary>
