@@ -221,8 +221,10 @@ internal static class FusionOptimizerCommand
 
                 for (int q = 0; q < cases.Count; q++)
                 {
+                    long started = Stopwatch.GetTimestamp();
                     string[] ids = MergeIds(normalized[q], config, normalizers, [1.0, weights[w]]);
-                    outcomes[q] = BuildOutcome(cases[q], ids);
+                    double latency = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                    outcomes[q] = BuildOutcome(cases[q], ids, latency);
                     pages[q] = outcomes[q].Retrieved;
                 }
 
@@ -311,7 +313,13 @@ internal static class FusionOptimizerCommand
             "A configuration beating the baseline has to survive both the interval and the multiple-comparison correction.");
         Console.WriteLine();
 
-        IReadOnlyDictionary<string, GateDecision> gate = PairedGate.Evaluate(rows);
+        double baseLatency = MeanLatency(ordered[0]);
+        var gate = rows.ToDictionary(
+            row => row.Name,
+            row => row.Name == BaselineName
+                ? PairedGate.Decide(row)
+                : PairedGate.DecideWithLatency(row, MeanLatency(ordered.First(result => result.Name == row.Name)), baseLatency),
+            StringComparer.Ordinal);
         string[] accepted = [.. gate.Where(pair => pair.Key != BaselineName && pair.Value == GateDecision.Accept).Select(pair => pair.Key)];
         string[] rejected = [.. gate.Where(pair => pair.Key != BaselineName && pair.Value == GateDecision.Reject).Select(pair => pair.Key)];
         Console.WriteLine(
@@ -319,6 +327,23 @@ internal static class FusionOptimizerCommand
             $"rejected [{string.Join(", ", rejected)}], rest inconclusive.");
 
         return 0;
+    }
+
+    private static double MeanLatency(ConfigResult result)
+    {
+        double total = 0;
+        int count = 0;
+
+        foreach (QueryOutcome outcome in result.Outcomes ?? [])
+        {
+            if (outcome.LatencyMilliseconds is { } latency)
+            {
+                total += latency;
+                count++;
+            }
+        }
+
+        return count == 0 ? 0 : total / count;
     }
 
     private static Dictionary<string, double>[][][] PrecomputeNormalized(List<QueryCase> cases, IScoreNormalizer[] normalizers)
@@ -454,14 +479,16 @@ internal static class FusionOptimizerCommand
 
         for (int q = 0; q < cases.Count; q++)
         {
+            long started = Stopwatch.GetTimestamp();
             IReadOnlyList<SearchResult> merged = merger.Merge(cases[q].PerEngine, cases[q].QueryText);
-            outcomes[q] = BuildOutcome(cases[q], merged.Select(hit => hit.DocumentId).ToArray());
+            double latency = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+            outcomes[q] = BuildOutcome(cases[q], merged.Select(hit => hit.DocumentId).ToArray(), latency);
         }
 
         return outcomes;
     }
 
-    private static QueryOutcome BuildOutcome(QueryCase query, IReadOnlyList<string> ids)
+    private static QueryOutcome BuildOutcome(QueryCase query, IReadOnlyList<string> ids, double? latencyMilliseconds = null)
     {
         string[] retrieved = ids.Take(MetricDepth.Cutoff).ToArray();
         int relevantRetrieved = 0;
@@ -476,7 +503,10 @@ internal static class FusionOptimizerCommand
             relevantRetrieved,
             query.Relevant.Count,
             RetrievalMetrics.RecallAtK(retrieved, query.Relevant, MetricDepth.Cutoff),
-            RetrievalMetrics.NdcgAtK(retrieved, query.Graded, MetricDepth.Cutoff, NdcgGain.Exponential));
+            RetrievalMetrics.NdcgAtK(retrieved, query.Graded, MetricDepth.Cutoff, NdcgGain.Exponential))
+        {
+            LatencyMilliseconds = latencyMilliseconds,
+        };
     }
 
     private static ConfigResult ToConfigResult(string name, IReadOnlyList<QueryOutcome> outcomes)

@@ -23,7 +23,11 @@ internal sealed record QueryOutcome(
     int RelevantRetrieved,
     int JudgedRelevant,
     double RecallAt10,
-    double NdcgAt10);
+    double NdcgAt10)
+{
+    /// <summary>Wall-clock merge time for this query in milliseconds, when the harness timed it.</summary>
+    public double? LatencyMilliseconds { get; init; }
+}
 
 /// <summary>
 /// A query's lexical relationship to the documents judged relevant to it, measured once and
