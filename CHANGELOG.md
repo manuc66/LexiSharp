@@ -2,6 +2,25 @@
 
 ### Added
 
+- **`LexiSharp.AspNetCore` `GET /context` endpoint: cited context packed under a character budget.**
+  `MapLexiSharpContext<TDocument>(pattern = "/context")` and the HTTP-agnostic
+  `LexiSharpContextEndpoint.Handle` rank with the index's configured pipeline, pack the best
+  passages with `ContextPacker` under `budget` (default 1200, max 100 000, optional `topK`
+  candidates, default 10, max 100), and return `{ query, context, budget, usedCharacters,
+  sources }`; `sources` carries `cite`, `documentId`, `sourceDocumentId`, `score` and optional
+  `start`/`length` from chunk provenance. Invalid input (blank `q`, out-of-range `budget`/`topK`,
+  query refused by the engine) returns `400` with `{ field, message }`; empty context is a
+  `200` with empty `context`/`sources`. Tests: `AspNetCoreContextEndpointTests`.
+- **`lexisharp mcp` `context` tool: cited context packed under a character budget.**
+  Runs the configured retrieval lane (lexical BM25, or hybrid/semantic with `--model`; optional
+  `mode` selects one lane) and packs the best hits with `ContextPacker` under `budget` (default
+  1200 characters, optional `top_k` candidates), returning numbered passages `[1]`, `[2]` with
+  source and chunk span provenance from `ChunkProvenance`, plus `used_chars`, `count` and a
+  `sources` list (`cite`, `id`, `source`, `score`, optional `start`/`length`) in
+  `structuredContent`. One MCP call replaces search + repeated fetch + manual budget trimming.
+  Tests: `McpServerTests` (`ContextPacksRankedPassagesUnderABudgetWithCitations`,
+  `ContextRendersSourceProvenanceForChunkedDocuments`, `ContextValidatesQueryBudgetTopKAndMode`,
+  `ContextReportsNoMatchesOrNothingFittingTheBudget`).
 - **Explicit per-query tokenizer/language (`SearchOptions.QueryTokenizer`).**
   `LanguageAwareTokenizer.TokenizerFor(language)` returns a configured branch (`fr`/default)
   without the detection heuristic, and `SearchOptions.QueryTokenizer` (init property outside the
@@ -35,6 +54,14 @@
   NFCorpus stays at 0.081–0.098 ms; protocol and synthetic third-corpus validation are in
   `docs/benchmarks.md`. Tests: `SparseQueryPlannerTests` and the expanded
   `SparseBlockMaxSearchEngineTests`.
+- **Paired statistical gate and per-query latency (`PairedGate`,
+  `BenchmarkQueryResult.LatencyMilliseconds`).** `bench/LexiSharp.Eval/PairedGate.cs` turns the
+  existing sign-flip/Holm-BH bootstrap rows into an explicit `Accept`/`Reject`/`Inconclusive`
+  decision, with a latency-ratio budget (`DecideWithLatency`, `ExceedsLatencyBudget`) and a
+  versioned JSON report (`ToJson`). `FusionOptimizerCommand` prints the gate decision for its OOF
+  configurations. `CorpusBenchmark` now records optional per-query wall-clock latency on
+  `BenchmarkQueryResult`. Tests: `PairedGateTests` (`Graph`/benchmark comparison suites stay
+  green).
 - **Additive sourced-fact/provenance surface for GraphRAG (`SourcedGraphFact`,
   `IProvenanceGraphBridge`, `SearchWithSourcedGraphFacts`).** A bridge can return facts with
   `SourceDocumentId` and optional `ValidFrom`/`ValidUntil`; `GraphAwareSearchEngine` filters them
