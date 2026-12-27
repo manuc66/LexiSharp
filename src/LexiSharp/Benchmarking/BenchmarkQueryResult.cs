@@ -56,6 +56,12 @@ public sealed record BenchmarkQueryResult(
     public TieAwareMetric? TieAwareNdcg { get; init; }
 
     /// <summary>
+    /// Wall-clock latency of this query's search in milliseconds when the harness measured it, or
+    /// <c>null</c> when the result came from a precomputed run file/evaluator that did not time it.
+    /// </summary>
+    public double? LatencyMilliseconds { get; init; }
+
+    /// <summary>
     /// Whether the query's scores separate the documents it returned, or <c>null</c> when the result
     /// was not produced by a harness that measures it.
     /// </summary>

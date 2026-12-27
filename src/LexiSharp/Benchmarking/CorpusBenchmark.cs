@@ -154,6 +154,7 @@ public static class CorpusBenchmark
             {
                 Discrimination = discrimination,
                 TieAwareNdcg = tieAware,
+                LatencyMilliseconds = stopwatch.Elapsed.TotalMilliseconds,
             });
         }
 
