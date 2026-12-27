@@ -45,6 +45,17 @@ public class PairedGateTests
     }
 
     [Fact]
+    public void LatencyRatioAndBudgetArePlainRatios()
+    {
+        Assert.Equal(1.2, PairedGate.LatencyRatio(12, 10), 9);
+        Assert.True(double.IsNaN(PairedGate.LatencyRatio(0, 10)));
+        Assert.True(PairedGate.ExceedsLatencyBudget(12, 10, 1.10));
+        Assert.False(PairedGate.ExceedsLatencyBudget(10.5, 10, 1.10));
+        Assert.False(PairedGate.ExceedsLatencyBudget(0, 10, 1.10));
+        Assert.Throws<ArgumentOutOfRangeException>(() => PairedGate.ExceedsLatencyBudget(12, 10, 0));
+    }
+
+    [Fact]
     public void InvalidAlphaIsRejected()
     {
         Assert.Throws<ArgumentOutOfRangeException>(() => PairedGate.Decide(Row(0.05, 0.01, 0.09, 0.01), alpha: 0));

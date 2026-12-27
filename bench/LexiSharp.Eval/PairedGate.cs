@@ -50,6 +50,29 @@ internal static class PairedGate
         return decisions;
     }
 
+    /// <summary>
+    /// Ratio of candidate to baseline mean latency, or <c>NaN</c> when either side is missing or
+    /// non-positive. Kept as a plain ratio (not a hypothesis test) because latency on a shared
+    /// host is not a stable distribution.
+    /// </summary>
+    public static double LatencyRatio(double candidateMeanMilliseconds, double baselineMeanMilliseconds) =>
+        candidateMeanMilliseconds > 0 && baselineMeanMilliseconds > 0
+            ? candidateMeanMilliseconds / baselineMeanMilliseconds
+            : double.NaN;
+
+    /// <summary>Whether a candidate exceeds the allowed latency ratio (missing latency passes).</summary>
+    public static bool ExceedsLatencyBudget(
+        double candidateMeanMilliseconds,
+        double baselineMeanMilliseconds,
+        double maxLatencyRatio = 1.10)
+    {
+        if (maxLatencyRatio <= 0)
+            throw new ArgumentOutOfRangeException(nameof(maxLatencyRatio), maxLatencyRatio, "Ratio must be positive.");
+
+        double ratio = LatencyRatio(candidateMeanMilliseconds, baselineMeanMilliseconds);
+        return !double.IsNaN(ratio) && ratio > maxLatencyRatio;
+    }
+
     public static string ToJson(
         IReadOnlyList<BootstrapRow> rows,
         double alpha = 0.05,
