@@ -670,6 +670,8 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `CalibrationMethod` | enum | — | The calibration method used by CalibratedScoreConfidence. |
 | `CalibrationMetrics` | class | — | Calibration metrics for a classifier or scorer whose outputs are interpreted as probabilities: Expected Calibration Error (ECE), Maximum Calibration Error (MCE)… |
 | `CalibrationReport` | record | — | Result of a Evaluate call. |
+| `DecayingMrrAtK` | class | — | An exponentially weighted mean reciprocal rank over a stream of queries, with weights from a RecencyPolicy. |
+| `DecayingNdcgAtK` | class | — | An exponentially weighted nDCG@k over a stream of queries, with weights from a RecencyPolicy. |
 | `DocumentLengthRatioScorer` | class | `ITextScorer` | A document's length relative to the corpus average: \|D\| / avgdl, where both figures come from the index. One for an average document, above one for a long… |
 | `FeedbackAwareTextSearchEngine` | class | `IQueryCostProbe`, `ITextSearchEngine` | A decorator engine that augments a primary search engine with a learned query → document feedback channel — one history for every search. |
 | `FeedbackAwareTextSearchEngine<TPayload>` | class | `IContextualSearchEngine`, `IQueryCostProbe`, `ITextSearchEngine` | A decorator engine that augments a primary search engine with a learned query → document feedback channel, choosing the history per search from the caller's… |

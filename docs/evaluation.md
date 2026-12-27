@@ -1014,6 +1014,30 @@ double ndcg = recent.Value;
 `RollingRankingMetricsTests` covers the naive-tail equivalence, the time boundary, signed
 streaming behaviour, reset, concurrency and the empty-relevance rule.
 
+For a recency-weighted mean without a fixed window, `DecayingNdcgAtK` and `DecayingMrrAtK` take a
+`RecencyPolicy` and weight each observation by
+`policy.Weight(now, at) = 2^(-(now - at) / halfLife)`:
+
+```csharp
+using LexiSharp.Adaptive;
+using LexiSharp.Ranking;
+
+var recent = new DecayingNdcgAtK(
+    k: 10,
+    new RecencyPolicy(halfLife: TimeSpan.FromDays(30), maxAge: TimeSpan.FromDays(365)));
+
+recent.Observe(rankedIds, relevantIds, observedAt);
+double weightedNdcg = recent.Value;
+```
+
+This is an exponentially weighted **mean**, not a count or a rate: a single old query still reads
+its own score, while newer queries progressively outweigh it as the old weight decays. With a
+finite `MaxAge`, observations older than the maximum age are dropped on `Observe` or
+`ValueAt(now)`; `ValueAt` advances the checkpoint and returns the weighted mean there. The state is
+O(1) when `MaxAge` is infinite and keeps only observations still inside `MaxAge` otherwise.
+`DecayingRankingMetricsTests` checks weighted means against naive recomputation, expiry boundaries,
+reset, invalid arguments and concurrent access.
+
 **nDCG has two conventions and only one of them is the published one.** `NdcgAtK` defaults to
 exponential gains (`2^rel − 1`); the standard evaluation tool, and therefore the published BM25
 figures, set the gain to the relevance level itself. They agree on binary relevance and

@@ -2,6 +2,15 @@
 
 ### Added
 
+- **Exponentially weighted retrieval metrics (`DecayingNdcgAtK`, `DecayingMrrAtK`).** The rolling
+  nDCG@k and MRR accumulators gain a `RecencyPolicy`-weighted variant: each query contributes
+  `2^(-(now - at) / halfLife)` (via `RecencyPolicy.Weight`), `Value` is the weighted mean, and
+  `ValueAt(now)` advances the checkpoint and drops observations beyond `MaxAge`. The state is O(1)
+  when `MaxAge` is infinite and retains only observations inside `MaxAge` otherwise; instants are
+  explicit and non-decreasing and access is thread-safe. This is a weighted mean, not a decayed
+  rate: a lone old query keeps its own score until newer evidence outweighs it or `MaxAge` drops
+  it. Tests: `tests/LexiSharp.Tests/DecayingRankingMetricsTests.cs`; guide in `docs/evaluation.md`.
+
 - **HTTP facet-value search, boundary mutation scopes and AOT isolation guard.**
   `MapLexiSharpJsonFacetValues<TDocument>()` maps `POST /search/facet-values` with
   `LexiSharpJsonFacetValuesRequest` / `LexiSharpJsonFacetValuesResponse` and
