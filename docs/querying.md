@@ -77,21 +77,40 @@ parameterized predicate over the `fields jsonb` column. ParadeDB's custom planne
 predicate shapes next to its BM25 operator, so it filters in C# over the whole match set instead
 (same semantics, no pushdown).
 
-### Filter strings
+### Filter strings and expressions
 
-`FilterString.Parse` builds the same `MetadataFilter` list from a compact expression, with
-positioned errors for bad syntax:
+`FilterExpression` is a boolean tree over `SearchDocument.Fields`: comparisons, field ranges and
+`AND` / `OR` / `NOT`. Assign it to `SearchOptions.Filter`; it is combined with `Filters` by AND:
 
 ```csharp
-IReadOnlyList<MetadataFilter> filters = FilterString.Parse(
-    "kind = \"article\" AND year >= 2023 AND title CONTAINS \"machine\"");
+FilterExpression filter = FilterString.Parse(
+    "kind = \"article\" AND (year >= 2023 OR draft != \"true\")");
 
-var results = engine.Search("ranking", new SearchOptions(Filters: filters));
+var results = engine.Search("ranking", new SearchOptions { Filter = filter });
 ```
 
-Conditions are joined by `AND`; operators are `=`, `!=`, `>`, `>=`, `<`, `<=` and `CONTAINS`
-(case-insensitive). Values may be unquoted words or single/double quoted strings with backslash
-escapes. `FilterString.Print` writes the canonical form back.
+`FilterString.Parse` accepts conditions joined by `AND`, `OR` and `NOT`, with parentheses;
+precedence is `NOT`, then `AND`, then `OR`. Operators are `=`, `!=`, `>`, `>=`, `<`, `<=`,
+`CONTAINS` and `field EXISTS`. Values may be unquoted words or single/double quoted strings with
+backslash escapes; `FilterString.Print` writes a deterministic canonical form and rejects invalid
+syntax with a positioned `FormatException`. A `MetadataFilter` list remains supported through
+`SearchOptions.Filters`.
+
+For typed code, `FilterExpression.For<T>` translates a small lambda subset — `&&`, `||`, `!`,
+comparisons and `string.Contains` — into the same tree:
+
+```csharp
+FilterExpression filter = FilterExpression.For<Product>(
+    p => p.Kind == "article" && p.Year >= 2023 && p.Title.Contains("machine"),
+    new Dictionary<string, string>
+    {
+        ["Kind"] = "kind",
+        ["Year"] = "year",
+        ["Title"] = "title",
+    });
+```
+
+Without the field-name map, property paths (`Kind`, `Address.City`) are used as field names.
 
 ## Pagination
 

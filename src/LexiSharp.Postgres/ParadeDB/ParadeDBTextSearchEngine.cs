@@ -221,7 +221,7 @@ public sealed class ParadeDBTextSearchEngine : ITextSearchEngine, IDisposable, I
         // the BM25 operator. Metadata filters therefore stay in C#, but the ordered scan remains
         // bounded: a filtered query may inspect at most MaxRowsPerQuery rows, and stops as soon as
         // the requested page is full.
-        bool filterInMemory = options.Filters is { Count: > 0 };
+        bool filterInMemory = options.HasFilters;
         const string limitClause = "LIMIT @limit;";
 
         var segments = QueryParser.SplitRaw(query);
@@ -315,16 +315,16 @@ public sealed class ParadeDBTextSearchEngine : ITextSearchEngine, IDisposable, I
         // place decides how the option is honoured on SQL.
         var filters = options.Filters;
 
-        if (filters is null || filters.Count == 0)
-            return true;
-
-        for (int i = 0; i < filters.Count; i++)
+        if (filters is not null)
         {
-            if (!filters[i].Matches(document))
-                return false;
+            for (int i = 0; i < filters.Count; i++)
+            {
+                if (!filters[i].Matches(document))
+                    return false;
+            }
         }
 
-        return true;
+        return options.Filter is null || options.Filter.Matches(document);
     }
 
     /// <summary>Releases the underlying Npgsql data source.</summary>
@@ -336,7 +336,7 @@ public sealed class ParadeDBTextSearchEngine : ITextSearchEngine, IDisposable, I
     {
         ArgumentNullException.ThrowIfNull(options);
 
-        return options.Filters is { Count: > 0 }
+        return options.HasFilters
             ? PostgresDocumentExclusion.MaxRowsPerQuery
             : PostgresDocumentExclusion.FetchLimit(options);
     }

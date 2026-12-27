@@ -933,7 +933,7 @@ public sealed class PostgresVectorSearchEngine : ITextSearchEngine, IDetailedSea
         var contributions = new Dictionary<string, Dictionary<string, double>>(StringComparer.Ordinal);
         var bestScores = new Dictionary<string, double>(StringComparer.Ordinal);
         var documents = new Dictionary<string, SearchDocument>(StringComparer.Ordinal);
-        var filters = PostgresMetadataFilterSql.Build(options.Filters);
+        var filters = PostgresMetadataFilterSql.Build(options);
 
         for (int i = 0; i < columns.Count; i++)
         {

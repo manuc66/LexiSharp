@@ -4,71 +4,61 @@ using System.Text;
 namespace LexiSharp.Core;
 
 /// <summary>
-/// Parses a compact filter string into AND-ed <see cref="MetadataFilter"/> predicates:
-/// <c>kind = "article" AND year &gt;= 2023 AND tag CONTAINS "nlp"</c>.
+/// Parses and prints filter expressions over <see cref="SearchDocument.Fields"/>:
+/// <c>kind = "article" AND (year &gt;= 2023 OR draft != true)</c>.
 /// </summary>
 /// <remarks>
 /// <para>
-/// Operators are <c>=</c>, <c>!=</c>, <c>&gt;</c>, <c>&gt;=</c>, <c>&lt;</c>, <c>&lt;=</c> and the
-/// case-insensitive keyword <c>CONTAINS</c>. Conditions are joined by the case-insensitive keyword
-/// <c>AND</c>; there is no OR or NOT grouping, because <see cref="SearchOptions.Filters"/> is an
-/// AND-composed list. Field names are unquoted words; values are either unquoted words (no spaces)
-/// or single/double quoted strings with backslash escapes.
+/// Conditions are joined with case-insensitive <c>AND</c>, <c>OR</c> and <c>NOT</c>, with
+/// parentheses and the usual precedence (<c>NOT</c> binds tighter than <c>AND</c>, which binds
+/// tighter than <c>OR</c>). Operators are <c>=</c>, <c>!=</c>, <c>&gt;</c>, <c>&gt;=</c>,
+/// <c>&lt;</c>, <c>&lt;=</c> and the keyword <c>CONTAINS</c>; <c>field EXISTS</c> tests for a
+/// present field. Field names are unquoted words (or quoted strings); values are unquoted words or
+/// single/double quoted strings with backslash escapes.
 /// </para>
 /// <para>
-/// The returned list preserves condition order and can be assigned to
-/// <see cref="SearchOptions.Filters"/>. Invalid syntax throws <see cref="FormatException"/> with the
-/// character position in the message.
+/// <see cref="Parse"/> returns a <see cref="FilterExpression"/> and rejects invalid syntax with a
+/// <see cref="FormatException"/> that names the character position.
+/// <see cref="Print(FilterExpression)"/> writes a deterministic canonical form that parses back to
+/// the same tree.
 /// </para>
 /// </remarks>
 public static class FilterString
 {
-    /// <summary>Parses a filter string. An empty or whitespace input returns an empty list.</summary>
-    /// <param name="filter">The filter expression.</param>
-    /// <returns>The parsed filters, in reading order.</returns>
+    private const int MaxDepth = 64;
+    private const int MaxConditions = 512;
+
+    /// <summary>Parses a filter expression.</summary>
+    /// <param name="filter">The filter text; empty input represents <see cref="FilterExpression.MatchAll"/>.</param>
+    /// <returns>The parsed expression.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="filter"/> is null.</exception>
     /// <exception cref="FormatException">The filter text is not valid.</exception>
-    public static IReadOnlyList<MetadataFilter> Parse(string filter)
+    public static FilterExpression Parse(string filter)
     {
         ArgumentNullException.ThrowIfNull(filter);
 
-        var filters = new List<MetadataFilter>();
-        int i = SkipWhitespace(filter, 0);
-
-        if (i >= filter.Length)
-            return Array.Empty<MetadataFilter>();
-
-        while (true)
-        {
-            string field = ReadField(filter, ref i);
-
-            i = SkipWhitespace(filter, i);
-            MetadataFilterOperator @operator = ReadOperator(filter, ref i);
-
-            i = SkipWhitespace(filter, i);
-            string value = ReadValue(filter, ref i);
-            filters.Add(new MetadataFilter(field, @operator, value));
-
-            i = SkipWhitespace(filter, i);
-
-            if (i >= filter.Length)
-                break;
-
-            if (!ReadKeyword(filter, ref i, "AND"))
-                throw Error(filter, i, "expected AND between conditions");
-
-            i = SkipWhitespace(filter, i);
-
-            if (i >= filter.Length)
-                throw Error(filter, i, "expected a condition after AND");
-        }
-
-        return filters;
+        var parser = new Parser(filter);
+        FilterExpression expression = parser.ParseExpression();
+        parser.EnsureEnd();
+        return expression;
     }
 
-    /// <summary>Writes filters in the canonical filter-string form.</summary>
+    /// <summary>Writes a filter expression in its canonical filter-string form.</summary>
+    /// <param name="expression">The expression to write.</param>
+    /// <returns>The canonical text; <c>TRUE</c> for a match-all expression.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="expression"/> is null.</exception>
+    public static string Print(FilterExpression expression)
+    {
+        ArgumentNullException.ThrowIfNull(expression);
+
+        var builder = new StringBuilder();
+        WriteNode(builder, expression.Root, parentPrecedence: 0);
+        return builder.ToString();
+    }
+
+    /// <summary>Writes a list of filters in the canonical filter-string form.</summary>
     /// <param name="filters">The filters to write.</param>
-    /// <returns>The canonical filter string; empty when there are no filters.</returns>
+    /// <returns>The canonical text; empty for an empty list.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="filters"/> is null.</exception>
     public static string Print(IReadOnlyList<MetadataFilter> filters)
     {
@@ -77,22 +67,143 @@ public static class FilterString
         if (filters.Count == 0)
             return string.Empty;
 
-        var builder = new StringBuilder();
+        var expressions = new FilterExpression[filters.Count];
 
         for (int i = 0; i < filters.Count; i++)
-        {
-            if (i > 0)
-                builder.Append(" AND ");
+            expressions[i] = FilterExpression.Compare(filters[i]);
 
-            MetadataFilter filter = filters[i];
-            builder.Append(filter.Field);
-            builder.Append(' ');
-            builder.Append(OperatorText(filter.Operator));
-            builder.Append(' ');
-            AppendQuoted(builder, filter.Value);
+        return Print(FilterExpression.And(expressions));
+    }
+
+    private static void WriteNode(StringBuilder builder, FilterNode node, int parentPrecedence)
+    {
+        int precedence = Precedence(node);
+        bool wrap = precedence < parentPrecedence;
+
+        if (wrap)
+            builder.Append('(');
+
+        switch (node)
+        {
+            case AllFilterNode:
+                builder.Append("TRUE");
+                break;
+
+            case NoneFilterNode:
+                builder.Append("FALSE");
+                break;
+
+            case ComparisonFilterNode comparison:
+                WriteComparison(builder, comparison.Filter);
+                break;
+
+            case RangeFilterNode range:
+                WriteRange(builder, range.Range);
+                break;
+
+            case NotFilterNode not:
+                builder.Append("NOT ");
+                WriteNode(builder, not.Operand, parentPrecedence: 3);
+                break;
+
+            case AndFilterNode and:
+                WriteOperands(builder, and.Operands, " AND ", parentPrecedence: 2);
+                break;
+
+            case OrFilterNode or:
+                WriteOperands(builder, or.Operands, " OR ", parentPrecedence: 1);
+                break;
+
+            default:
+                throw new InvalidOperationException($"Unknown filter node {node.GetType().Name}.");
         }
 
-        return builder.ToString();
+        if (wrap)
+            builder.Append(')');
+    }
+
+    private static void WriteOperands(StringBuilder builder, IReadOnlyList<FilterNode> operands, string separator, int parentPrecedence)
+    {
+        for (int i = 0; i < operands.Count; i++)
+        {
+            if (i > 0)
+                builder.Append(separator);
+
+            WriteNode(builder, operands[i], parentPrecedence);
+        }
+    }
+
+    private static int Precedence(FilterNode node) => node switch
+    {
+        OrFilterNode => 1,
+        AndFilterNode => 2,
+        NotFilterNode => 3,
+        _ => 4,
+    };
+
+    private static void WriteComparison(StringBuilder builder, MetadataFilter filter)
+    {
+        WriteField(builder, filter.Field);
+        builder.Append(' ');
+        builder.Append(OperatorText(filter.Operator));
+        builder.Append(' ');
+        AppendQuoted(builder, filter.Value);
+    }
+
+    private static void WriteRange(StringBuilder builder, FieldRange range)
+    {
+        if (range.Lower is null && range.Upper is null)
+        {
+            WriteField(builder, range.Field);
+            builder.Append(" EXISTS");
+            return;
+        }
+
+        if (range.Lower is not null && range.Upper is not null)
+        {
+            builder.Append('(');
+            WriteBound(builder, range.Field, range.IncludeLower ? ">=" : ">", range.Lower);
+            builder.Append(" AND ");
+            WriteBound(builder, range.Field, range.IncludeUpper ? "<=" : "<", range.Upper);
+            builder.Append(')');
+            return;
+        }
+
+        if (range.Lower is not null)
+            WriteBound(builder, range.Field, range.IncludeLower ? ">=" : ">", range.Lower);
+        else
+            WriteBound(builder, range.Field, range.IncludeUpper ? "<=" : "<", range.Upper!);
+    }
+
+    private static void WriteBound(StringBuilder builder, string field, string op, string value)
+    {
+        WriteField(builder, field);
+        builder.Append(' ');
+        builder.Append(op);
+        builder.Append(' ');
+        AppendQuoted(builder, value);
+    }
+
+    private static void WriteField(StringBuilder builder, string field)
+    {
+        if (field.Length > 0 && IsBareWord(field))
+        {
+            builder.Append(field);
+            return;
+        }
+
+        AppendQuoted(builder, field);
+    }
+
+    private static bool IsBareWord(string text)
+    {
+        foreach (char c in text)
+        {
+            if (char.IsWhiteSpace(c) || c is '=' or '!' or '<' or '>' or '(' or ')' or '"' or '\'')
+                return false;
+        }
+
+        return true;
     }
 
     private static string OperatorText(MetadataFilterOperator @operator) => @operator switch
@@ -139,155 +250,265 @@ public static class FilterString
         builder.Append('"');
     }
 
-    private static string ReadField(string text, ref int index)
+    private sealed class Parser
     {
-        if (index < text.Length && text[index] is '"' or '\'')
-            return ReadQuoted(text, ref index);
+        private readonly string _text;
+        private int _index;
+        private int _conditions;
 
-        int start = index;
+        public Parser(string text) => _text = text;
 
-        while (index < text.Length && !char.IsWhiteSpace(text[index]) && text[index] is not ('=' or '!' or '<' or '>' or '(' or ')'))
-            index++;
-
-        if (index == start)
-            throw Error(text, index, "expected a field name");
-
-        return text[start..index];
-    }
-
-    private static MetadataFilterOperator ReadOperator(string text, ref int index)
-    {
-        if (index >= text.Length)
-            throw Error(text, index, "expected an operator");
-
-        char c = text[index];
-
-        if (c == '>' && index + 1 < text.Length && text[index + 1] == '=')
+        public FilterExpression ParseExpression()
         {
-            index += 2;
-            return MetadataFilterOperator.GreaterThanOrEqual;
+            SkipWhitespace();
+
+            if (_index >= _text.Length)
+                return FilterExpression.MatchAll;
+
+            return ParseOr(0);
         }
 
-        if (c == '<' && index + 1 < text.Length && text[index + 1] == '=')
+        public void EnsureEnd()
         {
-            index += 2;
-            return MetadataFilterOperator.LessThanOrEqual;
+            SkipWhitespace();
+
+            if (_index < _text.Length)
+                throw Error("unexpected trailing text");
         }
 
-        if (c == '!' && index + 1 < text.Length && text[index + 1] == '=')
+        private FilterExpression ParseOr(int depth)
         {
-            index += 2;
-            return MetadataFilterOperator.NotEqual;
+            CheckDepth(depth);
+            FilterExpression left = ParseAnd(depth + 1);
+
+            while (MatchKeyword("OR"))
+                left = FilterExpression.Or(left, ParseAnd(depth + 1));
+
+            return left;
         }
 
-        if (c == '=')
+        private FilterExpression ParseAnd(int depth)
         {
-            index++;
-            return MetadataFilterOperator.Equal;
+            FilterExpression left = ParseUnary(depth + 1);
+
+            while (MatchKeyword("AND"))
+                left = FilterExpression.And(left, ParseUnary(depth + 1));
+
+            return left;
         }
 
-        if (c == '>')
+        private FilterExpression ParseUnary(int depth)
         {
-            index++;
-            return MetadataFilterOperator.GreaterThan;
-        }
+            CheckDepth(depth);
+            SkipWhitespace();
 
-        if (c == '<')
-        {
-            index++;
-            return MetadataFilterOperator.LessThan;
-        }
+            if (MatchKeyword("NOT"))
+                return FilterExpression.Not(ParseUnary(depth + 1));
 
-        int start = index;
-
-        if (ReadKeyword(text, ref index, "CONTAINS"))
-            return MetadataFilterOperator.Contains;
-
-        index = start;
-        throw Error(text, index, "expected =, !=, >, >=, <, <= or CONTAINS");
-    }
-
-    private static string ReadValue(string text, ref int index)
-    {
-        if (index >= text.Length)
-            throw Error(text, index, "expected a value");
-
-        if (text[index] is '"' or '\'')
-            return ReadQuoted(text, ref index);
-
-        int start = index;
-
-        while (index < text.Length && !char.IsWhiteSpace(text[index]) && text[index] != ')')
-            index++;
-
-        if (index == start)
-            throw Error(text, index, "expected a value");
-
-        return text[start..index];
-    }
-
-    private static string ReadQuoted(string text, ref int index)
-    {
-        char quote = text[index++];
-        var builder = new StringBuilder();
-
-        while (index < text.Length)
-        {
-            char c = text[index++];
-
-            if (c == quote)
-                return builder.ToString();
-
-            if (c != '\\')
+            if (_index < _text.Length && _text[_index] == '(')
             {
-                builder.Append(c);
-                continue;
+                _index++;
+                FilterExpression inner = ParseOr(depth + 1);
+                SkipWhitespace();
+
+                if (_index >= _text.Length || _text[_index] != ')')
+                    throw Error("expected ')'");
+
+                _index++;
+                return inner;
             }
 
-            if (index >= text.Length)
-                throw Error(text, index, "unterminated escape sequence");
+            if (MatchKeyword("TRUE"))
+                return FilterExpression.MatchAll;
 
-            char escaped = text[index++];
-            builder.Append(escaped switch
-            {
-                'n' => '\n',
-                'r' => '\r',
-                't' => '\t',
-                '\\' => '\\',
-                '"' => '"',
-                '\'' => '\'',
-                _ => escaped,
-            });
+            if (MatchKeyword("FALSE"))
+                return FilterExpression.MatchNone;
+
+            return ParseComparison();
         }
 
-        throw Error(text, index, "unterminated quoted string");
-    }
-
-    private static bool ReadKeyword(string text, ref int index, string keyword)
-    {
-        if (index + keyword.Length > text.Length ||
-            !text.AsSpan(index, keyword.Length).Equals(keyword.AsSpan(), StringComparison.OrdinalIgnoreCase))
+        private FilterExpression ParseComparison()
         {
-            return false;
+            SkipWhitespace();
+            string field = ReadField();
+            SkipWhitespace();
+
+            if (MatchKeyword("EXISTS"))
+                return FilterExpression.Range(new FieldRange(field, null, null));
+
+            MetadataFilterOperator @operator = ReadOperator();
+            SkipWhitespace();
+            string value = ReadValue();
+
+            if (++_conditions > MaxConditions)
+                throw Error("too many conditions in one filter");
+
+            return FilterExpression.Compare(field, @operator, value);
         }
 
-        int after = index + keyword.Length;
+        private string ReadField()
+        {
+            if (_index >= _text.Length)
+                throw Error("expected a field name");
 
-        if (after < text.Length && (char.IsLetterOrDigit(text[after]) || text[after] == '_'))
-            return false;
+            if (_text[_index] is '"' or '\'')
+                return ReadQuoted();
 
-        index = after;
-        return true;
+            int start = _index;
+
+            while (_index < _text.Length &&
+                   !char.IsWhiteSpace(_text[_index]) &&
+                   _text[_index] is not ('=' or '!' or '<' or '>' or '(' or ')'))
+            {
+                _index++;
+            }
+
+            if (_index == start)
+                throw Error("expected a field name");
+
+            return _text[start.._index];
+        }
+
+        private MetadataFilterOperator ReadOperator()
+        {
+            if (_index >= _text.Length)
+                throw Error("expected an operator");
+
+            char c = _text[_index];
+
+            if (c == '>' && _index + 1 < _text.Length && _text[_index + 1] == '=')
+            {
+                _index += 2;
+                return MetadataFilterOperator.GreaterThanOrEqual;
+            }
+
+            if (c == '<' && _index + 1 < _text.Length && _text[_index + 1] == '=')
+            {
+                _index += 2;
+                return MetadataFilterOperator.LessThanOrEqual;
+            }
+
+            if (c == '!' && _index + 1 < _text.Length && _text[_index + 1] == '=')
+            {
+                _index += 2;
+                return MetadataFilterOperator.NotEqual;
+            }
+
+            if (c == '=')
+            {
+                _index++;
+                return MetadataFilterOperator.Equal;
+            }
+
+            if (c == '>')
+            {
+                _index++;
+                return MetadataFilterOperator.GreaterThan;
+            }
+
+            if (c == '<')
+            {
+                _index++;
+                return MetadataFilterOperator.LessThan;
+            }
+
+            if (MatchKeyword("CONTAINS"))
+                return MetadataFilterOperator.Contains;
+
+            throw Error("expected =, !=, >, >=, <, <=, CONTAINS or EXISTS");
+        }
+
+        private string ReadValue()
+        {
+            if (_index >= _text.Length)
+                throw Error("expected a value");
+
+            if (_text[_index] is '"' or '\'')
+                return ReadQuoted();
+
+            int start = _index;
+
+            while (_index < _text.Length && !char.IsWhiteSpace(_text[_index]) && _text[_index] != ')')
+                _index++;
+
+            if (_index == start)
+                throw Error("expected a value");
+
+            return _text[start.._index];
+        }
+
+        private string ReadQuoted()
+        {
+            char quote = _text[_index++];
+            var builder = new StringBuilder();
+
+            while (_index < _text.Length)
+            {
+                char c = _text[_index++];
+
+                if (c == quote)
+                    return builder.ToString();
+
+                if (c != '\\')
+                {
+                    builder.Append(c);
+                    continue;
+                }
+
+                if (_index >= _text.Length)
+                    throw Error("unterminated escape sequence");
+
+                char escaped = _text[_index++];
+                builder.Append(escaped switch
+                {
+                    'n' => '\n',
+                    'r' => '\r',
+                    't' => '\t',
+                    '\\' => '\\',
+                    '"' => '"',
+                    '\'' => '\'',
+                    _ => escaped,
+                });
+            }
+
+            throw Error("unterminated quoted string");
+        }
+
+        private bool MatchKeyword(string keyword)
+        {
+            int start = _index;
+
+            while (start < _text.Length && char.IsWhiteSpace(_text[start]))
+                start++;
+
+            if (start + keyword.Length > _text.Length ||
+                !_text.AsSpan(start, keyword.Length).Equals(keyword.AsSpan(), StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            int after = start + keyword.Length;
+
+            if (after < _text.Length && (char.IsLetterOrDigit(_text[after]) || _text[after] == '_'))
+                return false;
+
+            _index = after;
+            return true;
+        }
+
+        private void SkipWhitespace()
+        {
+            while (_index < _text.Length && char.IsWhiteSpace(_text[_index]))
+                _index++;
+        }
+
+        private void CheckDepth(int depth)
+        {
+            if (depth > MaxDepth)
+                throw Error("filter expression is nested too deeply");
+        }
+
+        private FormatException Error(string detail) =>
+            new($"Invalid filter at position {_index.ToString(CultureInfo.InvariantCulture)}: {detail}.");
     }
-
-    private static int SkipWhitespace(string text, int index)
-    {
-        while (index < text.Length && char.IsWhiteSpace(text[index]))
-            index++;
-
-        return index;
-    }
-
-    private static FormatException Error(string text, int position, string detail) =>
-        new($"Invalid filter at position {position.ToString(CultureInfo.InvariantCulture)}: {detail}.");
 }

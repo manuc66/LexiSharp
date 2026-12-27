@@ -5,44 +5,64 @@ namespace LexiSharp.Tests;
 
 public class FilterStringTests
 {
+    private static SearchDocument Article() => new(
+        "a1",
+        "machine learning",
+        new Dictionary<string, string>
+        {
+            ["kind"] = "article",
+            ["year"] = "2023",
+            ["title"] = "machine learning",
+            ["draft"] = "false",
+        });
+
     [Fact]
-    public void Parse_ReadsComparisonsAndConjunctions()
+    public void Parse_EvaluatesComparisonsAndConjunctions()
     {
-        var filters = FilterString.Parse(
+        var expression = FilterString.Parse(
             "kind = \"article\" AND year >= 2023 AND title CONTAINS \"machine learning\" AND draft != true");
 
-        Assert.Equal(4, filters.Count);
-        Assert.Equal(new MetadataFilter("kind", MetadataFilterOperator.Equal, "article"), filters[0]);
-        Assert.Equal(new MetadataFilter("year", MetadataFilterOperator.GreaterThanOrEqual, "2023"), filters[1]);
-        Assert.Equal(new MetadataFilter("title", MetadataFilterOperator.Contains, "machine learning"), filters[2]);
-        Assert.Equal(new MetadataFilter("draft", MetadataFilterOperator.NotEqual, "true"), filters[3]);
+        Assert.True(expression.Matches(Article()));
+        Assert.False(FilterString.Parse("kind = \"talk\"").Matches(Article()));
+    }
+
+    [Fact]
+    public void Parse_SupportsOrNotAndParentheses()
+    {
+        var expression = FilterString.Parse(
+            "(kind = article OR kind = talk) AND NOT year < 2023");
+
+        Assert.True(expression.Matches(Article()));
+        Assert.False(FilterString.Parse("NOT kind = article").Matches(Article()));
+        Assert.True(FilterString.Parse("NOT missing = value").Matches(Article()));
+        Assert.True(FilterString.Parse("kind = talk OR year = 2023").Matches(Article()));
+        Assert.False(FilterString.Parse("kind = talk AND year = 2023").Matches(Article()));
     }
 
     [Fact]
     public void Parse_UnquotedValuesAndCaseInsensitiveKeywords()
     {
-        var filters = FilterString.Parse("year>2020 and kind=article and score<=9.5");
-
-        Assert.Equal(3, filters.Count);
-        Assert.Equal(MetadataFilterOperator.GreaterThan, filters[0].Operator);
-        Assert.Equal(MetadataFilterOperator.Equal, filters[1].Operator);
-        Assert.Equal(MetadataFilterOperator.LessThanOrEqual, filters[2].Operator);
+        Assert.True(FilterString.Parse("year>2020 and kind=article").Matches(Article()));
+        Assert.True(FilterString.Parse("title contains machine").Matches(Article()));
+        Assert.True(FilterString.Parse("kind != talk").Matches(Article()));
+        Assert.True(FilterString.Parse("year EXISTS").Matches(Article()));
+        Assert.False(FilterString.Parse("missing EXISTS").Matches(Article()));
     }
 
     [Fact]
     public void Parse_QuotedEscapes()
     {
-        var filters = FilterString.Parse("note = \"a \\\"quoted\\\" value\\nnext\"");
+        var expression = FilterString.Parse("note = \"a \\\"quoted\\\" value\\nnext\"");
+        var document = new SearchDocument("1", "x", new Dictionary<string, string> { ["note"] = "a \"quoted\" value\nnext" });
 
-        var filter = Assert.Single(filters);
-        Assert.Equal("a \"quoted\" value\nnext", filter.Value);
+        Assert.True(expression.Matches(document));
     }
 
     [Fact]
-    public void Parse_EmptyInput_ReturnsEmpty()
+    public void Parse_EmptyInput_MatchesEverything()
     {
-        Assert.Empty(FilterString.Parse(""));
-        Assert.Empty(FilterString.Parse("   \t"));
+        Assert.True(FilterString.Parse("").Matches(Article()));
+        Assert.True(FilterString.Parse("   \t").Matches(Article()));
     }
 
     [Fact]
@@ -54,18 +74,49 @@ public class FilterStringTests
         Assert.Throws<FormatException>(() => FilterString.Parse("kind ="));
         Assert.Throws<FormatException>(() => FilterString.Parse("kind \"article\""));
         Assert.Throws<FormatException>(() => FilterString.Parse("kind = \"unterminated"));
+        Assert.Throws<FormatException>(() => FilterString.Parse("(kind = article"));
+        Assert.Throws<FormatException>(() => FilterString.Parse("kind = article)"));
     }
 
     [Fact]
-    public void Print_RoundTripsThroughParse()
+    public void Print_IsCanonicalAndRoundTrips()
     {
-        const string text = "kind = \"article\" AND year >= 2023 AND note CONTAINS \"a \\\"quote\\\"\"";
+        string canonical = FilterString.Print(FilterString.Parse(
+            "kind=article and (year>=2023 or draft != true)"));
 
-        var filters = FilterString.Parse(text);
-        string canonical = FilterString.Print(filters);
-        var reparsed = FilterString.Parse(canonical);
+        Assert.Equal("kind = \"article\" AND (year >= \"2023\" OR draft != \"true\")", canonical);
+        Assert.Equal(canonical, FilterString.Print(FilterString.Parse(canonical)));
 
-        Assert.Equal(filters, reparsed);
+        string negated = FilterString.Print(FilterString.Parse("NOT (kind = article AND year >= 2023)"));
+        Assert.Equal("NOT (kind = \"article\" AND year >= \"2023\")", negated);
+        Assert.Equal(negated, FilterString.Print(FilterString.Parse(negated)));
+    }
+
+    [Fact]
+    public void Print_RangeAndExistsRoundTrip()
+    {
+        var range = FilterExpression.Range("year", "2020", "2024");
+        string text = FilterString.Print(range);
+
+        Assert.Equal("(year >= \"2020\" AND year <= \"2024\")", text);
+        Assert.True(FilterString.Parse(text).Matches(new SearchDocument("d", "x", new Dictionary<string, string> { ["year"] = "2022" })));
+
+        var exists = FilterExpression.Range("tag", null, null);
+        Assert.Equal("tag EXISTS", FilterString.Print(exists));
+        Assert.True(FilterString.Parse("tag EXISTS").Matches(new SearchDocument("d", "x", new Dictionary<string, string> { ["tag"] = "a" })));
+    }
+
+    [Fact]
+    public void Print_FilterListRemainsAvailable()
+    {
+        var filters = new[]
+        {
+            new MetadataFilter("kind", MetadataFilterOperator.Equal, "article"),
+            new MetadataFilter("year", MetadataFilterOperator.GreaterThanOrEqual, "2023"),
+        };
+
+        Assert.Equal("kind = \"article\" AND year >= \"2023\"", FilterString.Print(filters));
+        Assert.Equal(string.Empty, FilterString.Print(Array.Empty<MetadataFilter>()));
     }
 
     [Fact]

@@ -52,6 +52,7 @@
          ordinary trade, and the public surface keeps only the switches a caller might reasonably
          want. -->
     <InternalsVisibleTo Include="LexiSharp.Eval" />
+    <InternalsVisibleTo Include="LexiSharp.Postgres" />
     <InternalsVisibleTo Include="LexiSharp.Tests" />
     <!-- The benchmark lanes print which scoring pass served a query, and assert it against the
          allocation the pass adds. That is the engine's own decision and it lives in an internal

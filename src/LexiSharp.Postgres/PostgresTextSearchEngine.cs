@@ -216,7 +216,7 @@ public sealed class PostgresTextSearchEngine : ITextSearchEngine, IDisposable, I
 
         using var command = connection.CreateCommand();
 
-        var filters = PostgresMetadataFilterSql.Build(options.Filters);
+        var filters = PostgresMetadataFilterSql.Build(options);
         filters.Apply(command);
 
         // Mixed queries honor the same contract as the stock engine: quoted segments are a hard

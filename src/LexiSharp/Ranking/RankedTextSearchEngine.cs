@@ -675,7 +675,7 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
             // and nothing else. That is the difference between decoding the candidate set and decoding
             // the page: a query-likelihood search takes this path, and its latency was dominated by
             // materializing documents it read one field of.
-            bool documentFree = options.Filters is not { Count: > 0 }
+            bool documentFree = !options.HasFilters
                 && facets is null
                 && parsed is not { HasRanges: true };
 
@@ -914,7 +914,7 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
         // so the document is resolved exactly when one of them is in play: a plain search keeps this
         // pass by ordinal and never decodes a candidate's document until the page cut. That is the
         // deferral that makes a segment index's finish pass cheap in the first place.
-        bool needsDocument = options.Filters is { Count: > 0 }
+        bool needsDocument = options.HasFilters
             || options.ExcludedDocumentIds is not null
             || facets is not null;
 
@@ -1026,7 +1026,7 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
         if (_scorer is not ITermOverlapScorer)
             return null;
 
-        if (options.Filters is { Count: > 0 } && !options.AccumulateFilteredQueries)
+        if (options.HasFilters && !options.AccumulateFilteredQueries)
             return null;
 
         // A text can produce at most one term per character, and the tokenizer declines rather than
@@ -1238,7 +1238,7 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
         // document's ordinal, and both are carried by the ordinals this pass folds, so the page is
         // the same whichever side served the query. Refusing the pass here would only move a
         // filtered query from a fast loop to a slow one.
-        bool filterWouldBeHonoured = options.Filters is { Count: > 0 };
+        bool filterWouldBeHonoured = options.HasFilters;
 
         if (plan is not IAccumulatingQueryPlan accumulating ||
             _index is not IAccumulatingIndex index ||
@@ -1360,7 +1360,7 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
         TopRankedWindow top,
         CancellationToken cancellationToken) : IDocumentScoreSink
     {
-        private readonly bool _needsDocument = options.Filters is { Count: > 0 }
+        private readonly bool _needsDocument = options.HasFilters
             || options.ExcludedDocumentIds is not null
             || facets is not null;
 

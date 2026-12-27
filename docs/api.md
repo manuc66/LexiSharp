@@ -391,7 +391,8 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `FieldScopedPhrase` | record | — | A double-quoted phrase restricted to a single field: title:"ssh tunnel" asks for the phrase at consecutive positions inside that field. |
 | `FieldScopedTerm` | record | — | One query term restricted to a single field: title:ssh is new FieldScopedTerm("title", "ssh"). |
 | `FieldType` | enum | — | The shape of a document field, used by MetadataFilter to interpret the stored string value when no explicit parsing is requested. |
-| `FilterString` | class | — | Parses a compact filter string into AND-ed MetadataFilter predicates: kind = "article" AND year &gt;= 2023 AND tag CONTAINS "nlp". |
+| `FilterExpression` | class | — | A boolean filter over Fields: comparisons, field ranges, and AND / OR / NOT combinations. Assign it to Filter to gate documents before scoring. |
+| `FilterString` | class | — | Parses and prints filter expressions over Fields: kind = "article" AND (year &gt;= 2023 OR draft != true). |
 | `GenericEntityPatterns` | class | — | Generic built-in patterns that are not tied to any business domain. |
 | `GraphAwareSearchEngine` | class | `IGraphSearchEngine`, `ITextSearchEngine` | A decorator that layers a IKnowledgeGraphBridge over an existing engine: searching and writing are forwarded unchanged, and the IGraphSearchEngine surface adds… |
 | `GraphContext` | record | — | The answer a IKnowledgeGraphBridge returns for a sub-graph query around a set of entities: the local facts that touch them, plus the community summaries the… |

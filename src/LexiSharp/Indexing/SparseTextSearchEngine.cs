@@ -539,7 +539,7 @@ public sealed class SparseTextSearchEngine : ITextSearchEngine, IQuerySyntaxSupp
         // and let the posting walk skip ineligible documents before any score is accumulated.
         // Existing filters and exclusions are the only inputs PassesFilters reads, so when both
         // are empty (the common query) no array is rented and the per-entry path is unchanged.
-        bool needsFilter = options.Filters is { Count: > 0 }
+        bool needsFilter = options.HasFilters
             || options.ExcludedDocumentIds is { Count: > 0 };
         bool[]? eligible = null;
 

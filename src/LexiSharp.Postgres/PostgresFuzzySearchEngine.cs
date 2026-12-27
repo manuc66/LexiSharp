@@ -262,7 +262,7 @@ public sealed class PostgresFuzzySearchEngine : ITextSearchEngine, IDisposable, 
 
         using var command = connection.CreateCommand();
 
-        var filters = PostgresMetadataFilterSql.Build(options.Filters);
+        var filters = PostgresMetadataFilterSql.Build(options);
         filters.Apply(command);
 
         command.CommandText = BuildSearchSql(filters.Fragment);

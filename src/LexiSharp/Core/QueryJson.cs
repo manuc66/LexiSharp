@@ -46,8 +46,8 @@ public sealed record QueryRequest
     public SearchOptions ToSearchOptions(SearchOptions? baseline = null)
     {
         SearchOptions options = baseline ?? SearchOptions.Default;
-        IReadOnlyList<MetadataFilter>? filters = string.IsNullOrWhiteSpace(Filter)
-            ? options.Filters
+        FilterExpression? filter = string.IsNullOrWhiteSpace(Filter)
+            ? options.Filter
             : FilterString.Parse(Filter);
 
         return options with
@@ -55,7 +55,7 @@ public sealed record QueryRequest
             Limit = Limit,
             Offset = Offset,
             ParseQuerySyntax = ParseQuerySyntax,
-            Filters = filters,
+            Filter = filter,
         };
     }
 }

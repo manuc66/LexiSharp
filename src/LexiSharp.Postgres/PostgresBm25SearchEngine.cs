@@ -315,7 +315,7 @@ public sealed class PostgresBm25SearchEngine : ITextSearchEngine, IDisposable, I
     {
         var command = connection.CreateCommand();
 
-        var filters = PostgresMetadataFilterSql.Build(options.Filters);
+        var filters = PostgresMetadataFilterSql.Build(options);
         filters.Apply(command);
         match.Bind(command);
 

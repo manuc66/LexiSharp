@@ -162,6 +162,17 @@ public sealed record SearchOptions(
     /// </remarks>
     internal Ranking.ScoreRounding ScoreRounding { get; init; } = Ranking.ScoreRounding.None;
 
+    /// <summary>
+    /// Optional boolean filter expression over <see cref="SearchDocument.Fields"/>, combined with
+    /// <see cref="Filters"/> by AND. Default <c>null</c>.
+    /// </summary>
+    /// <remarks>
+    /// Unlike <see cref="Filters"/>, this supports <c>OR</c> and <c>NOT</c> trees and field
+    /// ranges. Build it with <see cref="FilterExpression"/> factories,
+    /// <see cref="FilterString.Parse(string)"/> or <see cref="FilterExpression.For{T}"/>.
+    /// </remarks>
+    public FilterExpression? Filter { get; init; }
+
     /// <summary>These options with the write-down rounding applied.</summary>
     /// <remarks>
     /// A method rather than a constructor parameter, so that the ordinary call sites cannot pass it by
@@ -182,6 +193,12 @@ public sealed record SearchOptions(
     /// or a negative <see cref="Offset"/>. Engines check this once before doing any work.
     /// </summary>
     public bool IsEmpty => Limit <= 0 || Offset < 0;
+
+    /// <summary>
+    /// Whether any structured filter is configured, either legacy <see cref="Filters"/> or
+    /// <see cref="Filter"/>.
+    /// </summary>
+    public bool HasFilters => Filters is { Count: > 0 } || Filter is not null;
 
     /// <summary>
     /// Number of top-ranked results an engine must produce before <see cref="Offset"/> is
@@ -230,23 +247,23 @@ public sealed record SearchOptions(
 
         var filters = Filters;
 
-        if (filters is null || filters.Count == 0)
-            return true;
-
-        // Indexed, not foreach, and this is not a style preference. `Filters` is an
-        // `IReadOnlyList<MetadataFilter>`, so a foreach resolves `GetEnumerator()` *through the
-        // interface*, which boxes or heap-allocates an enumerator on every call — and this method
-        // is called once per candidate document, i.e. once per document in the corpus on a
-        // filtered full scan. Measured on a 10,000-document corpus with one filter: 288,072 bytes
-        // per search before, and 0 after, with the same result. The comment that used to sit here
-        // said a LINQ `All()` would allocate per candidate; the `foreach` allocated per candidate
-        // all the same, which is the kind of thing that survives because nobody measures it.
-        for (int i = 0; i < filters.Count; i++)
+        if (filters is not null)
         {
-            if (!filters[i].Matches(document))
-                return false;
+            // Indexed, not foreach, and this is not a style preference. `Filters` is an
+            // `IReadOnlyList<MetadataFilter>`, so a foreach resolves `GetEnumerator()` *through the
+            // interface*, which boxes or heap-allocates an enumerator on every call — and this method
+            // is called once per candidate document, i.e. once per document in the corpus on a
+            // filtered full scan. Measured on a 10,000-document corpus with one filter: 288,072 bytes
+            // per search before, and 0 after, with the same result. The comment that used to sit here
+            // said a LINQ `All()` would allocate per candidate; the `foreach` allocated per candidate
+            // all the same, which is the kind of thing that survives because nobody measures it.
+            for (int i = 0; i < filters.Count; i++)
+            {
+                if (!filters[i].Matches(document))
+                    return false;
+            }
         }
 
-        return true;
+        return Filter is null || Filter.Matches(document);
     }
 }

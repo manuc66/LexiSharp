@@ -481,7 +481,7 @@ public sealed class SparseBlockMaxSearchEngine : ITextSearchEngine, IQuerySyntax
 
         int documentCount = _documentArray.Length;
         int window = options.WindowFor(documentCount);
-        bool needsFilter = options.Filters is { Count: > 0 }
+        bool needsFilter = options.HasFilters
             || options.ExcludedDocumentIds is { Count: > 0 };
         bool[]? eligible = null;
 

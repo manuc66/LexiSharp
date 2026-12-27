@@ -76,7 +76,7 @@ public class QueryJsonTests
         var roundTripped = QueryJson.Read(QueryJson.Write(request));
 
         Assert.Equal(request.Query, roundTripped.Query);
-        Assert.Equal(FilterString.Parse(request.Filter), FilterString.Parse(roundTripped.Filter!));
+        Assert.Equal(FilterString.Print(FilterString.Parse(request.Filter)), FilterString.Print(FilterString.Parse(roundTripped.Filter!)));
         Assert.Equal(request.Limit, roundTripped.Limit);
         Assert.Equal(request.Offset, roundTripped.Offset);
         Assert.Equal(request.ParseQuerySyntax, roundTripped.ParseQuerySyntax);
@@ -99,7 +99,8 @@ public class QueryJsonTests
         Assert.Equal(3, options.Offset);
         Assert.False(options.ParseQuerySyntax);
         Assert.Equal(1.5, options.MinimumScore);
-        Assert.Equal(2, options.Filters!.Count);
+        Assert.NotNull(options.Filter);
+        Assert.True(options.Filter!.Matches(new SearchDocument("1", "x", new Dictionary<string, string> { ["year"] = "2023", ["kind"] = "article" })));
     }
 
     [Fact]

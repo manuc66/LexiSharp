@@ -348,7 +348,7 @@ public sealed class PostgresSparseSearchEngine : ITextSearchEngine, IDisposable,
 
         await using var command = connection.CreateCommand();
 
-        var filters = PostgresMetadataFilterSql.Build(options.Filters);
+        var filters = PostgresMetadataFilterSql.Build(options);
         filters.Apply(command);
 
         string searchSql = $"""
