@@ -2025,3 +2025,16 @@ Three limits matter when carrying these figures to another problem:
   with a feature-space hash, but it cannot store the tokenizer or the feature source — a delegate
   is not data. Load with the same source configuration, or the same text maps to different
   features.
+
+## Paired statistical gate
+
+`PairedGate` sits on top of the paired sign-flip bootstrap (`RetrievalBootstrap`, Holm/BH
+correction, baseline outside the family). It turns corrected rows into `Accept`, `Reject` or
+`Inconclusive`: a gain needs `p adj <= alpha`, `Delta > 0`, `DeltaLower > 0` and the optional
+`minDelta` floor; a significant negative upper bound is rejected; a positive mean whose interval
+straddles zero stays inconclusive. `DecideWithLatency` additionally rejects an accepted gain when
+candidate mean latency exceeds `maxLatencyRatio × baseline` (plain ratio, not a hypothesis test).
+`ToJson(rows, alpha, minDelta, baselineLatency, candidateLatencies, maxLatencyRatio)` emits a
+versioned (`v:1`) report; `fusion-optimize` exposes `--gate-alpha`, `--max-latency-ratio` and
+`--gate-json` over its out-of-fold outcomes. Per-query wall time is carried by
+`BenchmarkQueryResult.LatencyMilliseconds` when the harness measures it (null for precomputed runs).

@@ -45,6 +45,17 @@ public class PairedGateTests
     }
 
     [Fact]
+    public void LatencyAwareJsonRejectsSlowQualityGain()
+    {
+        var row = Row(0.05, 0.01, 0.09, 0.01);
+        var latencies = new Dictionary<string, double> { ["cfg"] = 12 };
+        string json = PairedGate.ToJson([row], baselineLatencyMilliseconds: 10, candidateLatencies: latencies);
+
+        Assert.Contains("\"decision\":\"Reject\"", json);
+        Assert.Contains("\"v\":1", json);
+    }
+
+    [Fact]
     public void LatencyRatioAndBudgetArePlainRatios()
     {
         Assert.Equal(1.2, PairedGate.LatencyRatio(12, 10), 9);
