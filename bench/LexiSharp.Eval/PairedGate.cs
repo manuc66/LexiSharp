@@ -55,7 +55,7 @@ internal static class PairedGate
     /// candidate's mean latency exceeds the baseline by more than <paramref name="maxLatencyRatio"/>.
     /// An inconclusive quality decision stays inconclusive regardless of latency.
     /// </summary>
-    public static GateDecision Decide(
+    public static GateDecision DecideWithLatency(
         BootstrapRow row,
         double candidateMeanLatencyMilliseconds,
         double baselineMeanLatencyMilliseconds,
