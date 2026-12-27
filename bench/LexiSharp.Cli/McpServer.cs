@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using LexiSharp.Compression;
 using LexiSharp.Core;
 using LexiSharp.Hybrid;
 using LexiSharp.Indexing;
@@ -25,6 +26,7 @@ internal sealed class McpServer
     private const string ServerName = "lexisharp";
     private const string DefaultProtocolVersion = "2025-06-18";
     private const int DefaultSnippetChars = 240;
+    private const int DefaultContextBudget = 1200;
     private const int MaxCharacters = 100_000;
     private const int MaxTopK = 100;
 
@@ -260,9 +262,10 @@ internal sealed class McpServer
                 ["version"] = assemblyVersion,
             },
             ["instructions"] =
-                "Search a local corpus with LexiSharp. Use search to find documents, fetch to read one by id, "
-                + "explain to inspect the per-term and per-source score breakdown, facets to count metadata values, "
-                + "and similar (when a model is loaded) to find dense neighbours of a document.",
+                "Search a local corpus with LexiSharp. Use search to find documents, context to pack cited passages "
+                + "under a character budget in one call, fetch to read one by id, explain to inspect the per-term "
+                + "and per-source score breakdown, facets to count metadata values, and similar (when a model is "
+                + "loaded) to find dense neighbours of a document.",
         };
     }
 
@@ -271,6 +274,7 @@ internal sealed class McpServer
         var tools = new List<object>
         {
             BuildSearchTool(),
+            BuildContextTool(),
             BuildFetchTool(),
         };
 
@@ -307,6 +311,38 @@ internal sealed class McpServer
             : "Search the corpus. Defaults to hybrid retrieval: BM25 lexical and static-embedding semantic lanes merged with Reciprocal Rank Fusion. Use mode to query one lane only.";
 
         return Tool("search", description, properties, "query");
+    }
+
+    private Dictionary<string, object?> BuildContextTool()
+    {
+        var properties = new Dictionary<string, object?>
+        {
+            ["query"] = StringProperty("Query text."),
+            ["budget"] = IntegerProperty(
+                $"Maximum size of the packed context in characters (default {DefaultContextBudget}).",
+                1,
+                MaxCharacters),
+            ["top_k"] = IntegerProperty("Maximum number of candidate passages to pack.", 1, MaxTopK),
+        };
+
+        if (_model is not null)
+        {
+            properties["mode"] = new Dictionary<string, object?>
+            {
+                ["type"] = "string",
+                ["enum"] = new[] { "hybrid", "lexical", "semantic" },
+                ["description"] = "Search lane. Defaults to hybrid (lexical + semantic RRF) when a model is loaded.",
+            };
+        }
+
+        string description = _model is null
+            ? "Retrieve passages with BM25 and pack the best ones under a character budget in one call, "
+                + "returning cited context ([n] passages) and source provenance."
+            : "Retrieve passages with hybrid retrieval (BM25 + static-embedding semantic lane by RRF; use mode to query one lane) "
+                + "and pack the best ones under a character budget in one call, returning cited context ([n] passages) "
+                + "and source provenance.";
+
+        return Tool("context", description, properties, "query");
     }
 
     private static Dictionary<string, object?> BuildFetchTool() =>
@@ -429,6 +465,7 @@ internal sealed class McpServer
             return name switch
             {
                 "search" => CallSearch(arguments),
+                "context" => CallContext(arguments),
                 "fetch" => CallFetch(arguments),
                 "similar" when _model is not null => CallSimilar(arguments),
                 "explain" => CallExplain(arguments),
@@ -551,6 +588,109 @@ internal sealed class McpServer
         }
 
         return ToolResult(text.ToString(), payload);
+    }
+
+    private Dictionary<string, object?> CallContext(JsonElement? arguments)
+    {
+        var input = new ToolInput(arguments);
+        string query = input.RequireString("query");
+        int budget = input.OptionalInt("budget", DefaultContextBudget, 1, MaxCharacters);
+        int topK = input.OptionalInt("top_k", _defaultTopK, 1, MaxTopK);
+        string mode = ResolveMode(input);
+
+        var options = new SearchOptions(Limit: topK, ParseQuerySyntax: false);
+        IReadOnlyList<SearchResult> hits = mode switch
+        {
+            "lexical" => _lexical.Search(query, options),
+            "semantic" => _dense!.Search(query, options),
+            _ => _hybrid!.Search(query, options),
+        };
+
+        PackedContext packed = new ContextPacker().Pack(hits, new ContextPackOptions(Budget: budget));
+        var sources = new List<Dictionary<string, object?>>(packed.Items.Count);
+
+        for (int i = 0; i < packed.Items.Count; i++)
+        {
+            PackedContextItem item = packed.Items[i];
+            var source = new Dictionary<string, object?>
+            {
+                ["cite"] = i + 1,
+                ["id"] = item.DocumentId,
+                ["source"] = item.SourceDocumentId,
+                ["score"] = item.Score,
+            };
+
+            if (item.Start is int start && item.Length is int length)
+            {
+                source["start"] = start;
+                source["length"] = length;
+            }
+
+            sources.Add(source);
+        }
+
+        string context = RenderContext(packed);
+
+        var payload = new Dictionary<string, object?>
+        {
+            ["query"] = query,
+            ["mode"] = mode,
+            ["budget"] = budget,
+            ["used_chars"] = packed.TotalCost,
+            ["top_k"] = topK,
+            ["count"] = packed.Items.Count,
+            ["context"] = context,
+            ["sources"] = sources,
+        };
+
+        string text;
+
+        if (packed.Items.Count > 0)
+        {
+            text = context;
+        }
+        else if (hits.Count == 0)
+        {
+            text = $"No matching passages for \"{query}\" ({mode}).";
+        }
+        else
+        {
+            text = $"No passages fit the budget of {budget} characters ({mode}).";
+        }
+
+        return ToolResult(text, payload);
+    }
+
+    private static string RenderContext(PackedContext packed)
+    {
+        if (packed.Items.Count == 0)
+            return string.Empty;
+
+        var builder = new StringBuilder();
+
+        for (int i = 0; i < packed.Items.Count; i++)
+        {
+            PackedContextItem item = packed.Items[i];
+
+            if (i > 0)
+                builder.Append("\n\n");
+
+            builder.Append('[').Append(i + 1).Append("] ").Append(item.DocumentId);
+
+            var details = new List<string>(3);
+
+            if (!string.Equals(item.SourceDocumentId, item.DocumentId, StringComparison.Ordinal))
+                details.Add("source: " + item.SourceDocumentId);
+
+            if (item.Start is int start && item.Length is int length)
+                details.Add($"chars {start}..{start + length}");
+
+            details.Add("score " + item.Score.ToString("0.0000", CultureInfo.InvariantCulture));
+
+            builder.Append(" (").Append(string.Join(", ", details)).Append(")\n").Append(item.Text);
+        }
+
+        return builder.ToString();
     }
 
     private Dictionary<string, object?> CallFetch(JsonElement? arguments)

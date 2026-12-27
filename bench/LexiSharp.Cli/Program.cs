@@ -27,6 +27,8 @@ public static class Program
         + "  one message per line). <dir> defaults to '.'. --model loads a Model2Vec checkpoint\n"
         + "  directory and adds a semantic lane to search plus the 'similar' tool; without it the\n"
         + "  server is lexical only. --top-k sets the default result count (1-100, default 10).\n"
+        + "  Tools: search, context (cited passages packed under a character budget), fetch, explain,\n"
+        + "  facets, stats, and similar with a model.\n"
         + "  Protocol frames are the only thing written to stdout; diagnostics go to stderr.\n";
 
     private const string ScoreRunUsage =

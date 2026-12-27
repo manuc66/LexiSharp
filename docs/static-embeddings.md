@@ -18,7 +18,8 @@ service:
   no native library and no network call.
 - **`lexisharp mcp`** serves any local corpus over the Model Context Protocol on stdin/stdout.
   Without a model it is a lexical BM25 server; with `--model` it adds the static-embedding
-  semantic lane, hybrid Reciprocal Rank Fusion, and a `similar` tool.
+  semantic lane, hybrid Reciprocal Rank Fusion, and a `similar` tool. Its `context` tool packs
+  cited passages under a character budget in one call on either lane.
 
 No model ships in the package: download a checkpoint (for example
 `minishlab/potion-base-8M`, MIT) into a local folder and point the library or the CLI at it.
@@ -121,7 +122,7 @@ keeps its model-free default when the option is omitted. No checkpoint is bundle
 | Consumer | Option | What changes |
 |---|---|---|
 | `lexisharp search` | `--model <dir>` + `--mode lexical\|dense\|hybrid` | over a folder scan with a model: `hybrid` (default, BM25 + static embeddings by RRF through `HybridTextSearchEngine`), `dense` (static embeddings alone through `InMemoryVectorSearchEngine`), or `lexical` (BM25 only); refused against a segment store, which has no document text to embed |
-| `lexisharp mcp` | `--model <dir>` | adds the semantic lane, `search` hybrid/weighted, `similar`, and per-lane `explain` contributions |
+| `lexisharp mcp` | `--model <dir>` | adds the semantic lane, `search`/`context` hybrid/weighted, `similar`, and per-lane `explain` contributions |
 | `lexisharp benchmark` | `--model <dir>` | enables the `static` (`Dense <provider>`) and `hybrid-static` (`Hybrid BM25+<provider> RRF`) configurations, built through `BenchmarkConfig.Dense`/`HybridDense` |
 | `bench/LexiSharp.Eval` | `--static-model <dir>` | adds the `Dense <provider>` and `Hybrid BM25+<provider> RRF` rows next to the BM25/BEIR rows, so a static model is measured on the same corpus and qrels |
 | `samples/LexiSharp.RagDemo` | `--model <dir>` + `--mode lexical\|dense\|hybrid` | swaps the deterministic hashing embedder for the static model in the MMR stage and adds the dense/hybrid retrieval lanes; default is `lexical` without a model and `hybrid` with one, packing unchanged |
@@ -297,6 +298,7 @@ notifications. Tools:
 | Tool | Arguments | Result |
 |---|---|---|
 | `search` | `query`; optional `top_k`, `max_chars`, `mode` (`hybrid`/`lexical`/`semantic`, only with a model; defaults to hybrid with a model, lexical without) | ranked ids, scores, normalized snippets, metadata fields and — in hybrid mode — per-lane RRF contributions |
+| `context` | `query`; optional `budget` (characters, default 1200), `top_k`, `mode` (as for `search`) | one-call packed context under the budget: numbered passages with source/chunk/character provenance, plus `used_chars`, `count` and `sources` metadata |
 | `fetch` | `id`; optional `max_chars` (no truncation when omitted) | full document text and metadata |
 | `similar` | `id` or `text` (exclusive); optional `top_k`, `max_chars` — only listed with `--model` | dense-only neighbours of a document (itself excluded) or of arbitrary text |
 | `explain` | `id`, `query` | BM25 per-term breakdown (term, tf, df, idf, score) plus the lexical/semantic contributions that placed the document in the hybrid ranking |

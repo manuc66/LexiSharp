@@ -122,18 +122,26 @@ public sealed class McpServerTests
         JsonElement lexical = Request(CreateLexicalServer(), "tools/list");
         string[] lexNames = lexical.GetProperty("result").GetProperty("tools").EnumerateArray()
             .Select(tool => tool.GetProperty("name").GetString()!).ToArray();
-        Assert.Equal(["search", "fetch", "explain", "facets", "stats"], lexNames);
+        Assert.Equal(["search", "context", "fetch", "explain", "facets", "stats"], lexNames);
 
         JsonElement hybrid = Request(CreateHybridServer(), "tools/list");
         string[] hybridNames = hybrid.GetProperty("result").GetProperty("tools").EnumerateArray()
             .Select(tool => tool.GetProperty("name").GetString()!).ToArray();
-        Assert.Equal(["search", "fetch", "similar", "explain", "facets", "stats"], hybridNames);
+        Assert.Equal(["search", "context", "fetch", "similar", "explain", "facets", "stats"], hybridNames);
 
         JsonElement search = hybrid.GetProperty("result").GetProperty("tools").EnumerateArray()
             .First(tool => tool.GetProperty("name").GetString() == "search");
         Assert.Equal("object", search.GetProperty("inputSchema").GetProperty("type").GetString());
         Assert.True(search.GetProperty("inputSchema").GetProperty("properties").TryGetProperty("mode", out JsonElement mode));
         Assert.Contains("hybrid", mode.GetProperty("enum").EnumerateArray().Select(value => value.GetString()));
+
+        JsonElement context = hybrid.GetProperty("result").GetProperty("tools").EnumerateArray()
+            .First(tool => tool.GetProperty("name").GetString() == "context");
+        JsonElement contextProperties = context.GetProperty("inputSchema").GetProperty("properties");
+        Assert.True(contextProperties.TryGetProperty("query", out _));
+        Assert.True(contextProperties.TryGetProperty("budget", out _));
+        Assert.True(contextProperties.TryGetProperty("top_k", out _));
+        Assert.True(contextProperties.TryGetProperty("mode", out _));
     }
 
     [Fact]
@@ -234,6 +242,161 @@ public sealed class McpServerTests
             ["query"] = "refresh",
             ["mode"] = "fuzzy",
         }).GetProperty("error").GetProperty("code").GetInt32());
+    }
+
+    [Fact]
+    public void ContextPacksRankedPassagesUnderABudgetWithCitations()
+    {
+        McpServer server = CreateLexicalServer();
+
+        JsonElement result = ToolCall(server, "context", new Dictionary<string, object?>
+        {
+            ["query"] = "refresh",
+            ["budget"] = 100,
+            ["top_k"] = 3,
+        }).GetProperty("result");
+
+        Assert.False(result.GetProperty("isError").GetBoolean());
+        JsonElement payload = result.GetProperty("structuredContent");
+        Assert.Equal("refresh", payload.GetProperty("query").GetString());
+        Assert.Equal("lexical", payload.GetProperty("mode").GetString());
+        Assert.Equal(100, payload.GetProperty("budget").GetInt32());
+        Assert.Equal(2, payload.GetProperty("count").GetInt32());
+        Assert.Equal(42, payload.GetProperty("used_chars").GetInt32());
+        Assert.Equal(3, payload.GetProperty("top_k").GetInt32());
+
+        string context = payload.GetProperty("context").GetString()!;
+        Assert.Equal(context, result.GetProperty("content")[0].GetProperty("text").GetString());
+        Assert.StartsWith("[1] b.md (score ", context, StringComparison.Ordinal);
+        Assert.Contains("[2] a.md (score ", context, StringComparison.Ordinal);
+        Assert.Contains("refresh token", context, StringComparison.Ordinal);
+        Assert.Contains("refresh credentials encrypted", context, StringComparison.Ordinal);
+
+        JsonElement sources = payload.GetProperty("sources");
+        Assert.Equal(2, sources.GetArrayLength());
+        JsonElement first = sources[0];
+        Assert.Equal(1, first.GetProperty("cite").GetInt32());
+        Assert.Equal("b.md", first.GetProperty("id").GetString());
+        Assert.Equal("b.md", first.GetProperty("source").GetString());
+        Assert.True(first.GetProperty("score").GetDouble() > 0);
+        Assert.False(first.TryGetProperty("start", out _));
+        Assert.False(first.TryGetProperty("length", out _));
+        Assert.Equal("a.md", sources[1].GetProperty("id").GetString());
+        Assert.Equal(2, sources[1].GetProperty("cite").GetInt32());
+
+        JsonElement tight = ToolCall(server, "context", new Dictionary<string, object?>
+        {
+            ["query"] = "refresh",
+            ["budget"] = 20,
+        }).GetProperty("result").GetProperty("structuredContent");
+        Assert.Equal(1, tight.GetProperty("count").GetInt32());
+        Assert.Equal(13, tight.GetProperty("used_chars").GetInt32());
+        Assert.Equal("a.md", tight.GetProperty("sources")[0].GetProperty("id").GetString());
+    }
+
+    [Fact]
+    public void ContextRendersSourceProvenanceForChunkedDocuments()
+    {
+        SearchDocument chunk = new(
+            "notes/a.md#0",
+            "refresh token",
+            new Dictionary<string, string>
+            {
+                [TextChunk.SourceField] = "notes/a.md",
+                [TextChunk.ChunkIndexField] = "0",
+                [TextChunk.ChunkStartField] = "10",
+                [TextChunk.ChunkLengthField] = "13",
+            });
+        McpServer server = new([chunk], Tokenizer.Default, "default");
+
+        JsonElement result = ToolCall(server, "context", new Dictionary<string, object?>
+        {
+            ["query"] = "refresh",
+            ["budget"] = 100,
+        }).GetProperty("result");
+
+        Assert.False(result.GetProperty("isError").GetBoolean());
+        JsonElement payload = result.GetProperty("structuredContent");
+        string context = payload.GetProperty("context").GetString()!;
+        Assert.StartsWith("[1] notes/a.md#0 (source: notes/a.md, chars 10..23, score ", context, StringComparison.Ordinal);
+
+        JsonElement source = payload.GetProperty("sources")[0];
+        Assert.Equal(1, source.GetProperty("cite").GetInt32());
+        Assert.Equal("notes/a.md#0", source.GetProperty("id").GetString());
+        Assert.Equal("notes/a.md", source.GetProperty("source").GetString());
+        Assert.Equal(10, source.GetProperty("start").GetInt32());
+        Assert.Equal(13, source.GetProperty("length").GetInt32());
+    }
+
+    [Fact]
+    public void ContextValidatesQueryBudgetTopKAndMode()
+    {
+        McpServer lexical = CreateLexicalServer();
+
+        Assert.Equal(-32602, ToolCall(lexical, "context", new Dictionary<string, object?>()).GetProperty("error").GetProperty("code").GetInt32());
+        Assert.Equal(-32602, ToolCall(lexical, "context", new Dictionary<string, object?> { ["query"] = "  " }).GetProperty("error").GetProperty("code").GetInt32());
+        Assert.Equal(-32602, ToolCall(lexical, "context", new Dictionary<string, object?> { ["query"] = "x", ["budget"] = 0 }).GetProperty("error").GetProperty("code").GetInt32());
+        Assert.Equal(-32602, ToolCall(lexical, "context", new Dictionary<string, object?> { ["query"] = "x", ["budget"] = 100_001 }).GetProperty("error").GetProperty("code").GetInt32());
+        Assert.Equal(-32602, ToolCall(lexical, "context", new Dictionary<string, object?> { ["query"] = "x", ["budget"] = "10" }).GetProperty("error").GetProperty("code").GetInt32());
+        Assert.Equal(-32602, ToolCall(lexical, "context", new Dictionary<string, object?> { ["query"] = "x", ["top_k"] = 0 }).GetProperty("error").GetProperty("code").GetInt32());
+        Assert.Equal(-32602, ToolCall(lexical, "context", new Dictionary<string, object?> { ["query"] = "x", ["top_k"] = 101 }).GetProperty("error").GetProperty("code").GetInt32());
+
+        JsonElement modeWithoutModel = ToolCall(lexical, "context", new Dictionary<string, object?>
+        {
+            ["query"] = "refresh",
+            ["mode"] = "lexical",
+        });
+        Assert.Equal(-32602, modeWithoutModel.GetProperty("error").GetProperty("code").GetInt32());
+
+        JsonElement defaults = ToolCall(lexical, "context", new Dictionary<string, object?> { ["query"] = "refresh" })
+            .GetProperty("result").GetProperty("structuredContent");
+        Assert.Equal(1200, defaults.GetProperty("budget").GetInt32());
+
+        McpServer hybrid = CreateHybridServer();
+        Assert.Equal("hybrid", ToolCall(hybrid, "context", new Dictionary<string, object?> { ["query"] = "refresh" })
+            .GetProperty("result").GetProperty("structuredContent").GetProperty("mode").GetString());
+        Assert.Equal("lexical", ToolCall(hybrid, "context", new Dictionary<string, object?>
+        {
+            ["query"] = "refresh",
+            ["mode"] = "lexical",
+        }).GetProperty("result").GetProperty("structuredContent").GetProperty("mode").GetString());
+        Assert.Equal("semantic", ToolCall(hybrid, "context", new Dictionary<string, object?>
+        {
+            ["query"] = "refresh",
+            ["mode"] = "semantic",
+        }).GetProperty("result").GetProperty("structuredContent").GetProperty("mode").GetString());
+        Assert.Equal(-32602, ToolCall(hybrid, "context", new Dictionary<string, object?>
+        {
+            ["query"] = "refresh",
+            ["mode"] = "fuzzy",
+        }).GetProperty("error").GetProperty("code").GetInt32());
+    }
+
+    [Fact]
+    public void ContextReportsNoMatchesOrNothingFittingTheBudget()
+    {
+        McpServer server = CreateLexicalServer();
+
+        JsonElement none = ToolCall(server, "context", new Dictionary<string, object?> { ["query"] = "unmatchedword" })
+            .GetProperty("result");
+        Assert.False(none.GetProperty("isError").GetBoolean());
+        Assert.Contains("No matching passages", none.GetProperty("content")[0].GetProperty("text").GetString(), StringComparison.Ordinal);
+        JsonElement nonePayload = none.GetProperty("structuredContent");
+        Assert.Equal(0, nonePayload.GetProperty("count").GetInt32());
+        Assert.Equal(string.Empty, nonePayload.GetProperty("context").GetString());
+        Assert.Empty(nonePayload.GetProperty("sources").EnumerateArray());
+
+        JsonElement tooTight = ToolCall(server, "context", new Dictionary<string, object?>
+        {
+            ["query"] = "refresh",
+            ["budget"] = 1,
+        }).GetProperty("result");
+        Assert.False(tooTight.GetProperty("isError").GetBoolean());
+        Assert.Contains("fit the budget", tooTight.GetProperty("content")[0].GetProperty("text").GetString(), StringComparison.Ordinal);
+        JsonElement tightPayload = tooTight.GetProperty("structuredContent");
+        Assert.Equal(0, tightPayload.GetProperty("count").GetInt32());
+        Assert.Equal(string.Empty, tightPayload.GetProperty("context").GetString());
+        Assert.Empty(tightPayload.GetProperty("sources").EnumerateArray());
     }
 
     [Fact]
