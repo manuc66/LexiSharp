@@ -2039,3 +2039,19 @@ versioned (`v:1`) report; `fusion-optimize` exposes `--gate-alpha`, `--max-laten
 `--gate-json` over its out-of-fold outcomes. Per-query wall time is carried by
 `BenchmarkQueryResult.LatencyMilliseconds` when the harness measures it (null for precomputed runs)
 and by `QueryOutcome.LatencyMilliseconds` in both the evaluation harness and `fusion-optimize`.
+
+### Fusion gate replication (ArguAna, SciFact, NFCorpus)
+
+`fusion-optimize --folds 2 --resamples 200 --weights 0,0.5,1 --gate-json` was run on the three
+cached BEIR corpora (dense `e5-small`, BM25 baseline `(1,1)`):
+
+| Corpus | Baseline nDCG@10 | Best candidate | Δ [95 % CI] | Holm p adj | Gate |
+|---|---:|---|---:|---:|---|
+| ArguAna | 0.3495 | minmax / arithmetic 0.3546 | +0.0051 [-0.0015, +0.0117] | 0.8458 | inconclusive |
+| SciFact | 0.6810 | zscore / arithmetic 0.7090 | +0.0280 [+0.0064, +0.0510] | 0.0547 | inconclusive |
+| NFCorpus | 0.3233 | zscore / arithmetic 0.3234 | 0.0000 [-0.0110, +0.0127] | 0.9900 | inconclusive |
+
+The paired gate correctly refuses to promote z-score on these runs: SciFact is close
+(+0.028) but misses the Holm family threshold, while ArguAna is negative and NFCorpus is flat.
+This is the intended behaviour of the gate: a mean gain which does not survive correction stays
+`Inconclusive` rather than being reported as a win.
