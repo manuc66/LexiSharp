@@ -294,6 +294,70 @@ public class SparseIndexStorageTests
         }
     }
 
+    private static void RehashAll(byte[] bytes)
+    {
+        for (int section = 0; section < 5; section++)
+        {
+            int at = 64 + section * 24;
+            int off = (int)BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan(at + 4));
+            int len = (int)BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan(at + 12));
+            BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(at + 20), SegmentJournal.Crc32(bytes.AsSpan(off, len)));
+        }
+        byte[] headAndTable = [.. bytes.AsSpan(0, 56), .. bytes.AsSpan(64, 120)];
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(56), SegmentJournal.Crc32(headAndTable));
+    }
+
+    private static void AssertOnlyInvalidDataOrValid(Action<byte[]> load, byte[] valid, int stride)
+    {
+        for (int i = 0; i < valid.Length; i += stride)
+        {
+            byte[] mutated = valid.ToArray();
+            mutated[i] ^= 0x01;
+            RehashAll(mutated);
+            try
+            {
+                load(mutated);
+            }
+            catch (InvalidDataException)
+            {
+                // Expected for malformed structural mutations.
+            }
+        }
+    }
+
+    [Fact]
+    public void SignedMutationFuzz_OnlyParsesOrThrowsInvalidData()
+    {
+        var provider = new QueryProvider(new Dictionary<string, float> { ["alpha"] = 1f });
+        var engine = new SparseBlockMaxSearchEngine(Entries(), provider);
+        byte[] entries = SparseIndexStorage.Save(Entries());
+        byte[] block = SparseIndexStorage.SaveBlockMax(engine);
+
+        AssertOnlyInvalidDataOrValid(bytes => SparseIndexStorage.Load(bytes), entries, Math.Max(1, entries.Length / 37));
+        AssertOnlyInvalidDataOrValid(bytes => SparseIndexStorage.LoadBlockMax(bytes, provider), block, Math.Max(1, block.Length / 41));
+    }
+
+    [Fact]
+    public void Version1FixturesLoadAndSearch()
+    {
+        string dir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../TestData/sparse"));
+        string entriesPath = Path.Combine(dir, "entries-v1.lxsp");
+        string blockPath = Path.Combine(dir, "blockmax-v1.lxsp");
+        var provider = new QueryProvider(new Dictionary<string, float> { ["alpha"] = 1f });
+        var engine = new SparseBlockMaxSearchEngine(Entries(), provider);
+
+        if (Environment.GetEnvironmentVariable("LEXISHARP_WRITE_SPARSE_FIXTURES") == "1")
+        {
+            Directory.CreateDirectory(dir);
+            File.WriteAllBytes(entriesPath, SparseIndexStorage.Save(Entries()));
+            File.WriteAllBytes(blockPath, SparseIndexStorage.SaveBlockMax(engine));
+        }
+
+        Assert.Equal(2, SparseIndexStorage.LoadFile(entriesPath).Count);
+        var restored = SparseIndexStorage.LoadBlockMaxFile(blockPath, provider);
+        Assert.Equal(engine.Search("q").Select(r => r.DocumentId), restored.Search("q").Select(r => r.DocumentId));
+    }
+
     [Fact]
     public void SaveRejectsNonStorableEntriesAndDuplicateIds()
     {
