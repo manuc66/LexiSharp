@@ -277,9 +277,12 @@ internal static class SparseIndexStorage
         using var stream = new MemoryStream(bytes.ToArray(), writable: false);
         using var reader = new BinaryReader(stream, Encoding.UTF8);
         var docs = new List<SearchDocument>(count);
+        var ids = new HashSet<string>(StringComparer.Ordinal);
         for (int i = 0; i < count; i++)
         {
             string id = ReadString(reader);
+            if (id.Length == 0 || !ids.Add(id))
+                throw new InvalidDataException("Document id is empty or duplicated.");
             string text = ReadString(reader);
             string? category = ReadOptionalString(reader);
             var fields = ReadMap(reader);
@@ -418,7 +421,12 @@ internal static class SparseIndexStorage
         int count = reader.ReadInt32();
         if (count < 0 || count > 1_000_000) throw new InvalidDataException("Invalid map count.");
         var map = new Dictionary<string, string>(count, StringComparer.Ordinal);
-        for (int i = 0; i < count; i++) map[ReadString(reader)] = ReadString(reader);
+        for (int i = 0; i < count; i++)
+        {
+            string key = ReadString(reader);
+            if (!map.TryAdd(key, ReadString(reader)))
+                throw new InvalidDataException("Duplicate map key.");
+        }
         return map;
     }
 
