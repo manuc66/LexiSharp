@@ -512,23 +512,41 @@ internal sealed class SegmentJournal : IDisposable
 
     private static JournalEntry Decode(long sequence, byte[] payload, int length)
     {
-        using var stream = new MemoryStream(payload, 0, length, writable: false);
-        using var reader = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
-
-        long stored = reader.ReadInt64();
-
-        if (stored != sequence)
-            throw new InvalidDataException("a journal record does not carry the sequence its frame was read at");
-
-        var operation = (JournalOperation)reader.ReadByte();
-
-        return operation switch
+        try
         {
-            JournalOperation.Add => new JournalEntry(sequence, operation, ReadDocument(reader), null),
-            JournalOperation.Remove => new JournalEntry(sequence, operation, null, reader.ReadString()),
-            JournalOperation.Clear => new JournalEntry(sequence, operation, null, null),
-            _ => throw new InvalidDataException($"a journal record carries operation {(byte)operation}, which this reader does not know"),
-        };
+            using var stream = new MemoryStream(payload, 0, length, writable: false);
+            using var reader = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
+
+            long stored = reader.ReadInt64();
+
+            if (stored != sequence)
+                throw new InvalidDataException("a journal record does not carry the sequence its frame was read at");
+
+            var operation = (JournalOperation)reader.ReadByte();
+
+            return operation switch
+            {
+                JournalOperation.Add => new JournalEntry(sequence, operation, ReadDocument(reader), null),
+                JournalOperation.Remove => new JournalEntry(sequence, operation, null, reader.ReadString()),
+                JournalOperation.Clear => new JournalEntry(sequence, operation, null, null),
+                _ => throw new InvalidDataException($"a journal record carries operation {(byte)operation}, which this reader does not know"),
+            };
+        }
+        catch (InvalidDataException)
+        {
+            throw;
+        }
+        catch (Exception exception) when (
+            exception is IOException
+                or FormatException
+                or ArgumentException
+                or OverflowException)
+        {
+            // The checksum proved the bytes are what was written, not that they decode as a valid
+            // record. A corrupted or hand-edited payload must still be refused as InvalidData, not
+            // leak BinaryReader's stream exceptions or a duplicate-field ArgumentException.
+            throw new InvalidDataException("a journal record's payload is malformed", exception);
+        }
     }
 
     private static void WriteDocument(BinaryWriter writer, SearchDocument document)
