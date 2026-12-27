@@ -73,6 +73,8 @@ internal static class PostgresMetadataFilterSql
                 $"(strpos((fields ->> @{keyParameter}), @{valueParameter}) > 0)",
             MetadataFilterOperator.GreaterThan => Comparison(">", keyParameter, valueParameter),
             MetadataFilterOperator.LessThan => Comparison("<", keyParameter, valueParameter),
+            MetadataFilterOperator.GreaterThanOrEqual => Comparison(">=", keyParameter, valueParameter),
+            MetadataFilterOperator.LessThanOrEqual => Comparison("<=", keyParameter, valueParameter),
             _ => throw new InvalidOperationException($"Unknown filter operator {@operator}."),
         };
 

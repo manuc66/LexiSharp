@@ -25,6 +25,18 @@ public enum MetadataFilterOperator
     /// (invariant culture), otherwise by ordinal string comparison.
     /// </summary>
     LessThan,
+
+    /// <summary>
+    /// Field value is greater than or equal to the filter value — numerically when both sides parse
+    /// as numbers (invariant culture), otherwise by ordinal string comparison.
+    /// </summary>
+    GreaterThanOrEqual,
+
+    /// <summary>
+    /// Field value is less than or equal to the filter value — numerically when both sides parse
+    /// as numbers (invariant culture), otherwise by ordinal string comparison.
+    /// </summary>
+    LessThanOrEqual,
 }
 
 /// <summary>
@@ -107,6 +119,8 @@ public sealed record MetadataFilter
                 MetadataFilterOperator.Contains => elements.Any(e => e.Contains(Value, StringComparison.Ordinal)),
                 MetadataFilterOperator.GreaterThan => elements.Any(e => CompareValues(e, Value) > 0),
                 MetadataFilterOperator.LessThan => elements.Any(e => CompareValues(e, Value) < 0),
+                MetadataFilterOperator.GreaterThanOrEqual => elements.Any(e => CompareValues(e, Value) >= 0),
+                MetadataFilterOperator.LessThanOrEqual => elements.Any(e => CompareValues(e, Value) <= 0),
                 _ => throw new InvalidOperationException($"Unknown filter operator {Operator}."),
             };
         }
@@ -118,6 +132,8 @@ public sealed record MetadataFilter
             MetadataFilterOperator.Contains => fieldValue.Contains(Value, StringComparison.Ordinal),
             MetadataFilterOperator.GreaterThan => CompareValues(fieldValue, Value) > 0,
             MetadataFilterOperator.LessThan => CompareValues(fieldValue, Value) < 0,
+            MetadataFilterOperator.GreaterThanOrEqual => CompareValues(fieldValue, Value) >= 0,
+            MetadataFilterOperator.LessThanOrEqual => CompareValues(fieldValue, Value) <= 0,
             _ => throw new InvalidOperationException($"Unknown filter operator {Operator}."),
         };
     }

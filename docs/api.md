@@ -391,6 +391,7 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `FieldScopedPhrase` | record | — | A double-quoted phrase restricted to a single field: title:"ssh tunnel" asks for the phrase at consecutive positions inside that field. |
 | `FieldScopedTerm` | record | — | One query term restricted to a single field: title:ssh is new FieldScopedTerm("title", "ssh"). |
 | `FieldType` | enum | — | The shape of a document field, used by MetadataFilter to interpret the stored string value when no explicit parsing is requested. |
+| `FilterString` | class | — | Parses a compact filter string into AND-ed MetadataFilter predicates: kind = "article" AND year &gt;= 2023 AND tag CONTAINS "nlp". |
 | `GenericEntityPatterns` | class | — | Generic built-in patterns that are not tied to any business domain. |
 | `GraphAwareSearchEngine` | class | `IGraphSearchEngine`, `ITextSearchEngine` | A decorator that layers a IKnowledgeGraphBridge over an existing engine: searching and writing are forwarded unchanged, and the IGraphSearchEngine surface adds… |
 | `GraphContext` | record | — | The answer a IKnowledgeGraphBridge returns for a sub-graph query around a set of entities: the local facts that touch them, plus the community summaries the… |
@@ -421,7 +422,10 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `QueryExpansion` | record | — | A free-text query atom carrying a search-time expansion operator: the base term (already tokenized to exactly one term) is matched against the index vocabulary… |
 | `QueryExpansionKind` | enum | — | How a query atom expands against the index vocabulary. |
 | `QueryFeatures` | enum | — | The optional LexiSharp query-syntax features a raw query can carry. Engines declare which ones they interpret; using an unsupported one is a hard error rather… |
+| `QueryJson` | class | — | Reads and writes the canonical JSON form of a QueryRequest. |
 | `QueryParser` | class | — | Splits a raw query on double quotes before tokenization — the tokenizer treats " as an ordinary separator and would destroy the delimiters — and recognizes the… |
+| `QueryRequest` | record | — | A search request as data: the raw query text, an optional filter string, paging and query-syntax flags. Use QueryJson to read or write its canonical JSON form. |
+| `QueryRequestSearchExtensions` | class | — | Runs a QueryRequest read from JSON or built by a caller against an engine. |
 | `QueryRoute` | record | — | The decision an IQueryRouter returns for a query: which route to run, and how confident the router is. |
 | `QueryScoreBound` | record struct | — | A scorer's theoretical upper bound for one query: no document in the corpus can score above UpperBound, and each term's share of that bound is listed. |
 | `QuerySuggester` | class | — | Builds "did you mean" suggestions for a query from the terms of an index vocabulary. |

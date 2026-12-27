@@ -628,6 +628,35 @@ The tokenizer must be the one the segments were written with: the dictionary hol
 so a lookup is by the normalized form. Mutations are not safe to interleave with a search in flight —
 apply them from one thread, the same contract `InMemoryTextIndex` documents.
 
+### One writer, many readers, and refreshing
+
+Opening a store acquires an exclusive cross-process writer lock (`store.lock`). A second open
+while that lock is held becomes a **read-only view** automatically: its `IsReadOnly` is true,
+reads and `Refresh()` work, and every write or commit throws `InvalidOperationException`. Use
+`SegmentedTextIndex.OpenReader(...)` to request a read-only view explicitly even when no writer is
+active.
+
+Readers hold a best-effort lease under `.leases/` while open. A commit that replaces the old
+segment keeps the previous generation on disk while any reader lease is active, and cleans old
+generations on a later commit once the readers have gone (a stale generation is harmless: opening
+always reads the newest one). `Refresh()` reloads the newest committed segment and any journal
+entries above its marker without reopening the directory:
+
+```csharp
+using var reader = SegmentedTextIndex.OpenReader("./corpus");
+using var writer = new SegmentedTextIndex("./corpus"); // same directory, one writer
+
+writer.Add(new SearchDocument("doc", "alpha"));
+using var committed = writer.Commit();
+
+if (reader.Refresh())
+    Assert.True(reader.Contains("doc"));
+```
+
+A commit releases its writer lock before returning the new store; the store returned by
+`Commit()`/`Merge()` acquires the lock again on its next write, so open readers and discarded
+commit results do not hold a directory locked forever.
+
 ### How a store opens its segments
 
 A store opens the segments already in its directory in one of two modes, and the choice is a measured

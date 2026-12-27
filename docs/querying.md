@@ -77,6 +77,22 @@ parameterized predicate over the `fields jsonb` column. ParadeDB's custom planne
 predicate shapes next to its BM25 operator, so it filters in C# over the whole match set instead
 (same semantics, no pushdown).
 
+### Filter strings
+
+`FilterString.Parse` builds the same `MetadataFilter` list from a compact expression, with
+positioned errors for bad syntax:
+
+```csharp
+IReadOnlyList<MetadataFilter> filters = FilterString.Parse(
+    "kind = \"article\" AND year >= 2023 AND title CONTAINS \"machine\"");
+
+var results = engine.Search("ranking", new SearchOptions(Filters: filters));
+```
+
+Conditions are joined by `AND`; operators are `=`, `!=`, `>`, `>=`, `<`, `<=` and `CONTAINS`
+(case-insensitive). Values may be unquoted words or single/double quoted strings with backslash
+escapes. `FilterString.Print` writes the canonical form back.
+
 ## Pagination
 
 `SearchOptions.Offset` cuts the page `[Offset, Offset + Limit)` out of a working window of
@@ -634,6 +650,28 @@ them by edit penalty and term document frequency, and reports the corrected text
 candidate is at least `PopularFactor` times more frequent. `TermSuggester` uses the index's
 ordered prefix range when available and falls back to the vocabulary scan. Both can also be
 constructed directly over any `ITextIndex` that implements `IVocabularyIndex`.
+
+## Query JSON
+
+`QueryRequest` is the JSON-friendly request envelope: raw query text, an optional filter string,
+limit, offset and the query-syntax flag. `QueryJson` reads and writes it in a versioned,
+deterministic canonical form; `ToSearchOptions` converts it, and the `SearchExtension` on
+`ITextSearchEngine` runs it directly:
+
+```csharp
+var request = QueryJson.Read("""
+    {"v":1,"q":"machine -draft","filter":"year >= 2023","limit":20,"offset":5}
+    """);
+
+IReadOnlyList<SearchResult> hits = engine.Search(request);
+
+string canonical = QueryJson.Write(request);
+```
+
+The document accepts `v` (required, `1`), `q`, `filter`, `limit`, `offset` and
+`parseQuerySyntax`. Defaults are omitted when written, unknown properties are rejected with the
+path in the message, and the filter string is normalized through `FilterString`. Reading a
+canonical document and writing it back produces the same bytes.
 
 ## Span-first API
 

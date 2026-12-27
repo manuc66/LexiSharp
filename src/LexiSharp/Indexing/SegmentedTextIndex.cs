@@ -96,13 +96,29 @@ public sealed class SegmentedTextIndex : ITextIndex, IVocabularyIndex, IAccumula
     /// <summary>Whether a commit or merge replaced this store, after which it refuses to write.</summary>
     private bool _superseded;
 
+    /// <summary>Whether this store was opened read-only with <see cref="OpenReader"/>.</summary>
+    private bool _readOnly;
+
+    /// <summary>Exclusive cross-process writer lock, or null on a read-only directory until first write.</summary>
+    private FileStream? _writerLock;
+
+    /// <summary>Best-effort cross-process reader lease held for this store's lifetime.</summary>
+    private FileStream? _readerLease;
+
+    /// <summary>The segment file currently backing the chain, for <see cref="Refresh"/>.</summary>
+    private string? _segmentPath;
+
+    private const string WriterLockFileName = "store.lock";
+    private const string LeaseDirectoryName = ".leases";
+
     private SegmentedTextIndex(
         string directory,
         ITokenizer tokenizer,
         SegmentChain chain,
         SegmentSourceMode mode,
         int? decodedCacheEntries,
-        JournalOptions journalOptions)
+        JournalOptions journalOptions,
+        string? segmentPath = null)
     {
         _directory = directory;
         _tokenizer = tokenizer;
@@ -111,6 +127,7 @@ public sealed class SegmentedTextIndex : ITextIndex, IVocabularyIndex, IAccumula
         _decodedCacheEntries = decodedCacheEntries;
         _journalOptions = journalOptions;
         _caches = [];
+        _segmentPath = segmentPath;
     }
 
     /// <summary>
@@ -151,6 +168,17 @@ public sealed class SegmentedTextIndex : ITextIndex, IVocabularyIndex, IAccumula
         SegmentSourceMode mode = SegmentSourceMode.Array,
         int? decodedCacheEntries = null,
         JournalOptions? journal = null)
+        : this(directory, tokenizer, mode, decodedCacheEntries, journal, openForWriting: true)
+    {
+    }
+
+    private SegmentedTextIndex(
+        string directory,
+        ITokenizer? tokenizer,
+        SegmentSourceMode mode,
+        int? decodedCacheEntries,
+        JournalOptions? journal,
+        bool openForWriting)
     {
         ArgumentNullException.ThrowIfNull(directory);
         LexiSharp.PathSafety.ThrowIfUnsafe(directory, nameof(directory));
@@ -160,7 +188,29 @@ public sealed class SegmentedTextIndex : ITextIndex, IVocabularyIndex, IAccumula
         _mode = mode;
         _journalOptions = (journal ?? JournalOptions.Default).Validated();
         _caches = [];
+        _readOnly = !openForWriting;
 
+        if (openForWriting)
+        {
+            try
+            {
+                _writerLock = AcquireWriterLock(directory);
+            }
+            catch (IOException)
+            {
+                // A second open of a directory owned by a live writer becomes a read-only view,
+                // exactly as many readers alongside the single writer require.
+                _readOnly = true;
+                AcquireReaderLease();
+            }
+        }
+        else
+        {
+            AcquireReaderLease();
+        }
+
+        try
+        {
         var segments = new List<SegmentTextIndex>();
         var owners = new List<IDisposable>();
 
@@ -175,6 +225,7 @@ public sealed class SegmentedTextIndex : ITextIndex, IVocabularyIndex, IAccumula
         foreach (string path in SegmentFiles(directory))
             newest = path;
 
+        _segmentPath = newest;
         long segmentSequence = 0;
 
         if (newest is not null)
@@ -228,6 +279,12 @@ public sealed class SegmentedTextIndex : ITextIndex, IVocabularyIndex, IAccumula
             throw new InvalidDataException(
                 $"{directory} holds durable journal entries this open was asked to ignore: open it with the journal enabled to replay them, or commit before disabling it");
         }
+        }
+        catch
+        {
+            ReleaseResources();
+            throw;
+        }
     }
 
     /// <summary>
@@ -241,7 +298,7 @@ public sealed class SegmentedTextIndex : ITextIndex, IVocabularyIndex, IAccumula
     /// after a clean shutdown means a torn record reached the file, which is worth looking at even
     /// though the store handled it.
     /// </remarks>
-    public long TruncatedJournalBytes { get; }
+    public long TruncatedJournalBytes { get; private set; }
 
     /// <summary>
     /// Applies the journal's entries above the segment's marker, in the order they were written.
@@ -274,14 +331,223 @@ public sealed class SegmentedTextIndex : ITextIndex, IVocabularyIndex, IAccumula
         }
     }
 
-    /// <summary>Refuses a write through a store that a commit or merge has replaced.</summary>
+    /// <summary>
+    /// Opens a read-only shared view of the store at <paramref name="directory"/> alongside any
+    /// writer. The view holds a best-effort reader lease so a concurrent commit can leave old segment
+    /// files in place while it is open, and <see cref="Refresh"/> reloads the newest committed segment
+    /// without reopening the directory.
+    /// </summary>
+    /// <param name="directory">The store directory.</param>
+    /// <param name="tokenizer">The tokenizer the segments were written with.</param>
+    /// <param name="mode">How segments are opened.</param>
+    /// <param name="decodedCacheEntries">Optional per-segment decoded posting cache.</param>
+    /// <param name="journal">Journal options used to replay pending writes; defaults to <see cref="JournalOptions.Default"/>.</param>
+    /// <returns>A read-only store; writes throw <see cref="InvalidOperationException"/>.</returns>
+    public static SegmentedTextIndex OpenReader(
+        string directory,
+        ITokenizer? tokenizer = null,
+        SegmentSourceMode mode = SegmentSourceMode.Array,
+        int? decodedCacheEntries = null,
+        JournalOptions? journal = null) =>
+        new(directory, tokenizer, mode, decodedCacheEntries, journal, openForWriting: false);
+
+    /// <summary>
+    /// Reloads the newest committed segment (and any journal entries above its marker) into this
+    /// read-only view.
+    /// </summary>
+    /// <returns><c>true</c> when the segment generation or journal sequence changed.</returns>
+    /// <exception cref="InvalidOperationException">
+    /// This store was not opened with <see cref="OpenReader"/>, or was superseded by <c>Commit</c> /
+    /// <c>Merge</c>.
+    /// </exception>
+    public bool Refresh()
+    {
+        if (!_readOnly)
+        {
+            throw new InvalidOperationException(
+                "Refresh is only supported on a store opened with OpenReader; reopen a writable store to reload it.");
+        }
+
+        if (_superseded)
+            throw new InvalidOperationException("this store was replaced by Commit or Merge");
+
+        string? newest = null;
+
+        foreach (string path in SegmentFiles(_directory))
+            newest = path;
+
+        string? previousSegment = _segmentPath;
+        long previousJournal = _journal?.LastSequence ?? 0;
+
+        _journal?.Dispose();
+        _journal = null;
+
+        foreach (var owner in _owners)
+            owner.Dispose();
+
+        _owners.Clear();
+        _caches.Clear();
+
+        var segments = new List<SegmentTextIndex>();
+        var owners = new List<IDisposable>();
+        long segmentSequence = 0;
+
+        if (newest is not null)
+        {
+            var handle = OpenSegment(newest, _tokenizer, _mode, _decodedCacheEntries);
+            segments.Add(handle.Index);
+            segmentSequence = handle.Index.JournalSequence;
+
+            if (handle.Owner is not null)
+                owners.Add(handle.Owner);
+        }
+
+        _owners.AddRange(owners);
+        _segmentPath = newest;
+        _chain = segments.Count == 0
+            ? new SegmentChain([EmptySegment()], _tokenizer)
+            : new SegmentChain(segments, _tokenizer);
+
+        if (_journalOptions.Enabled)
+        {
+            _journal = SegmentJournal.Open(_directory, _journalOptions);
+
+            if (segmentSequence > _journal.LastSequence)
+                _journal.StartAt(segmentSequence);
+
+            TruncatedJournalBytes = _journal.TruncatedBytes;
+            Replay(segmentSequence);
+        }
+        else if (SegmentJournal.HasEntriesAbove(_directory, segmentSequence))
+        {
+            throw new InvalidDataException(
+                $"{_directory} holds durable journal entries this open was asked to ignore: open it with the journal enabled to replay them, or commit before disabling it");
+        }
+
+        long currentJournal = _journal?.LastSequence ?? 0;
+        return !string.Equals(newest, previousSegment, StringComparison.Ordinal) || currentJournal != previousJournal;
+    }
+
+    /// <summary>Refuses a write through a store that a commit or merge has replaced, or a read-only view.</summary>
     private void EnsureWritable()
     {
+        if (_readOnly)
+        {
+            throw new InvalidOperationException(
+                "this store is a read-only view (another store holds the writer lock, or it was opened with OpenReader); dispose the writer or open a writable store when the lock is free");
+        }
+
         if (_superseded)
         {
             throw new InvalidOperationException(
                 "this store was replaced by Commit or Merge: write through the store it returned");
         }
+
+        if (_writerLock is null)
+            _writerLock = AcquireWriterLock(_directory);
+    }
+
+    private static FileStream? AcquireWriterLock(string directory)
+    {
+        Directory.CreateDirectory(directory);
+        string path = Path.Combine(directory, WriterLockFileName);
+
+        try
+        {
+            return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.None);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // A read-only directory opens as a read-only view; the first write asks for the lock and
+            // surfaces the UnauthorizedAccessException then, preserving the read-only replica contract.
+            return null;
+        }
+        catch (IOException exception)
+        {
+            throw new IOException(
+                $"The index directory '{directory}' is already open for writing by another store.",
+                exception);
+        }
+    }
+
+    private void AcquireReaderLease()
+    {
+        try
+        {
+            string directory = Path.Combine(_directory, LeaseDirectoryName);
+            Directory.CreateDirectory(directory);
+            string path = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".lease");
+            _readerLease = new FileStream(
+                path,
+                FileMode.CreateNew,
+                FileAccess.ReadWrite,
+                FileShare.None,
+                1,
+                FileOptions.DeleteOnClose);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // Read-only mounts and replicas cannot create a lease; reading still works.
+        }
+        catch (IOException)
+        {
+            // A lease is protective, not required to answer queries.
+        }
+    }
+
+    private bool HasActiveReaderLeases()
+    {
+        string directory = Path.Combine(_directory, LeaseDirectoryName);
+
+        if (!Directory.Exists(directory))
+            return false;
+
+        bool active = false;
+
+        foreach (string path in Directory.EnumerateFiles(directory, "*.lease"))
+        {
+            try
+            {
+                using (new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                }
+
+                try
+                {
+                    File.Delete(path);
+                }
+                catch (IOException)
+                {
+                }
+            }
+            catch (IOException)
+            {
+                active = true;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                active = true;
+            }
+        }
+
+        return active;
+    }
+
+    private void ReleaseResources()
+    {
+        _journal?.Dispose();
+        _journal = null;
+
+        foreach (var owner in _owners)
+            owner.Dispose();
+
+        _owners.Clear();
+
+        _writerLock?.Dispose();
+        _writerLock = null;
+
+        _readerLease?.Dispose();
+        _readerLease = null;
     }
 
     /// <summary>
@@ -296,6 +562,12 @@ public sealed class SegmentedTextIndex : ITextIndex, IVocabularyIndex, IAccumula
 
     /// <summary>How this store's segments are opened. A commit keeps the mode it was opened with.</summary>
     public SegmentSourceMode Mode => _mode;
+
+    /// <summary>
+    /// Whether this store is a read-only view (opened with <see cref="OpenReader"/>, or as a second
+    /// open while another writer holds the directory lock). Writes throw <see cref="InvalidOperationException"/>.
+    /// </summary>
+    public bool IsReadOnly => _readOnly;
 
     /// <summary>Documents indexed and not removed.</summary>
     public int Count => _chain.Count;
@@ -389,12 +661,14 @@ public sealed class SegmentedTextIndex : ITextIndex, IVocabularyIndex, IAccumula
 
         long sequence = _journal?.LastSequence ?? 0;
         SegmentChain merged = _chain.Merge(_tokenizer, sequence);
-        var result = new SegmentedTextIndex(_directory, _tokenizer, merged, _mode, _decodedCacheEntries, _journalOptions)
+        var result = new SegmentedTextIndex(_directory, _tokenizer, merged, _mode, _decodedCacheEntries, _journalOptions, _segmentPath)
         {
             _journal = _journal,
         };
 
         _journal = null;
+        _writerLock?.Dispose();
+        _writerLock = null;
         _superseded = true;
 
         return result;
@@ -441,6 +715,8 @@ public sealed class SegmentedTextIndex : ITextIndex, IVocabularyIndex, IAccumula
         _journal?.Dispose();
         _journal = null;
         _superseded = true;
+        _writerLock?.Dispose();
+        _writerLock = null;
 
         if (_journalOptions.Enabled)
             committed._journal = SegmentJournal.Open(_directory, _journalOptions, sequence);
@@ -517,16 +793,7 @@ public sealed class SegmentedTextIndex : ITextIndex, IVocabularyIndex, IAccumula
     /// the bytes the garbage collector owns. Set a mapped store on the <c>using</c> you would give any
     /// other disposable resource.
     /// </remarks>
-    public void Dispose()
-    {
-        _journal?.Dispose();
-        _journal = null;
-
-        foreach (var owner in _owners)
-            owner.Dispose();
-
-        _owners.Clear();
-    }
+    public void Dispose() => ReleaseResources();
 
     /// <summary>
     /// Opens one segment file in the mode given, with anything that must be released alongside it.
@@ -696,11 +963,27 @@ public sealed class SegmentedTextIndex : ITextIndex, IVocabularyIndex, IAccumula
         }
 
         File.Move(temporary, target, overwrite: true);
+        _segmentPath = target;
 
-        foreach (string path in SegmentFiles(_directory))
+        bool hasReaders = HasActiveReaderLeases();
+
+        if (!hasReaders)
         {
-            if (!string.Equals(path, target, StringComparison.Ordinal))
-                File.Delete(path);
+            foreach (string path in SegmentFiles(_directory))
+            {
+                if (string.Equals(path, target, StringComparison.Ordinal))
+                    continue;
+
+                try
+                {
+                    File.Delete(path);
+                }
+                catch (IOException)
+                {
+                    // A reader may have opened the replaced generation between the lease check and
+                    // this delete; leaving it is harmless because open reads the newest generation.
+                }
+            }
         }
 
         // A temporary segment beside a readable generation is the tail of a commit that was interrupted
