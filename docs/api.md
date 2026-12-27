@@ -391,6 +391,7 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `FacetSort` | enum | — | Ordering of matched facet values. |
 | `FacetValue` | record | — | A distinct field value and how many counted documents carry it. |
 | `FacetValueSearch` | class | — | Searches the values of a facet: keeps the counted values matching what the user typed, matching after normalization (case, accents, ligatures), by whole-value… |
+| `FacetValueSearchResult` | record | — | Result of a facet value search, including counts before the limit. |
 | `FacetedSearchResult` | record | — | Ranked results plus one bucket per requested facet field. |
 | `FieldRange` | record | — | A range constraint over a structured document field, produced by the query syntax (year:[2020 TO 2024], year:&gt;=2020). |
 | `FieldScopedPhrase` | record | — | A double-quoted phrase restricted to a single field: title:"ssh tunnel" asks for the phrase at consecutive positions inside that field. |
@@ -429,6 +430,7 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `QueryExpansionKind` | enum | — | How a query atom expands against the index vocabulary. |
 | `QueryFeatures` | enum | — | The optional LexiSharp query-syntax features a raw query can carry. Engines declare which ones they interpret; using an unsupported one is a hard error rather… |
 | `QueryJson` | class | — | Reads and writes the canonical JSON form of a QueryRequest. |
+| `QueryParseException` | class | `FormatException` | A syntax error reported by ParseStrict, with the position that failed. |
 | `QueryParser` | class | — | Splits a raw query on double quotes before tokenization — the tokenizer treats " as an ordinary separator and would destroy the delimiters — and recognizes the… |
 | `QueryRequest` | record | — | A search request as data: the raw query text, an optional filter string, paging and query-syntax flags. Use QueryJson to read or write its canonical JSON form. |
 | `QueryRequestSearchExtensions` | class | — | Runs a QueryRequest read from JSON or built by a caller against an engine. |

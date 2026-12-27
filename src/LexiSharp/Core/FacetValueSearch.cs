@@ -13,6 +13,19 @@ public enum FacetSort
     Count,
 }
 
+/// <summary>Result of a facet value search, including counts before the limit.</summary>
+/// <param name="Values">Matching values, limited and in the requested order.</param>
+/// <param name="TotalMatched">Number of values matching the text before <c>limit</c> was applied.</param>
+/// <param name="TotalValues">Number of distinct values in the facet before text filtering.</param>
+public sealed record FacetValueSearchResult(
+    IReadOnlyList<FacetValue> Values,
+    int TotalMatched,
+    int TotalValues)
+{
+    /// <summary>Whether more matching values exist beyond <see cref="Values"/>.</summary>
+    public bool HasMore => Values.Count < TotalMatched;
+}
+
 /// <summary>
 /// Searches the values of a facet: keeps the counted values matching what the user typed, matching
 /// after normalization (case, accents, ligatures), by whole-value prefix or by words, with a small
@@ -38,6 +51,24 @@ public static class FacetValueSearch
         IReadOnlyList<FacetValue> values,
         string? text = null,
         int limit = DefaultLimit,
+        FacetSort sortBy = FacetSort.Alpha) =>
+        Search(values, text, limit, sortBy).Values;
+
+    /// <summary>
+    /// Filters <paramref name="values"/> by <paramref name="text"/> and returns the limited page
+    /// plus the counts before limitation.
+    /// </summary>
+    /// <param name="values">Counted facet values.</param>
+    /// <param name="text">What the user typed; null or empty keeps every value.</param>
+    /// <param name="limit">Maximum values returned; at least 1. Default <see cref="DefaultLimit"/>.</param>
+    /// <param name="sortBy">Value order or count order. Default <see cref="FacetSort.Alpha"/>.</param>
+    /// <returns>The limited values and the pre-limit counts.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="values"/> is null.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="limit"/> is less than 1.</exception>
+    public static FacetValueSearchResult Search(
+        IReadOnlyList<FacetValue> values,
+        string? text = null,
+        int limit = DefaultLimit,
         FacetSort sortBy = FacetSort.Alpha)
     {
         ArgumentNullException.ThrowIfNull(values);
@@ -46,7 +77,7 @@ public static class FacetValueSearch
             throw new ArgumentOutOfRangeException(nameof(limit), limit, "The limit must be at least 1.");
 
         if (values.Count == 0)
-            return Array.Empty<FacetValue>();
+            return new FacetValueSearchResult(Array.Empty<FacetValue>(), 0, 0);
 
         string normalized = Normalize(text ?? string.Empty);
         IReadOnlyList<string> inputWords = Words(normalized);
@@ -59,6 +90,8 @@ public static class FacetValueSearch
             if (inputWords.Count == 0 || Matches(value.Value, normalized, inputWords))
                 hits.Add(value);
         }
+
+        int totalMatched = hits.Count;
 
         if (sortBy == FacetSort.Count)
         {
@@ -76,7 +109,7 @@ public static class FacetValueSearch
         if (hits.Count > limit)
             hits.RemoveRange(limit, hits.Count - limit);
 
-        return hits;
+        return new FacetValueSearchResult(hits, totalMatched, values.Count);
     }
 
     /// <summary>Normalizes text for facet matching: lower case, accents and ligatures folded.</summary>

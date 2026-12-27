@@ -32,7 +32,11 @@ public sealed record FacetedSearchResult(
 /// <param name="Values">Distinct values by count (descending), then value (ascending, ordinal).</param>
 public sealed record FacetBucket(
     string Field,
-    IReadOnlyList<FacetValue> Values);
+    IReadOnlyList<FacetValue> Values)
+{
+    /// <summary>Number of distinct values counted for this field, before any value limit.</summary>
+    public int DistinctCount => Values.Count;
+}
 
 /// <summary>A distinct field value and how many counted documents carry it.</summary>
 /// <param name="Value">The value as stored on the document (ordinal comparison).</param>

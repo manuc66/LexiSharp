@@ -62,6 +62,22 @@ public class FacetValueSearchTests
     }
 
     [Fact]
+    public void Search_ReportsPreLimitMatchAndDistinctCounts()
+    {
+        var result = FacetValueSearch.Search(Values, "sho", limit: 2);
+
+        Assert.Equal(["Shoe care", "Shoes"], result.Values.Select(v => v.Value));
+        Assert.Equal(3, result.TotalMatched);
+        Assert.Equal(Values.Length, result.TotalValues);
+        Assert.True(result.HasMore);
+
+        var complete = FacetValueSearch.Search(Values, null, limit: 100);
+        Assert.Equal(Values.Length, complete.TotalMatched);
+        Assert.Equal(Values.Length, complete.TotalValues);
+        Assert.False(complete.HasMore);
+    }
+
+    [Fact]
     public void Match_RejectsNullValuesAndNonPositiveLimit()
     {
         Assert.Throws<ArgumentNullException>(() => FacetValueSearch.Match(null!));
@@ -89,6 +105,29 @@ public class FacetValueSearchTests
     }
 
     [Fact]
+    public void EngineAndTypedIndex_SearchFacetValuesPage_ExposeTotals()
+    {
+        var index = new InMemoryTextIndex();
+        index.Add(new SearchDocument("1", "fast car", new Dictionary<string, string> { ["kind"] = "article" }));
+        index.Add(new SearchDocument("2", "fast car", new Dictionary<string, string> { ["kind"] = "article" }));
+        index.Add(new SearchDocument("3", "fast car", new Dictionary<string, string> { ["kind"] = "talk" }));
+        var engine = new RankedTextSearchEngine(index, new Bm25Scorer());
+
+        var page = ((IFacetedSearchEngine)engine).SearchFacetValuesPage("fast", "kind", limit: 1);
+
+        Assert.Equal("article", Assert.Single(page.Values).Value);
+        Assert.Equal(2, page.TotalMatched);
+        Assert.Equal(2, page.TotalValues);
+        Assert.True(page.HasMore);
+
+        var empty = ((IFacetedSearchEngine)engine).SearchFacetValuesPage(
+            "fast", "missing", "a", limit: 1);
+        Assert.Empty(empty.Values);
+        Assert.Equal(0, empty.TotalMatched);
+        Assert.Equal(0, empty.TotalValues);
+    }
+
+    [Fact]
     public void TypedIndex_SearchFacetValues_ReturnsMatchingCounts()
     {
         var index = new LexiSharpIndex<Document>(o =>
@@ -104,6 +143,11 @@ public class FacetValueSearchTests
         var values = index.SearchFacetValues("fast", "kind", text: "ar");
 
         Assert.Equal(new FacetValue("article", 2), Assert.Single(values));
+
+        var page = index.SearchFacetValuesPage("fast", "kind", text: "a", limit: 1);
+        Assert.Equal("article", Assert.Single(page.Values).Value);
+        Assert.Equal(1, page.TotalMatched);
+        Assert.Equal(2, page.TotalValues);
     }
 
     private sealed record Document(string Id, string Text, string Kind);

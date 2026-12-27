@@ -616,4 +616,36 @@ public class NumericFacetingTests
         Assert.False(request.IsHistogram);
         Assert.True(NumericFacetRequest.Histogram("price", 2).IsHistogram);
     }
+
+    [Fact]
+    public void NumericBuckets_ReportMinAndMaxOverTheWholeMatchSet()
+    {
+        var engine = CreateMixedEngine();
+
+        var page = engine.SearchWithNumericFacets(
+            "alpha",
+            Page,
+            numericFacets: [NumericFacetRequest.Ranges("price", [10, 20])]);
+
+        var bucket = Assert.Single(page.NumericBuckets);
+        Assert.Equal(-3, bucket.Min);
+        Assert.Equal(25.5, bucket.Max);
+    }
+
+    [Fact]
+    public void NumericBuckets_HaveNoMinOrMaxWhenNoValueParses()
+    {
+        var engine = CreateEngine(("1", "n/a"), ("2", null));
+
+        var page = engine.SearchWithNumericFacets(
+            "alpha",
+            Page,
+            numericFacets: [NumericFacetRequest.Ranges("price", [0, 10])]);
+
+        var bucket = Assert.Single(page.NumericBuckets);
+        Assert.Null(bucket.Min);
+        Assert.Null(bucket.Max);
+        Assert.Equal(1, bucket.UnparseableCount);
+    }
+
 }

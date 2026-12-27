@@ -504,10 +504,42 @@ public sealed class LexiSharpIndex<TDocument> : IDisposable
         if (coreOptions.IsEmpty)
             return Array.Empty<FacetValue>();
 
+        return SearchFacetValuesPage(effectiveQuery, field, text, limit, sortBy, options).Values;
+    }
+
+    /// <summary>
+    /// Same as <see cref="SearchFacetValues(string, string, string?, int, FacetSort, LexiSharpQueryOptions?)"/>,
+    /// returning the number of matching values before the limit and the total distinct count.
+    /// </summary>
+    /// <param name="query">Raw query text.</param>
+    /// <param name="field">Facet field to search.</param>
+    /// <param name="text">Text to match values against; null or empty keeps every value.</param>
+    /// <param name="limit">Maximum values returned; at least 1. Default <see cref="FacetValueSearch.DefaultLimit"/>.</param>
+    /// <param name="sortBy">Value or count ordering. Default <see cref="FacetSort.Alpha"/>.</param>
+    /// <param name="options">Optional per-search options.</param>
+    /// <returns>The limited values and pre-limit counts.</returns>
+    public FacetValueSearchResult SearchFacetValuesPage(
+        string query,
+        string field,
+        string? text = null,
+        int limit = FacetValueSearch.DefaultLimit,
+        FacetSort sortBy = FacetSort.Alpha,
+        LexiSharpQueryOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        ArgumentException.ThrowIfNullOrWhiteSpace(field);
+
+        var effectiveQuery = Fuzzify(query);
+        var coreOptions = (options ?? LexiSharpQueryOptions.Default).ToCore()
+            with { FuzzyOnlyOutOfVocabulary = _fuzzyOnlyOutOfVocabulary };
+
+        if (coreOptions.IsEmpty)
+            return new FacetValueSearchResult(Array.Empty<FacetValue>(), 0, 0);
+
         var faceted = _baseEngine.SearchWithFacets(effectiveQuery, coreOptions, [field]);
         return faceted.Buckets.Count == 0
-            ? Array.Empty<FacetValue>()
-            : FacetValueSearch.Match(faceted.Buckets[0].Values, text, limit, sortBy);
+            ? new FacetValueSearchResult(Array.Empty<FacetValue>(), 0, 0)
+            : FacetValueSearch.Search(faceted.Buckets[0].Values, text, limit, sortBy);
     }
 
     /// <summary>

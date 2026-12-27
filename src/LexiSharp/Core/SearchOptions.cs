@@ -179,6 +179,16 @@ public sealed record SearchOptions(
     public bool HasSort => Sort is { Count: > 0 };
 
     /// <summary>
+    /// Optional document field whose value collapses matches to one result: only the first
+    /// document for each distinct value survives, in ranking order (or in <see cref="Sort"/>
+    /// order when sorting). Documents missing the field are not collapsed. Default <c>null</c>.
+    /// </summary>
+    public string? Distinct { get; init; }
+
+    /// <summary>Whether <see cref="Distinct"/> is configured.</summary>
+    public bool HasDistinct => Distinct is not null;
+
+    /// <summary>
     /// Optional boolean filter expression over <see cref="SearchDocument.Fields"/>, combined with
     /// <see cref="Filters"/> by AND. Default <c>null</c>.
     /// </summary>

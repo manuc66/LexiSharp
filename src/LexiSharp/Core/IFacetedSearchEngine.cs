@@ -101,6 +101,26 @@ public interface IFacetedSearchEngine : ITextSearchEngine
         string? text = null,
         int limit = FacetValueSearch.DefaultLimit,
         FacetSort sortBy = FacetSort.Alpha,
+        SearchOptions? options = null) =>
+        SearchFacetValuesPage(query, field, text, limit, sortBy, options).Values;
+
+    /// <summary>
+    /// Same as <see cref="SearchFacetValues(string, string, string?, int, FacetSort, SearchOptions?)"/>,
+    /// returning the pre-limit counts alongside the limited values.
+    /// </summary>
+    /// <param name="query">Raw query text.</param>
+    /// <param name="field">Facet field to search.</param>
+    /// <param name="text">Text to match values against; null or empty keeps every value.</param>
+    /// <param name="limit">Maximum values returned; at least 1. Default <see cref="FacetValueSearch.DefaultLimit"/>.</param>
+    /// <param name="sortBy">Value or count ordering. Default <see cref="FacetSort.Alpha"/>.</param>
+    /// <param name="options">Optional search options.</param>
+    /// <returns>The limited values, total matched count and total distinct count.</returns>
+    FacetValueSearchResult SearchFacetValuesPage(
+        string query,
+        string field,
+        string? text = null,
+        int limit = FacetValueSearch.DefaultLimit,
+        FacetSort sortBy = FacetSort.Alpha,
         SearchOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(query);
@@ -108,8 +128,8 @@ public interface IFacetedSearchEngine : ITextSearchEngine
 
         FacetedSearchResult faceted = SearchWithFacets(query, options, [field]);
         return faceted.Buckets.Count == 0
-            ? Array.Empty<FacetValue>()
-            : FacetValueSearch.Match(faceted.Buckets[0].Values, text, limit, sortBy);
+            ? new FacetValueSearchResult(Array.Empty<FacetValue>(), 0, 0)
+            : FacetValueSearch.Search(faceted.Buckets[0].Values, text, limit, sortBy);
     }
 
 

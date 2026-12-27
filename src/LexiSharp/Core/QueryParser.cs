@@ -232,7 +232,7 @@ public sealed record RawQuerySegments(
 /// literal. Field names are matched by the vocabulary's own comparer.
 /// </para>
 /// </remarks>
-public static class QueryParser
+public static partial class QueryParser
 {
     /// <summary>
     /// Tokenizes <paramref name="query"/> into free terms, phrase constraints and expansion

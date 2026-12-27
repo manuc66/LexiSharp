@@ -19,7 +19,8 @@ say so in the notes (`NotSupportedException` rather than a silent no-op — see
   scoring. See [Metadata filters](#metadata-filters).
 - **Pagination** — `SearchOptions.Offset` cuts any window `[Offset, Offset + Limit)` of the
   ranking, honored by the stock engine, the boost/rerank decorators, the hybrid merger and
-  every SQL backend.
+  every SQL backend. `SearchOptions.Sort` / `SearchAfter` add field sorting and cursor pages,
+  and `SearchOptions.Distinct` collapses matches per field value.
 - **Phrase queries** — a double-quoted segment must appear at consecutive positions while
   the free terms around it keep scoring. See [Phrase queries](#phrase-queries).
 - **Required & prohibited terms** — a leading `+` on a whitespace-delimited token requires it,
@@ -45,8 +46,9 @@ say so in the notes (`NotSupportedException` rather than a silent no-op — see
 - **Synonyms** — `SynonymMap` applies one-way rewrites and bidirectional groups to free
   query terms, one level deep. See [Synonyms](#synonyms).
 - **Facets** — `SearchWithFacets` returns the ranked page plus value counts per requested
-  field over the whole match set, and `SearchWithNumericFacets` adds half-open numeric ranges
-  or a histogram. See [Facets](#facets).
+  field over the whole match set, `SearchFacetValues` searches within facet values, and
+  `SearchWithNumericFacets` adds half-open numeric ranges or a histogram with min/max stats.
+  See [Facets](#facets).
 - **Span-first API** — every text entry point has a `ReadOnlySpan<char>` overload, so a
   query in a buffer need not be copied into a `string`. See
   [Span-first API](#span-first-api).
@@ -167,6 +169,51 @@ ordinally otherwise; missing fields sort last regardless of direction, and ties 
 document id. `Search` also honours `Sort` and `SearchAfter` (returning the page only), while
 `SearchSorted` adds `SearchPage.NextCursor`. The cursor requires `Sort`, a zero `Offset`, and must
 come from the same sort shape. Query gates, filters, facets and minimum score still apply.
+
+### Distinct results
+
+Set `SearchOptions.Distinct` to a field name to keep at most one result per value of that field:
+
+```csharp
+var results = engine.Search("fast car", new SearchOptions
+{
+    Distinct = "sku",
+    Sort = [new SortField("price")],
+});
+```
+
+The first document for each value in ranking (or `Sort`) order survives; documents that do not
+carry the field are not collapsed. `Offset`/`Limit` cut the page after collapsing, so pages do
+not repeat a value. Facet counts still cover the whole match set, independently of `Distinct`.
+A blank field name is rejected with `ArgumentException`.
+
+## Strict query syntax
+
+`QueryParser.ParseStrict` reads the same query language as `QueryParser.Parse`, but rejects
+malformed syntax with a `QueryParseException` carrying `Line`, `Column` and `Position` rather
+than treating the broken part as plain text. It is intended for queries built by programs, query
+builders or LLMs:
+
+```csharp
+try
+{
+    ParsedQuery parsed = QueryParser.ParseStrict(
+        "title:\"machine learning\" +year:>=2023 -draft",
+        tokenizer,
+        knownFields);
+}
+catch (QueryParseException error)
+{
+    // error.Line, error.Column, error.Position, error.Message
+}
+```
+
+Strict mode rejects unterminated or empty quoted phrases, dangling or repeated `+`/`-`
+operators, malformed ranges (`year:[2020 2024]`, `year:[2020 TO 2024`), missing comparison
+values, invalid regular expressions, malformed wildcard/prefix atoms and fuzzy counts outside
+`0..2`. When a field vocabulary is supplied, every `name:` prefix must name a known field;
+without one, colons stay ordinary text as in the permissive parser. Valid queries produce the
+same `ParsedQuery` as `QueryParser.Parse`.
 
 ## Phrase queries
 
@@ -580,9 +627,10 @@ foreach (var bucket in page.Buckets)
 
 `Results` is identical to `Search` for the same arguments. Counts cover every document that
 passes the metadata filters, the phrase gates and the score thresholds — the whole match set —
-independently of `Offset`/`Limit`, which only cut `Results`. A document missing a field does
-not count for it (faceting reads `Fields` only, not `Category`), and fields no matching
-document carries are omitted from `Buckets`. Currently stock-engine only.
+independently of `Offset`/`Limit` (and `Distinct`), which only cut `Results`. A document missing a
+field does not count for it (faceting reads `Fields` only, not `Category`), and fields no matching
+document carries are omitted from `Buckets`. Each bucket exposes `DistinctCount` (the number of
+distinct values before any value limit). Currently stock-engine only.
 
 ### Facet value search
 
@@ -598,9 +646,13 @@ IReadOnlyList<FacetValue> values = ((IFacetedSearchEngine)engine).SearchFacetVal
 ```
 
 `FacetValueSearch.Match(values, text, limit, sortBy)` applies the same rules to counts already in
-hand. Matching normalizes case and accents, accepts whole-value prefixes, matches words by prefix,
-and allows `0`/`1`/`2` edits by input-word length (up to 4/5–8/9+ characters). The default order is
-`FacetSort.Alpha`; `FacetSort.Count` orders by document count then value.
+hand and returns the limited list; `FacetValueSearch.Search` returns a `FacetValueSearchResult`
+with `Values`, `TotalMatched` (matching values before the limit), `TotalValues` (all distinct
+facet values) and `HasMore`. The interface and typed facade expose the same page through
+`SearchFacetValuesPage`. Matching normalizes case and accents, accepts whole-value prefixes,
+matches words by prefix, and allows `0`/`1`/`2` edits by input-word length (up to 4/5–8/9+
+characters). The default order is `FacetSort.Alpha`; `FacetSort.Count` orders by document count
+then value.
 
 ### Numeric ranges and histograms
 
@@ -645,6 +697,10 @@ missing the field does not count, exactly as for the string facets. A value that
 lists it. `MetadataFilter` falls back to an ordinal string comparison for such a value, because
 a filter still has to answer `year > 2023` on a field holding the odd non-number; a range facet
 cannot, because its edges are numbers and a non-number has no position among them.
+
+Each `NumericFacetBucket` also reports `Min` and `Max` over every finite parseable value in the
+whole match set (both `null` when none parsed), independent of the requested ranges and
+histogram boundaries.
 
 Counts cover the whole match set independently of `Offset`/`Limit`, and `Results` is identical
 to `Search`. String facets are unchanged — a `SearchWithFacets` call leaves `NumericBuckets`

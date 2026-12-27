@@ -175,7 +175,12 @@ public sealed partial class RankedTextSearchEngine
                         : Histogram(_numericValues[i], _numeric[i].BucketCount)
                     : ExplicitRanges(_numericValues[i], _numeric[i].Boundaries!);
 
-                buckets.Add(new NumericFacetBucket(_numeric[i].Field, ranges, _unparseable[i]));
+                var sortedValues = _numericValues[i];
+                buckets.Add(new NumericFacetBucket(_numeric[i].Field, ranges, _unparseable[i])
+                {
+                    Min = sortedValues.Count > 0 ? sortedValues[0] : null,
+                    Max = sortedValues.Count > 0 ? sortedValues[^1] : null,
+                });
             }
 
             return buckets;

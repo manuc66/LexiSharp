@@ -155,7 +155,20 @@ public sealed record NumericFacetRequest
 public sealed record NumericFacetBucket(
     string Field,
     IReadOnlyList<NumericFacetRange> Ranges,
-    int UnparseableCount);
+    int UnparseableCount)
+{
+    /// <summary>
+    /// Smallest finite parseable value counted over the whole match set, or <c>null</c> when no
+    /// counted document carried a parseable value. Independent of the requested ranges.
+    /// </summary>
+    public double? Min { get; init; }
+
+    /// <summary>
+    /// Largest finite parseable value counted over the whole match set, or <c>null</c> when no
+    /// counted document carried a parseable value. Independent of the requested ranges.
+    /// </summary>
+    public double? Max { get; init; }
+}
 
 /// <summary>
 /// One numeric bucket: how many counted documents fall between <c>From</c> and <c>To</c> — in
