@@ -449,6 +449,26 @@ public class SparseTextSearchEngineTests
     }
 
     [Fact]
+    public void Index_WithAFailingEmbedding_LeavesThePreviousCorpusIntact()
+    {
+        var provider = new StubSparseProvider(text =>
+            text == "bad"
+                ? throw new InvalidOperationException("provider failed")
+                : new Dictionary<string, float> { ["t"] = 1f });
+        var engine = new SparseTextSearchEngine(provider);
+
+        engine.Index(new[] { Doc("old", "old") });
+
+        Assert.Throws<InvalidOperationException>(() => engine.Index(new[]
+        {
+            Doc("new", "new"),
+            Doc("bad", "bad"),
+        }));
+
+        Assert.Equal("old", Assert.Single(engine.Documents).Id);
+    }
+
+    [Fact]
     public void EmbeddingUse_IsReportedToTheProvider()
     {
         var provider = new RecordingSparseProvider(Embed);

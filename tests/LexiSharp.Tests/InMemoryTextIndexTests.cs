@@ -142,6 +142,35 @@ public class InMemoryTextIndexTests
     }
 
     [Fact]
+    public void Index_WithInvalidDocument_LeavesPreviousCorpusIntact()
+    {
+        var index = Create(("old", "red"));
+
+        Assert.Throws<ArgumentNullException>(() => index.Index(new[]
+        {
+            new SearchDocument("new", "blue"),
+            null!,
+        }));
+
+        Assert.Equal(1, index.Count);
+        Assert.True(index.Contains("old"));
+        Assert.False(index.Contains("new"));
+
+        Assert.Throws<ArgumentException>(() => index.Index(new[]
+        {
+            new SearchDocument("new", "blue"),
+            new SearchDocument(
+                "bad",
+                "green",
+                TextFields: new Dictionary<string, string>(StringComparer.Ordinal) { [" "] = "value" }),
+        }));
+
+        Assert.Equal(1, index.Count);
+        Assert.True(index.Contains("old"));
+        Assert.False(index.Contains("new"));
+    }
+
+    [Fact]
     public void Clear_ResetsEverything()
     {
         var index = Create(("1", "red"));

@@ -1084,9 +1084,24 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
     {
         ArgumentNullException.ThrowIfNull(documents);
 
+        // Materialize and validate the whole batch before clearing: a null document or an invalid
+        // field name mid-sequence must leave the previous corpus intact.
+        IReadOnlyList<SearchDocument> list = documents as IReadOnlyList<SearchDocument> ?? documents.ToList();
+
+        foreach (SearchDocument document in list)
+        {
+            ArgumentNullException.ThrowIfNull(document);
+
+            if (document.TextFields is { Count: > 0 } textFields)
+            {
+                foreach (string field in textFields.Keys)
+                    TextFields.ValidateNamed(field, nameof(SearchDocument.TextFields));
+            }
+        }
+
         Clear();
 
-        foreach (var document in documents)
+        foreach (SearchDocument document in list)
             Add(document);
     }
 

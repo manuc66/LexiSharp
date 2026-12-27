@@ -146,10 +146,27 @@ public sealed class SparseTextSearchEngine : ITextSearchEngine, IQuerySyntaxSupp
     {
         ArgumentNullException.ThrowIfNull(documents);
 
+        // Embed and validate the whole batch before clearing: a provider failure part-way through
+        // must leave the previous corpus intact.
+        IReadOnlyList<SearchDocument> list = documents as IReadOnlyList<SearchDocument> ?? documents.ToList();
+
+        foreach (SearchDocument document in list)
+            ArgumentNullException.ThrowIfNull(document);
+
+        var vectors = new IReadOnlyDictionary<string, float>?[list.Count];
+
+        for (int i = 0; i < list.Count; i++)
+        {
+            vectors[i] = _embeddings
+                .GetSparseEmbeddingAsync(list[i].Text, EmbeddingUse.Passage)
+                .GetAwaiter()
+                .GetResult();
+        }
+
         Clear();
 
-        foreach (var document in documents)
-            Add(document);
+        for (int i = 0; i < list.Count; i++)
+            AddVector(list[i], vectors[i]);
     }
 
     /// <inheritdoc />
