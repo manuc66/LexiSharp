@@ -236,6 +236,48 @@ public class SparseIndexStorageTests
         Assert.Throws<InvalidDataException>(() => SparseIndexStorage.LoadBlockMax(bad, provider));
     }
 
+    private static void Rehash(byte[] bytes, int section)
+    {
+        int at = 64 + section * 24;
+        int off = (int)BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan(at + 4));
+        int len = (int)BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan(at + 12));
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(at + 20), SegmentJournal.Crc32(bytes.AsSpan(off, len)));
+        byte[] headAndTable = [.. bytes.AsSpan(0, 56), .. bytes.AsSpan(64, 120)];
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(56), SegmentJournal.Crc32(headAndTable));
+    }
+
+    [Fact]
+    public void ForgedBlockMaxLayoutsWithValidChecksumsAreRejected()
+    {
+        var provider = new QueryProvider(new Dictionary<string, float> { ["alpha"] = 1f });
+        var engine = new SparseBlockMaxSearchEngine(Entries(), provider);
+        byte[] valid = SparseIndexStorage.SaveBlockMax(engine);
+        int layoutOff = (int)BinaryPrimitives.ReadInt64LittleEndian(valid.AsSpan(64 + 3 * 24 + 4));
+        int orderOff = (int)BinaryPrimitives.ReadInt64LittleEndian(valid.AsSpan(64 + 4 * 24 + 4));
+
+        byte[] badBlockId = valid.ToArray();
+        BinaryPrimitives.WriteInt32LittleEndian(badBlockId.AsSpan(layoutOff + 48), 77);
+        Rehash(badBlockId, 3);
+        Assert.Throws<InvalidDataException>(() => SparseIndexStorage.LoadBlockMax(badBlockId, provider));
+
+        byte[] badWeight = valid.ToArray();
+        BinaryPrimitives.WriteInt32LittleEndian(badWeight.AsSpan(layoutOff + 24), BitConverter.SingleToInt32Bits(float.NaN));
+        Rehash(badWeight, 3);
+        Assert.Throws<InvalidDataException>(() => SparseIndexStorage.LoadBlockMax(badWeight, provider));
+
+        byte[] badOrder = valid.ToArray();
+        int first = BinaryPrimitives.ReadInt32LittleEndian(badOrder.AsSpan(orderOff));
+        BinaryPrimitives.WriteInt32LittleEndian(badOrder.AsSpan(orderOff + 4), first);
+        Rehash(badOrder, 4);
+        Assert.Throws<InvalidDataException>(() => SparseIndexStorage.LoadBlockMax(badOrder, provider));
+
+        byte[] badBlockSize = valid.ToArray();
+        BinaryPrimitives.WriteInt32LittleEndian(badBlockSize.AsSpan(16), 0);
+        byte[] headAndTable = [.. badBlockSize.AsSpan(0, 56), .. badBlockSize.AsSpan(64, 120)];
+        BinaryPrimitives.WriteUInt32LittleEndian(badBlockSize.AsSpan(56), SegmentJournal.Crc32(headAndTable));
+        Assert.Throws<InvalidDataException>(() => SparseIndexStorage.LoadBlockMax(badBlockSize, provider));
+    }
+
     [Fact]
     public void SaveRejectsNonStorableEntriesAndDuplicateIds()
     {
