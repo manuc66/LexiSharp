@@ -461,6 +461,45 @@ public class SparseBlockMaxSearchEngineTests
         }
     }
 
+    [Theory]
+    [InlineData(SparseBlockPrecision.Float32, SparseBlockOrder.Cluster, 8)]
+    [InlineData(SparseBlockPrecision.Uint8, SparseBlockOrder.Cluster, 32)]
+    [InlineData(SparseBlockPrecision.Float32, SparseBlockOrder.Insertion, 1)]
+    public void StorageSnapshotRestoresTheBuiltLayoutWithoutRecomputing(
+        SparseBlockPrecision precision, SparseBlockOrder order, int blockSize)
+    {
+        var query = new Dictionary<string, float> { ["cat"] = 1f, ["dog"] = 2f, ["bird"] = 0.5f };
+        var options = new SparseBlockMaxOptions { Precision = precision, Order = order, BlockSize = blockSize };
+        var (_, engine, provider) = Pair(SampleEntries(), query, options);
+        var snapshot = engine.ExportStorageSnapshot();
+        var restored = new SparseBlockMaxSearchEngine(snapshot, provider);
+
+        Assert.Equal(engine.Options, restored.Options);
+        Assert.Equal(engine.BlockCount, restored.BlockCount);
+        Assert.Equal(snapshot.Order, restored.ExportStorageSnapshot().Order);
+        Assert.Equal(snapshot.QuantizationMaxWeight, restored.ExportStorageSnapshot().QuantizationMaxWeight);
+        if (precision == SparseBlockPrecision.Uint8)
+            Assert.True(snapshot.QuantizationMaxWeight > 0);
+
+        foreach (var searchOptions in new[]
+                 {
+                     new SearchOptions(Limit: 10),
+                     new SearchOptions(Limit: 3, Offset: 1, MinimumScore: 1.0, TieBreak: TieBreak.InsertionOrder),
+                     new SearchOptions(
+                         Limit: 10,
+                         Filters: [new MetadataFilter("topic", MetadataFilterOperator.Equal, "a")],
+                         ExcludedDocumentIds: new HashSet<string> { "d5" }),
+                 })
+        {
+            var expected = engine.Search("q", searchOptions);
+            var actual = restored.Search("q", searchOptions);
+            Assert.Equal(expected.Select(r => r.DocumentId), actual.Select(r => r.DocumentId));
+
+            for (int i = 0; i < expected.Count; i++)
+                Assert.Equal(expected[i].Score, actual[i].Score, 1e-9);
+        }
+    }
+
     [Fact]
     public void EmptySnapshotAndEmptyQueryReturnEmpty()
     {

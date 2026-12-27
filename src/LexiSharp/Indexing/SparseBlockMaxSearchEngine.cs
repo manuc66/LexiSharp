@@ -136,6 +136,7 @@ public sealed class SparseBlockMaxSearchEngine : ITextSearchEngine, IQuerySyntax
     private readonly float[]? _postingFloatWeights;
     private readonly byte[]? _postingByteWeights;
     private readonly int _blockCount;
+    private readonly double _quantizationMaxWeight;
     private readonly int[] _blockOffsets;
     private readonly int[] _blockIds;
     private readonly int[] _blockPostingStarts;
@@ -244,8 +245,9 @@ public sealed class SparseBlockMaxSearchEngine : ITextSearchEngine, IQuerySyntax
         _documents = Array.AsReadOnly(_documentArray);
         DocVector[] docs = [.. docList];
 
-        if (options.Precision == SparseBlockPrecision.Uint8)
-            QuantizeDocuments(docs);
+        _quantizationMaxWeight = options.Precision == SparseBlockPrecision.Uint8
+            ? QuantizeDocuments(docs)
+            : 0;
 
         _order = options.Order == SparseBlockOrder.Cluster
             ? BuildClusterOrder(docs, _termCount)
@@ -272,6 +274,62 @@ public sealed class SparseBlockMaxSearchEngine : ITextSearchEngine, IQuerySyntax
         _blockPostingStarts = layout.BlockPostingStarts;
         _floatMaxima = layout.FloatMaxima;
         _byteMaxima = layout.ByteMaxima;
+    }
+
+    internal SparseBlockMaxSearchEngine(
+        SparseBlockMaxStorageSnapshot snapshot,
+        ISparseEmbeddingProvider embeddings)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        ArgumentNullException.ThrowIfNull(embeddings);
+        _embeddings = embeddings;
+        _options = snapshot.Options;
+        _documentArray = snapshot.Documents;
+        _documents = Array.AsReadOnly(_documentArray);
+        _order = snapshot.Order;
+        _termCount = snapshot.TermNames.Length;
+        _termIds = new Dictionary<string, int>(_termCount, StringComparer.Ordinal);
+        for (int i = 0; i < snapshot.TermNames.Length; i++)
+            _termIds[snapshot.TermNames[i]] = i;
+        _blockCount = snapshot.BlockCount;
+        _quantizationMaxWeight = snapshot.QuantizationMaxWeight;
+        _postingOffsets = snapshot.PostingOffsets;
+        _postingPositions = snapshot.PostingPositions;
+        _postingFloatWeights = snapshot.PostingFloatWeights;
+        _postingByteWeights = snapshot.PostingByteWeights;
+        _blockOffsets = snapshot.BlockOffsets;
+        _blockIds = snapshot.BlockIds;
+        _blockPostingStarts = snapshot.BlockPostingStarts;
+        _floatMaxima = snapshot.FloatMaxima;
+        _byteMaxima = snapshot.ByteMaxima;
+        _documentAt = DocumentAt;
+        _idAt = IdAt;
+    }
+
+    internal SparseBlockMaxStorageSnapshot ExportStorageSnapshot()
+    {
+        var names = new string[_termCount];
+        foreach ((string name, int id) in _termIds)
+            names[id] = name;
+
+        return new SparseBlockMaxStorageSnapshot
+        {
+            Documents = _documentArray,
+            TermNames = names,
+            Order = _order,
+            Options = _options,
+            QuantizationMaxWeight = _quantizationMaxWeight,
+            BlockCount = _blockCount,
+            PostingOffsets = _postingOffsets,
+            PostingPositions = _postingPositions,
+            PostingFloatWeights = _postingFloatWeights,
+            PostingByteWeights = _postingByteWeights,
+            BlockOffsets = _blockOffsets,
+            BlockIds = _blockIds,
+            BlockPostingStarts = _blockPostingStarts,
+            FloatMaxima = _floatMaxima,
+            ByteMaxima = _byteMaxima,
+        };
     }
 
     /// <inheritdoc />
@@ -440,7 +498,7 @@ public sealed class SparseBlockMaxSearchEngine : ITextSearchEngine, IQuerySyntax
 
     private string? IdAt(int ordinal) => DocumentAt(ordinal)?.Id;
 
-    private static void QuantizeDocuments(DocVector[] docs)
+    private static double QuantizeDocuments(DocVector[] docs)
     {
         double maxWeight = 0;
 
@@ -461,7 +519,7 @@ public sealed class SparseBlockMaxSearchEngine : ITextSearchEngine, IQuerySyntax
                 doc.QuantizedWeights = [];
             }
 
-            return;
+            return 0;
         }
 
         foreach (DocVector doc in docs)
@@ -484,6 +542,8 @@ public sealed class SparseBlockMaxSearchEngine : ITextSearchEngine, IQuerySyntax
             doc.QuantizedTermIds = [.. quantizedTermIds];
             doc.QuantizedWeights = [.. quantizedWeights];
         }
+
+        return maxWeight;
     }
 
     private ResultPage Rank(
