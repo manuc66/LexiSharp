@@ -595,6 +595,7 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | `SparseBlockPrecision` | enum | — | Weight representation stored in a SparseBlockMaxSearchEngine snapshot. |
 | `SparseBlockQueryPlan` | enum | — | Execution plan chosen for one sparse query. |
 | `SparseIndexEntry` | record | — | A document together with its stored sparse vector — the atomic unit of Export and Import, and what a persistence backend serializes to reload a corpus without… |
+| `SparseIndexStorage` | class | — | LXSP v1 serializer for sparse entries and the immutable block-max snapshot: documents, sorted term dictionary, postings, stored document order and sparse… |
 | `SparseTextSearchEngine` | class | `IQuerySyntaxSupport`, `ITextSearchEngine` | In-memory sparse search engine: indexes documents as their sparse learned embeddings (SPLADE, uniCOIL, ...) and answers queries by dot-product scoring. |
 | `VectorIndexEntry` | record | — | A document together with its stored dense embedding — the atomic unit of Export / Import, letting a corpus be reloaded without re-embedding it. |
 | `VectorIndexSnapshot` | record | — | A whole vector index: its entries and the identity of the embedding pipeline that produced them. ExportSnapshot writes one and ImportSnapshot reads it, refusing… |

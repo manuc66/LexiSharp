@@ -5,11 +5,12 @@ using LexiSharp.Core;
 namespace LexiSharp.Indexing;
 
 /// <summary>
-/// Prototype LXSP v1 serializer for canonical sparse entries (documents, sorted term dictionary,
-/// term-major postings). Sections, header and every section body are checksummed; layout/order
-/// sections are reserved and empty in this increment. Internal until measured and stabilized.
+/// LXSP v1 serializer for sparse entries and the immutable block-max snapshot: documents, sorted
+/// term dictionary, postings, stored document order and sparse term-block layout. The header and
+/// every section carry CRC32 checksums; files are written atomically and loaded without
+/// re-embedding, re-clustering or constant corruption validation errors.
 /// </summary>
-internal static class SparseIndexStorage
+public static class SparseIndexStorage
 {
     private const int HeaderBytes = 64;
     private const int SectionCount = 5;
@@ -18,6 +19,7 @@ internal static class SparseIndexStorage
 
     private static readonly byte[] Magic = "LXSP"u8.ToArray();
 
+    /// <summary>Writes sparse entries to an LXSP v1 file atomically.</summary>
     public static void SaveFile(IEnumerable<SparseIndexEntry> entries, string path)
     {
         ArgumentNullException.ThrowIfNull(entries);
@@ -26,18 +28,21 @@ internal static class SparseIndexStorage
         WriteAtomic(path, Save(entries));
     }
 
+    /// <summary>Loads sparse entries from an LXSP v1 file.</summary>
     public static IReadOnlyList<SparseIndexEntry> LoadFile(string path)
     {
         ArgumentNullException.ThrowIfNull(path);
         return Load(File.ReadAllBytes(path));
     }
 
+    /// <summary>Serializes sparse entries or an engine as deterministic LXSP v1.</summary>
     public static byte[] Save(SparseTextSearchEngine engine)
     {
         ArgumentNullException.ThrowIfNull(engine);
         return Save(engine.ExportOrdered());
     }
 
+    /// <summary>Restores a sparse text engine from LXSP without re-embedding.</summary>
     public static SparseTextSearchEngine LoadText(ReadOnlySpan<byte> payload, ISparseEmbeddingProvider provider)
     {
         ArgumentNullException.ThrowIfNull(provider);
@@ -46,6 +51,7 @@ internal static class SparseIndexStorage
         return engine;
     }
 
+    /// <summary>Serializes sparse entries or an engine as deterministic LXSP v1.</summary>
     public static void Save(SparseTextSearchEngine engine, Stream destination)
     {
         ArgumentNullException.ThrowIfNull(engine);
@@ -53,6 +59,7 @@ internal static class SparseIndexStorage
         Save(engine.ExportOrdered(), destination);
     }
 
+    /// <summary>Restores a sparse text engine from LXSP without re-embedding.</summary>
     public static SparseTextSearchEngine LoadText(Stream source, ISparseEmbeddingProvider provider)
     {
         ArgumentNullException.ThrowIfNull(source);
@@ -62,6 +69,7 @@ internal static class SparseIndexStorage
         return engine;
     }
 
+    /// <summary>Serializes sparse entries or an engine as deterministic LXSP v1.</summary>
     public static void Save(IEnumerable<SparseIndexEntry> entries, Stream destination)
     {
         ArgumentNullException.ThrowIfNull(destination);
@@ -69,6 +77,7 @@ internal static class SparseIndexStorage
         destination.Write(bytes, 0, bytes.Length);
     }
 
+    /// <summary>Loads sparse entries from LXSP v1.</summary>
     public static IReadOnlyList<SparseIndexEntry> Load(Stream source)
     {
         ArgumentNullException.ThrowIfNull(source);
@@ -80,6 +89,7 @@ internal static class SparseIndexStorage
         return Load(buffer.GetBuffer().AsSpan(0, (int)buffer.Length));
     }
 
+    /// <summary>Serializes sparse entries or an engine as deterministic LXSP v1.</summary>
     public static byte[] Save(IEnumerable<SparseIndexEntry> entries)
     {
         ArgumentNullException.ThrowIfNull(entries);
@@ -178,6 +188,7 @@ internal static class SparseIndexStorage
         return output;
     }
 
+    /// <summary>Loads sparse entries from LXSP v1.</summary>
     public static IReadOnlyList<SparseIndexEntry> Load(ReadOnlySpan<byte> payload)
     {
         if (payload.Length < HeaderBytes + (SectionCount * SectionEntryBytes))
@@ -437,6 +448,7 @@ internal static class SparseIndexStorage
 
     private static int CompareUtf8(string left, string right) =>
         Encoding.UTF8.GetBytes(left).AsSpan().SequenceCompareTo(Encoding.UTF8.GetBytes(right));
+    /// <summary>Serializes a block-max sparse engine with its stored layout.</summary>
     public static byte[] SaveBlockMax(SparseBlockMaxSearchEngine engine)
     {
         ArgumentNullException.ThrowIfNull(engine);
@@ -459,6 +471,7 @@ internal static class SparseIndexStorage
             [docBytes, termBytes, [], layoutBytes, orderBytes]);
     }
 
+    /// <summary>Serializes a block-max sparse engine with its stored layout.</summary>
     public static void SaveBlockMax(SparseBlockMaxSearchEngine engine, Stream destination)
     {
         ArgumentNullException.ThrowIfNull(engine);
@@ -467,6 +480,7 @@ internal static class SparseIndexStorage
         destination.Write(bytes, 0, bytes.Length);
     }
 
+    /// <summary>Restores a block-max sparse engine from LXSP without re-clustering.</summary>
     public static SparseBlockMaxSearchEngine LoadBlockMax(Stream source, ISparseEmbeddingProvider provider)
     {
         ArgumentNullException.ThrowIfNull(source);
@@ -478,6 +492,7 @@ internal static class SparseIndexStorage
         return LoadBlockMax(buffer.GetBuffer().AsSpan(0, (int)buffer.Length), provider);
     }
 
+    /// <summary>Writes a block-max sparse engine to an LXSP file atomically.</summary>
     public static void SaveBlockMaxFile(SparseBlockMaxSearchEngine engine, string path)
     {
         ArgumentNullException.ThrowIfNull(engine);
@@ -486,6 +501,7 @@ internal static class SparseIndexStorage
         WriteAtomic(path, SaveBlockMax(engine));
     }
 
+    /// <summary>Loads a block-max sparse engine from an LXSP file.</summary>
     public static SparseBlockMaxSearchEngine LoadBlockMaxFile(string path, ISparseEmbeddingProvider provider)
     {
         ArgumentNullException.ThrowIfNull(path);
@@ -511,6 +527,7 @@ internal static class SparseIndexStorage
         }
     }
 
+    /// <summary>Restores a block-max sparse engine from LXSP without re-clustering.</summary>
     public static SparseBlockMaxSearchEngine LoadBlockMax(
         ReadOnlySpan<byte> payload, ISparseEmbeddingProvider provider)
     {

@@ -168,6 +168,11 @@ persistence, `MessagePackSparseIndexPersistence` serializes the stored weights d
 `PostgresSparseSearchEngine` is the same model over `pgvector sparsevec`. In every backend, only
 **queries** keep needing the provider after the corpus is loaded.
 
+For durable snapshots, `SparseIndexStorage` persists canonical sparse entries or the full
+block-max layout (documents, postings, stored document order, block maxima and quantization scale)
+as CRC-checked LXSP v1 bytes, streams or atomic files; restoring skips re-embedding, clustering
+and quantization and reproduces the same pages/scores (`docs/benchmarks.md`, `sparse-store`).
+
 For a read-mostly snapshot, `SparseBlockMaxSearchEngine` builds an immutable block-max layout from
 `IEnumerable<SparseIndexEntry>` and the same query provider (`SparseBlockMaxOptions`: block size 8,
 deterministic clustered or insertion order, exact `Float32` or opt-in `Uint8` document weights,

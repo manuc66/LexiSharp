@@ -68,6 +68,15 @@
   to the requested `asOf` instant while keeping the lexical page unchanged. Bridges without the
   capability return no sourced facts and keep the existing GraphRAG contract. Tests:
   `GraphProvenanceTests`.
+- **Durable sparse storage (`SparseIndexStorage`, LXSP v1).** Serializes canonical sparse
+  entries (`Save`/`Load`) and the immutable block-max snapshot (`SaveBlockMax`/`LoadBlockMax`,
+  including `DocumentOrder`, sparse term-block CSR, postings and `quantizationMaxWeight` for
+  Float32/Uint8) to checksummed little-endian bytes, streams or atomic files
+  (`SaveFile`/`SaveBlockMaxFile` with `PathSafety`). Restored engines keep identical pages/scores
+  without re-embedding or re-clustering; malformed/forged payloads throw `InvalidDataException`.
+  Measured on SPLADE NFCorpus/SciFact: load 47–129 ms against 495–1 236 ms to rebuild the
+  clustered snapshot, 0 mismatches (`sparse-store`, `docs/benchmarks.md`). Tests:
+  `SparseIndexStorageTests` including signed mutations and versioned v1 fixtures.
 - **Optional graph overview for global GraphRAG questions (`IGraphOverviewProvider`).**
   A knowledge-graph bridge can additionally implement `IGraphOverviewProvider`
   (`QueryCommunitySummariesAsync(entities, maxHops, ct)`). `GraphAwareSearchEngine` calls it with
