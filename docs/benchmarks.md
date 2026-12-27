@@ -1446,8 +1446,13 @@ same nDCG). **PISA `ciff2pisa` 0.3.1 validation:** built from `github.com/pisa-e
 (Rust, default toolchain) and fed the NFCorpus, SciFact and ArguAna CIFF exports (`sparse-bmp
 --ciff-out`, b=8, uint8): it accepted all three (NFCorpus 17,606 postings lists / 3,633 docs /
 840,285 terms; SciFact 18,829 / 5,183 / 1,245,766; ArguAna 22,995 / 8,674 / 2,139,565), generated
-PISA `.docs/.freqs/.sizes` and lexicons without error. Querying PISA itself was not needed for
-this CIFF acceptance check; `pisa` query-runner comparison remains optional. Reproduce with the
+PISA `.docs/.freqs/.sizes` and lexicons without error. Querying PISA itself is deliberately left
+out of the comparison protocol: CIFF stores SPLADE impacts in `tf` and LexiSharp's sparse lane
+scores raw dot products, while PISA scores BM25/QLD/PL2 over `tf` and document lengths, so a direct
+nDCG comparison would compare two different scoring functions (and PISA's tokenizer does not match
+SPLADE subword terms). PISA validates the **format**; external **ranking** validation stays with the
+BMP wheel on NFCorpus, where the scorer semantics match and the 0.3601 vs 0.3594 agreement is
+recorded above. Reproduce with the
 committed helper after `pip install bmp` in the gitignored sparse venv:
 
 ```bash
