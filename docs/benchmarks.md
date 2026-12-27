@@ -1442,7 +1442,12 @@ on the 323 judged queries returned 10 documents per query with nDCG@10 **0.3601*
 The small gap is the Python binding's query-weight quantization (max 32) versus the lane's raw
 float query weights; `Searcher.search` p50 includes PyO3/Python call overhead (0.62 ms at `b=8`)
 and is not comparable to the C# p50 table. `compress_range=True` also ran (12.8 MiB at `b=8`,
-same nDCG); PISA's `ciff2pisa` binary is the remaining external check. Reproduce with the
+same nDCG). **PISA `ciff2pisa` 0.3.1 validation:** built from `github.com/pisa-engine/ciff`
+(Rust, default toolchain) and fed the NFCorpus, SciFact and ArguAna CIFF exports (`sparse-bmp
+--ciff-out`, b=8, uint8): it accepted all three (NFCorpus 17,606 postings lists / 3,633 docs /
+840,285 terms; SciFact 18,829 / 5,183 / 1,245,766; ArguAna 22,995 / 8,674 / 2,139,565), generated
+PISA `.docs/.freqs/.sizes` and lexicons without error. Querying PISA itself was not needed for
+this CIFF acceptance check; `pisa` query-runner comparison remains optional. Reproduce with the
 committed helper after `pip install bmp` in the gitignored sparse venv:
 
 ```bash
