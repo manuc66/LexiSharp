@@ -475,6 +475,57 @@ internal static class SparseIndexStorage
             [docBytes, termBytes, [], layoutBytes, orderBytes]);
     }
 
+    public static void SaveBlockMax(SparseBlockMaxSearchEngine engine, Stream destination)
+    {
+        ArgumentNullException.ThrowIfNull(engine);
+        ArgumentNullException.ThrowIfNull(destination);
+        byte[] bytes = SaveBlockMax(engine);
+        destination.Write(bytes, 0, bytes.Length);
+    }
+
+    public static SparseBlockMaxSearchEngine LoadBlockMax(Stream source, ISparseEmbeddingProvider provider)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(provider);
+        if (source is MemoryStream memory && memory.TryGetBuffer(out ArraySegment<byte> segment))
+            return LoadBlockMax(segment.AsSpan(), provider);
+        using var buffer = new MemoryStream();
+        source.CopyTo(buffer);
+        return LoadBlockMax(buffer.GetBuffer().AsSpan(0, (int)buffer.Length), provider);
+    }
+
+    public static void SaveBlockMaxFile(SparseBlockMaxSearchEngine engine, string path)
+    {
+        ArgumentNullException.ThrowIfNull(engine);
+        ArgumentNullException.ThrowIfNull(path);
+        WriteAtomic(path, SaveBlockMax(engine));
+    }
+
+    public static SparseBlockMaxSearchEngine LoadBlockMaxFile(string path, ISparseEmbeddingProvider provider)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        ArgumentNullException.ThrowIfNull(provider);
+        return LoadBlockMax(File.ReadAllBytes(path), provider);
+    }
+
+    private static void WriteAtomic(string path, byte[] bytes)
+    {
+        string temporary = path + ".tmp";
+        try
+        {
+            using (var stream = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                stream.Write(bytes, 0, bytes.Length);
+                stream.Flush(flushToDisk: true);
+            }
+            File.Move(temporary, path, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temporary)) File.Delete(temporary);
+        }
+    }
+
     public static SparseBlockMaxSearchEngine LoadBlockMax(
         ReadOnlySpan<byte> payload, ISparseEmbeddingProvider provider)
     {

@@ -196,6 +196,47 @@ public class SparseIndexStorageTests
     }
 
     [Fact]
+    public void BlockMaxStreamAndFileOverloadsRoundtrip()
+    {
+        var provider = new QueryProvider(new Dictionary<string, float> { ["alpha"] = 1f });
+        var engine = new SparseBlockMaxSearchEngine(Entries(), provider);
+        using var stream = new MemoryStream();
+        SparseIndexStorage.SaveBlockMax(engine, stream);
+        stream.Position = 0;
+        Assert.Equal(engine.Search("q").Count, SparseIndexStorage.LoadBlockMax(stream, provider).Search("q").Count);
+
+        string path = Path.Combine(Path.GetTempPath(), $"lexisharp-lxsp-bm-{Guid.NewGuid():N}.bin");
+        try
+        {
+            SparseIndexStorage.SaveBlockMaxFile(engine, path);
+            Assert.True(File.Exists(path));
+            Assert.False(File.Exists(path + ".tmp"));
+            var restored = SparseIndexStorage.LoadBlockMaxFile(path, provider);
+            Assert.Equal(engine.Search("q").Select(r => r.DocumentId), restored.Search("q").Select(r => r.DocumentId));
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void LoadBlockMaxRejectsNonLayoutPayloadsAndTruncation()
+    {
+        var provider = new QueryProvider(new Dictionary<string, float> { ["alpha"] = 1f });
+        var engine = new SparseBlockMaxSearchEngine(Entries(), provider);
+        byte[] block = SparseIndexStorage.SaveBlockMax(engine);
+        Assert.Throws<InvalidDataException>(() => SparseIndexStorage.LoadBlockMax(block[..20], provider));
+        Assert.Throws<InvalidDataException>(() => SparseIndexStorage.LoadBlockMax(SparseIndexStorage.Save(Entries()), provider));
+
+        byte[] bad = block.ToArray();
+        BinaryPrimitives.WriteInt32LittleEndian(bad.AsSpan(12), 0);
+        byte[] headAndTable = [.. bad.AsSpan(0, 56), .. bad.AsSpan(64, 120)];
+        BinaryPrimitives.WriteUInt32LittleEndian(bad.AsSpan(56), SegmentJournal.Crc32(headAndTable));
+        Assert.Throws<InvalidDataException>(() => SparseIndexStorage.LoadBlockMax(bad, provider));
+    }
+
+    [Fact]
     public void SaveRejectsNonStorableEntriesAndDuplicateIds()
     {
         Assert.Throws<ArgumentException>(() => SparseIndexStorage.Save([new SparseIndexEntry(new SearchDocument("d", "t"), new Dictionary<string, float> { ["a"] = -1f })]));
