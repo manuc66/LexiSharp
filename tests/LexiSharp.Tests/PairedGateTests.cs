@@ -1,0 +1,43 @@
+using LexiSharp.Eval;
+using Xunit;
+
+namespace LexiSharp.Tests;
+
+public class PairedGateTests
+{
+    private static BootstrapRow Row(double delta, double lower, double upper, double p) =>
+        new("cfg", 100, 0.5, 0.4, 0.6, delta, lower, upper, 0.001, p);
+
+    [Fact]
+    public void SignificantGainWithPositiveIntervalAndDeltaFloorIsAccepted()
+    {
+        Assert.Equal(GateDecision.Accept, PairedGate.Decide(Row(0.05, 0.01, 0.09, 0.01), minDelta: 0.02));
+    }
+
+    [Fact]
+    public void MeanGainWithoutSignificanceOrAboveAlphaIsInconclusive()
+    {
+        Assert.Equal(GateDecision.Inconclusive, PairedGate.Decide(Row(0.05, 0.01, 0.09, 0.2)));
+        Assert.Equal(GateDecision.Inconclusive, PairedGate.Decide(Row(0.05, 0.01, 0.09, 0.01), minDelta: 0.1));
+    }
+
+    [Fact]
+    public void PositiveMeanWithNegativeLowerBoundIsInconclusiveNotAccepted()
+    {
+        Assert.Equal(GateDecision.Inconclusive, PairedGate.Decide(Row(0.05, -0.02, 0.12, 0.01)));
+    }
+
+    [Fact]
+    public void SignificantNegativeIntervalIsRejected()
+    {
+        Assert.Equal(GateDecision.Reject, PairedGate.Decide(Row(-0.05, -0.09, -0.01, 0.01)));
+        Assert.Equal(GateDecision.Inconclusive, PairedGate.Decide(Row(-0.05, -0.09, -0.01, 0.2)));
+    }
+
+    [Fact]
+    public void InvalidAlphaIsRejected()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => PairedGate.Decide(Row(0.05, 0.01, 0.09, 0.01), alpha: 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => PairedGate.Decide(Row(0.05, 0.01, 0.09, 0.01), alpha: 1));
+    }
+}
