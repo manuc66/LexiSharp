@@ -1107,11 +1107,12 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
                     return (sink.Counts, scoreStarted);
             }
 
+            using OrdinalEligibility? eligibility = OrdinalEligibility.Rent(options, spanIndex);
             var accumulator = ScoreAccumulator.Rent(spanIndex.OrdinalSpace);
 
             try
             {
-                if (!plan.TryAccumulateSpans(spanIndex, terms, query, accumulator))
+                if (!plan.TryAccumulateSpansGated(spanIndex, terms, query, accumulator, eligibility))
                     return null;
 
                 return (FinishAccumulatedPass(spanIndex, accumulator, plan, options, facets, top, cancellationToken), scoreStarted);
@@ -1274,11 +1275,12 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
                 return sink.Counts;
         }
 
+        using OrdinalEligibility? eligibility = OrdinalEligibility.Rent(options, index);
         var accumulator = ScoreAccumulator.Rent(index.OrdinalSpace);
 
         try
         {
-            if (!accumulating.TryAccumulate(index, accumulator))
+            if (!accumulating.TryAccumulateGated(index, accumulator, eligibility))
                 return null;
 
             return FinishAccumulatedPass(index, accumulator, accumulating, options, facets, top, cancellationToken);

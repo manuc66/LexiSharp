@@ -59,4 +59,13 @@ internal interface IAccumulatingIndex
     /// <param name="accumulator">Destination buffer; must be rented at <see cref="OrdinalSpace"/>.</param>
     void Accumulate<TWeight>(TWeight weight, ScoreAccumulator accumulator)
         where TWeight : struct, IPostingWeight;
+
+    /// <summary>
+    /// Same fold gated by a per-request ordinal eligibility cache. Implementations that can
+    /// check eligibility before recording a score override it; the default keeps the old fold and
+    /// lets the finish loop gate, so third-party and decorator indexes remain correct.
+    /// </summary>
+    void AccumulateGated<TWeight>(TWeight weight, ScoreAccumulator accumulator, OrdinalEligibility? eligibility)
+        where TWeight : struct, IPostingWeight =>
+        Accumulate(weight, accumulator);
 }

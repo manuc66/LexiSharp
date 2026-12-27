@@ -694,16 +694,18 @@ public sealed class Bm25Scorer : IScoreExplainer, ITermOverlapScorer, IQueryPlan
         public bool Finalises => _shape.IsSinglePrecision;
 
         /// <inheritdoc />
-        public bool TryAccumulate(IAccumulatingIndex index, ScoreAccumulator accumulator)
+        public bool TryAccumulate(IAccumulatingIndex index, ScoreAccumulator accumulator) =>
+            TryAccumulateGated(index, accumulator, eligibility: null);
+
+        /// <inheritdoc />
+        public bool TryAccumulateGated(
+            IAccumulatingIndex index, ScoreAccumulator accumulator, OrdinalEligibility? eligibility)
         {
-            // The guards Score applies per document, hoisted: with no corpus or no average length
-            // every score is 0, and with a zero length the normalization is not a number. A
-            // document of length 0 has no posting entries at all, so it never reaches the loop.
             if (_index.Count == 0 || _shape.AverageLength <= 0)
                 return false;
 
             for (int i = 0; i < _terms.Count; i++)
-                index.Accumulate(new Bm25Weight(_terms[i], _idf[i], _shape), accumulator);
+                index.AccumulateGated(new Bm25Weight(_terms[i], _idf[i], _shape), accumulator, eligibility);
 
             return true;
         }
@@ -796,7 +798,16 @@ public sealed class Bm25Scorer : IScoreExplainer, ITermOverlapScorer, IQueryPlan
             ISpanAccumulatingIndex index,
             ReadOnlySpan<NormalizedTerm> terms,
             ReadOnlySpan<char> source,
-            ScoreAccumulator accumulator)
+            ScoreAccumulator accumulator) =>
+            TryAccumulateSpansGated(index, terms, source, accumulator, eligibility: null);
+
+        /// <inheritdoc />
+        public bool TryAccumulateSpansGated(
+            ISpanAccumulatingIndex index,
+            ReadOnlySpan<NormalizedTerm> terms,
+            ReadOnlySpan<char> source,
+            ScoreAccumulator accumulator,
+            OrdinalEligibility? eligibility)
         {
             // The guards Score applies per document, hoisted exactly as the string plan hoists them:
             // with no corpus or no average length every score is 0, and a term the index cannot
@@ -815,7 +826,7 @@ public sealed class Bm25Scorer : IScoreExplainer, ITermOverlapScorer, IQueryPlan
                 if (!index.TryResolvePostings(terms[i].View(source), withPositions: false, out var postings))
                     continue;
 
-                index.AccumulateResolved(postings, new Bm25ResolvedWeight(_idf[i], _shape), accumulator);
+                index.AccumulateResolvedGated(postings, new Bm25ResolvedWeight(_idf[i], _shape), accumulator, eligibility);
             }
 
             return true;

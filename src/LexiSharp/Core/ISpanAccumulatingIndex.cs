@@ -41,4 +41,10 @@ internal interface ISpanAccumulatingIndex : IAccumulatingIndex, IReadOnlyTextInd
     /// </summary>
     void AccumulateResolved<TWeight>(in PostingView postings, TWeight weight, ScoreAccumulator accumulator)
         where TWeight : struct, IResolvedWeight;
+
+    /// <summary>Gated span fold; default falls back to the ungated fold.</summary>
+    void AccumulateResolvedGated<TWeight>(
+        in PostingView postings, TWeight weight, ScoreAccumulator accumulator, OrdinalEligibility? eligibility)
+        where TWeight : struct, IResolvedWeight =>
+        AccumulateResolved(postings, weight, accumulator);
 }

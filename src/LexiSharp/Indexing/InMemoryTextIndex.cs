@@ -2043,6 +2043,32 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
         }
     }
 
+    void IAccumulatingIndex.AccumulateGated<TWeight>(
+        TWeight weight, ScoreAccumulator accumulator, OrdinalEligibility? eligibility)
+    {
+        if (eligibility is null)
+        {
+            ((IAccumulatingIndex)this).Accumulate(weight, accumulator);
+            return;
+        }
+
+        if (!_postings.TryGetValue(weight.Term, out var posting))
+            return;
+
+        var flat = FlatFor(posting);
+        int[] ordinals = flat.Ordinals;
+        int[] frequencies = flat.Frequencies;
+        int[] lengths = AccumulationLengths();
+
+        for (int i = 0; i < flat.Count; i++)
+        {
+            int ordinal = ordinals[i];
+
+            if (eligibility.IsEligible(ordinal))
+                accumulator.Record(ordinal, weight.Weight(frequencies[i], lengths[ordinal]));
+        }
+    }
+
     /// <summary>
     /// The contiguous copy of <paramref name="posting"/>, rebuilt when the corpus has moved under it.
     /// </summary>
@@ -2164,6 +2190,32 @@ public sealed class InMemoryTextIndex : ITextIndex, IUnorderedCandidateIndex, IV
         {
             int ordinal = ordinals[i];
             accumulator.Record(ordinal, weight.Weight(frequencies[i], lengths[ordinal]));
+        }
+    }
+
+    void ISpanAccumulatingIndex.AccumulateResolvedGated<TWeight>(
+        in PostingView postings,
+        TWeight weight,
+        ScoreAccumulator accumulator,
+        OrdinalEligibility? eligibility)
+    {
+        if (eligibility is null)
+        {
+            ((ISpanAccumulatingIndex)this).AccumulateResolved(postings, weight, accumulator);
+            return;
+        }
+
+        var ordinals = postings.Ordinals;
+        var frequencies = postings.Frequencies;
+        var lengths = postings.Lengths;
+        int count = postings.Count;
+
+        for (int i = 0; i < count; i++)
+        {
+            int ordinal = ordinals[i];
+
+            if (eligibility.IsEligible(ordinal))
+                accumulator.Record(ordinal, weight.Weight(frequencies[i], lengths[ordinal]));
         }
     }
 

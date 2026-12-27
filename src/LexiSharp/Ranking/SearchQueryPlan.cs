@@ -95,6 +95,10 @@ internal interface IAccumulatingQueryPlan : ISearchQueryPlan, IAccumulatedScoreF
     /// reset to empty first.
     /// </returns>
     bool TryAccumulate(IAccumulatingIndex index, ScoreAccumulator accumulator);
+
+    /// <summary>Plan overload carrying ordinal eligibility to the index fold; default old fold.</summary>
+    bool TryAccumulateGated(IAccumulatingIndex index, ScoreAccumulator accumulator, OrdinalEligibility? eligibility) =>
+        TryAccumulate(index, accumulator);
 }
 
 /// <summary>
@@ -157,6 +161,15 @@ internal interface ISpanAccumulatingQueryPlan : IAccumulatedScoreFinisher
         ReadOnlySpan<NormalizedTerm> terms,
         ReadOnlySpan<char> source,
         ScoreAccumulator accumulator);
+
+    /// <summary>Span fold carrying ordinal eligibility; default old fold.</summary>
+    bool TryAccumulateSpansGated(
+        ISpanAccumulatingIndex index,
+        ReadOnlySpan<NormalizedTerm> terms,
+        ReadOnlySpan<char> source,
+        ScoreAccumulator accumulator,
+        OrdinalEligibility? eligibility) =>
+        TryAccumulateSpans(index, terms, source, accumulator);
 
     /// <summary>
     /// Scores the query document-at-a-time over the index's posting arrays, for an index that can
