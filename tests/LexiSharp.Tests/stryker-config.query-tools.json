@@ -1,0 +1,30 @@
+{
+  "stryker-config": {
+    "project": "LexiSharp.csproj",
+    "mutate": [
+      "**/QuerySuggestion.cs",
+      "**/TermSuggestion.cs",
+      "**/QueryWildcard.cs",
+      "**/QueryRegex.cs",
+      "**/QueryExpansionResolver.cs",
+      "**/SynonymTable.cs"
+    ],
+    "test-case-filter": "FullyQualifiedName~Suggestion|FullyQualifiedName~QueryWildcard|FullyQualifiedName~QueryRegex|FullyQualifiedName~QueryExpansionResolver|FullyQualifiedName~Synonym|FullyQualifiedName~ExpressiveQueryProperties",
+    "ignore-mutations": [
+      "string"
+    ],
+    "configuration": "Release",
+    "concurrency": 2,
+    "additional-timeout": 30000,
+    "reporters": [
+      "html",
+      "json",
+      "progress"
+    ],
+    "thresholds": {
+      "high": 85,
+      "low": 75,
+      "break": 55
+    }
+  }
+}

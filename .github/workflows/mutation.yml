@@ -75,6 +75,8 @@ jobs:
             config: stryker-config.recency.json
           - scope: filters
             config: stryker-config.filters.json
+          - scope: query-tools
+            config: stryker-config.query-tools.json
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
