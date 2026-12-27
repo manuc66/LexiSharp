@@ -112,6 +112,26 @@ public class LanguageDetectionTests
         Assert.Contains("MarkerTokenizer", french);
     }
 
+    [Fact]
+    public void TokenizerFor_ReturnsTheConfiguredBranchAndKeepsDetection()
+    {
+        var french = new Tokenizer(new TokenizerOptions
+        {
+            FoldDiacritics = true,
+            Stemmer = new FrenchStemmer(),
+        });
+        var language = LanguageAwareTokenizer.FrenchEnglish(Tokenizer.Default, french);
+
+        Assert.Same(french, language.TokenizerFor("fr"));
+        Assert.Same(french, language.TokenizerFor("FR"));
+        Assert.Same(Tokenizer.Default, language.TokenizerFor("en"));
+        Assert.Same(Tokenizer.Default, language.TokenizerFor("de"));
+        Assert.Throws<ArgumentNullException>(() => language.TokenizerFor(null!));
+        Assert.Throws<ArgumentException>(() => language.TokenizerFor(" "));
+        Assert.Equal("en", LanguageAwareTokenizer.DetectFrenchEnglish("deploiement"));
+        Assert.Equal(french.Tokenize("déploiement"), language.TokenizerFor("fr").Tokenize("deploiement"));
+    }
+
     private sealed class MarkerTokenizer : ITokenizer
     {
         public IReadOnlyList<string> Tokenize(string text) => ["MarkerTokenizer"];

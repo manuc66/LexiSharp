@@ -173,6 +173,20 @@ public sealed record SearchOptions(
     /// </remarks>
     public FilterExpression? Filter { get; init; }
 
+    /// <summary>
+    /// Optional tokenizer used to parse and tokenize this query only. Default <c>null</c>: the
+    /// engine's own tokenizer is used, including <c>LanguageAwareTokenizer</c>'s detection fallback.
+    /// </summary>
+    /// <remarks>
+    /// The tokenizer must produce the same vocabulary as the analyzer that indexed the documents
+    /// (for example a language branch returned by
+    /// <see cref="Linguistics.LanguageAwareTokenizer.TokenizerFor(string)"/>); a different analysis
+    /// changes which terms match by construction. Honored by <see cref="Ranking.RankedTextSearchEngine"/>
+    /// across query parsing, literal tokenization, span planning, candidate estimation and score
+    /// bounds; delegates that rewrite a query before forwarding it keep their own tokenizer.
+    /// </remarks>
+    public LexiSharp.Linguistics.ITokenizer? QueryTokenizer { get; init; }
+
     /// <summary>These options with the write-down rounding applied.</summary>
     /// <remarks>
     /// A method rather than a constructor parameter, so that the ordinary call sites cannot pass it by

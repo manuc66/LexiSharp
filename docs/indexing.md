@@ -327,6 +327,13 @@ Two ordering facts worth keeping when building a multilingual index:
 - **One index has one tokenizer configuration** (or the `LanguageAwareTokenizer` decorator). An
   index written with one analyzer can only reload with that analyzer; a query tokenized with
   different rules than the document is a different vocabulary, not a ranking comparison.
+- **Explicit query language.** `LanguageAwareTokenizer.TokenizerFor("fr")` returns the configured
+  French (or default) branch without heuristics, and `SearchOptions.QueryTokenizer` applies that
+  tokenizer to one query in `RankedTextSearchEngine` (parsing, literal/span paths, candidate
+  estimation and bounds), leaving the index and every other search unchanged. This handles an
+  unaccented French query such as `deploiement` without adding marker lists; passing `null` keeps
+  the existing heuristic behavior exactly. Decorators that rewrite a query before forwarding it
+  keep their own tokenizer.
 
 ### Sentences
 

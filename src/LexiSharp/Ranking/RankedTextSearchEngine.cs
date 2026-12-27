@@ -362,7 +362,8 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
             return false;
         }
 
-        var terms = _tokenizer.Tokenize(query);
+        ITokenizer queryTokenizer = options.QueryTokenizer ?? _tokenizer;
+        var terms = queryTokenizer.Tokenize(query);
 
         if (terms.Count == 0)
         {
@@ -1004,7 +1005,9 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
         TopRankedWindow top,
         CancellationToken cancellationToken)
     {
-        if (_synonyms is not null || _tokenizer is not ISpanTokenizer tokenizer)
+        ITokenizer queryTokenizer = options.QueryTokenizer ?? _tokenizer;
+
+        if (_synonyms is not null || queryTokenizer is not ISpanTokenizer tokenizer)
             return null;
 
         // A phrase or an operator is what the parser exists for; a plain query is the case this path
@@ -1937,8 +1940,10 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
         // The literal path skips the query language entirely, so the terms are the tokenizer's and a
         // quotation mark is a separator like any other. A leading - is ordinary text here too, and
         // so is a colon. Every downstream reader gets the same shape.
+        ITokenizer queryTokenizer = options.QueryTokenizer ?? _tokenizer;
+
         if (!options.ParseQuerySyntax)
-            return PreparedQuery.Literal with { Terms = TokenizeQueryTerms(query) };
+            return PreparedQuery.Literal with { Terms = TokenizeQueryTerms(query, queryTokenizer) };
 
         // A plain query is what the query language would produce for it anyway: the tokenizer's
         // terms, no phrases, no expansion atoms and no scopes. Building the ParsedQuery record to
@@ -1946,9 +1951,9 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
         // it. Synonyms are the one resolution a plain query still needs, and that path keeps the
         // parsed form rather than duplicating the expansion here.
         if (_synonyms is null && QueryParser.IsPlain(query, knownFields))
-            return PreparedQuery.Literal with { Terms = TokenizeQueryTerms(query) };
+            return PreparedQuery.Literal with { Terms = TokenizeQueryTerms(query, queryTokenizer) };
 
-        var parsed = QueryParser.Parse(query, _tokenizer, knownFields);
+        var parsed = QueryParser.Parse(query, queryTokenizer, knownFields);
         ValidateFieldScopes(parsed);
         var resolved = ResolveQueryTerms(parsed, options.FuzzyOnlyOutOfVocabulary);
 
@@ -2089,10 +2094,10 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
     /// document: the tokenizer's own list is sized for the latter and costs 184 bytes, against 120
     /// here, and this is the path that runs per search rather than per document.
     /// </summary>
-    private List<string> TokenizeQueryTerms(ReadOnlySpan<char> query)
+    private static List<string> TokenizeQueryTerms(ReadOnlySpan<char> query, ITokenizer tokenizer)
     {
         var terms = new List<string>(8);
-        _tokenizer.TokenizeInto(query, terms);
+        tokenizer.TokenizeInto(query, terms);
         return terms;
     }
 
@@ -2399,19 +2404,20 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
             return 0;
 
         long total = 0;
+        ITokenizer queryTokenizer = options.QueryTokenizer ?? _tokenizer;
 
         if (!options.ParseQuerySyntax)
         {
             // Literal mode does not consult QueryParser: `-alpha` is the ordinary term `alpha`,
             // not a prohibited atom with an empty scoring list.
-            var literalTerms = TokenizeQueryTerms(query);
+            var literalTerms = TokenizeQueryTerms(query, queryTokenizer);
             for (int i = 0; i < literalTerms.Count; i++)
                 total += _index.DocumentFrequency(literalTerms[i]);
 
             return total;
         }
 
-        var parsed = QueryParser.Parse(query, _tokenizer, KnownFieldNames(query, options));
+        var parsed = QueryParser.Parse(query, queryTokenizer, KnownFieldNames(query, options));
 
         for (int i = 0; i < parsed.AllTerms.Count; i++)
             total += _index.DocumentFrequency(parsed.AllTerms[i]);

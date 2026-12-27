@@ -354,6 +354,23 @@ public sealed class LanguageAwareTokenizer : ITokenizer
         return norm;
     }
 
+    /// <summary>
+    /// Returns the configured tokenizer branch for an explicit language code, bypassing automatic
+    /// detection. Unknown languages fall back to the default tokenizer, mirroring the detector.
+    /// </summary>
+    /// <param name="language">Language code such as <c>"fr"</c> or <c>"en"</c>.</param>
+    public ITokenizer TokenizerFor(string language)
+    {
+        ArgumentNullException.ThrowIfNull(language);
+
+        if (string.IsNullOrWhiteSpace(language))
+            throw new ArgumentException("Language must not be blank.", nameof(language));
+
+        return string.Equals(language, _alternateLanguage, StringComparison.OrdinalIgnoreCase)
+            ? _alternateTokenizer
+            : _defaultTokenizer;
+    }
+
     /// <inheritdoc />
     public IReadOnlyList<string> Tokenize(string text)
     {

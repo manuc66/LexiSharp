@@ -2,6 +2,14 @@
 
 ### Added
 
+- **Explicit per-query tokenizer/language (`SearchOptions.QueryTokenizer`).**
+  `LanguageAwareTokenizer.TokenizerFor(language)` returns a configured branch (`fr`/default)
+  without the detection heuristic, and `SearchOptions.QueryTokenizer` (init property outside the
+  record constructor; default `null` keeps today's behavior exactly) applies it to one query in
+  `RankedTextSearchEngine`: literal and span parsing, `TokenizeQueryTerms`, `TryRunSpanQuery`,
+  `TryGetQueryBound` and `EstimateCandidateCount`. An unaccented French query such as
+  `deploiement`/`chevaux` reaches the French analyzer branch explicitly while the default
+  heuristic is unchanged. Tests: `QueryAnalyzerSelectionTests` and `LanguageDetectionTests`.
 - **`SparseBlockMaxSearchEngine`: immutable public block-max sparse engine.** Builds once from
   `IEnumerable<SparseIndexEntry>` and an `ISparseEmbeddingProvider`; writes (`Index`/`Add`/
   `Remove`/`Clear`) throw `NotSupportedException`. `SparseBlockMaxOptions` selects `BlockSize`
