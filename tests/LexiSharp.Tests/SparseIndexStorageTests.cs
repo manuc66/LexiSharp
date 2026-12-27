@@ -138,6 +138,28 @@ public class SparseIndexStorageTests
         Assert.Equal(1f, loaded[1].Weights["a"]);
     }
 
+    private sealed class QueryProvider(Dictionary<string, float> query) : ISparseEmbeddingProvider
+    {
+        public Task<IReadOnlyDictionary<string, float>> GetSparseEmbeddingAsync(
+            string text, EmbeddingUse use, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyDictionary<string, float>>(query);
+    }
+
+    [Fact]
+    public void LoadTextRestoresSearchEngineWithoutReembedding()
+    {
+        var engine = new SparseTextSearchEngine(new QueryProvider(new Dictionary<string, float> { ["a"] = 1f }));
+        engine.Import(Entries());
+        byte[] bytes = SparseIndexStorage.Save(engine);
+
+        var restored = SparseIndexStorage.LoadText(bytes, new QueryProvider(new Dictionary<string, float> { ["a"] = 1f }));
+        var expected = engine.Search("q");
+        var actual = restored.Search("q");
+
+        Assert.Equal(expected.Select(result => result.DocumentId), actual.Select(result => result.DocumentId));
+        Assert.Equal(expected.Select(result => result.Score), actual.Select(result => result.Score));
+    }
+
     [Fact]
     public void SaveRejectsNonStorableEntriesAndDuplicateIds()
     {

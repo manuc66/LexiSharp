@@ -48,6 +48,20 @@ internal static class SparseIndexStorage
         return Load(File.ReadAllBytes(path));
     }
 
+    public static byte[] Save(SparseTextSearchEngine engine)
+    {
+        ArgumentNullException.ThrowIfNull(engine);
+        return Save(engine.ExportOrdered());
+    }
+
+    public static SparseTextSearchEngine LoadText(ReadOnlySpan<byte> payload, ISparseEmbeddingProvider provider)
+    {
+        ArgumentNullException.ThrowIfNull(provider);
+        var engine = new SparseTextSearchEngine(provider);
+        engine.Import(Load(payload));
+        return engine;
+    }
+
     public static void Save(IEnumerable<SparseIndexEntry> entries, Stream destination)
     {
         ArgumentNullException.ThrowIfNull(destination);
