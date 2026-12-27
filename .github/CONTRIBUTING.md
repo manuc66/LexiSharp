@@ -90,7 +90,7 @@ environment, not of the change, so neither belongs in the changelog.
 CI answers "does it build, and do the examples pass". Three things it cannot answer on every pull
 request run on a schedule instead, because their cost is per mutant, per input or per case:
 
-- **Mutation testing** (Stryker, weekly) asks whether a test would notice a wrong operator. Four
+- **Mutation testing** (Stryker, weekly) asks whether a test would notice a wrong operator. Five
   scopes, one config each, in `tests/LexiSharp.Tests/stryker-config*.json`; the workflow matrix in
   `.github/workflows/mutation.yml` runs them all and carries their baselines.
 - **Fuzzing** (SharpFuzz + AFL++, weekly) asks what the untrusted parsers do with input they were

@@ -137,6 +137,7 @@ public static class FilterString
     {
         OrFilterNode => 1,
         AndFilterNode => 2,
+        RangeFilterNode { Range: { Lower: not null, Upper: not null } } => 2,
         NotFilterNode => 3,
         _ => 4,
     };
@@ -161,11 +162,9 @@ public static class FilterString
 
         if (range.Lower is not null && range.Upper is not null)
         {
-            builder.Append('(');
             WriteBound(builder, range.Field, range.IncludeLower ? ">=" : ">", range.Lower);
             builder.Append(" AND ");
             WriteBound(builder, range.Field, range.IncludeUpper ? "<=" : "<", range.Upper);
-            builder.Append(')');
             return;
         }
 
@@ -351,22 +350,33 @@ public static class FilterString
             if (_index >= _text.Length)
                 throw Error("expected a field name");
 
+            string field;
+
             if (_text[_index] is '"' or '\'')
-                return ReadQuoted();
-
-            int start = _index;
-
-            while (_index < _text.Length &&
-                   !char.IsWhiteSpace(_text[_index]) &&
-                   _text[_index] is not ('=' or '!' or '<' or '>' or '(' or ')'))
             {
-                _index++;
+                field = ReadQuoted();
+            }
+            else
+            {
+                int start = _index;
+
+                while (_index < _text.Length &&
+                       !char.IsWhiteSpace(_text[_index]) &&
+                       _text[_index] is not ('=' or '!' or '<' or '>' or '(' or ')'))
+                {
+                    _index++;
+                }
+
+                if (_index == start)
+                    throw Error("expected a field name");
+
+                field = _text[start.._index];
             }
 
-            if (_index == start)
+            if (string.IsNullOrWhiteSpace(field))
                 throw Error("expected a field name");
 
-            return _text[start.._index];
+            return field;
         }
 
         private MetadataFilterOperator ReadOperator()

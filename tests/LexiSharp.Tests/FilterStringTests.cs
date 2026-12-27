@@ -98,7 +98,7 @@ public class FilterStringTests
         var range = FilterExpression.Range("year", "2020", "2024");
         string text = FilterString.Print(range);
 
-        Assert.Equal("(year >= \"2020\" AND year <= \"2024\")", text);
+        Assert.Equal("year >= \"2020\" AND year <= \"2024\"", text);
         Assert.True(FilterString.Parse(text).Matches(new SearchDocument("d", "x", new Dictionary<string, string> { ["year"] = "2022" })));
 
         var exists = FilterExpression.Range("tag", null, null);
@@ -117,6 +117,54 @@ public class FilterStringTests
 
         Assert.Equal("kind = \"article\" AND year >= \"2023\"", FilterString.Print(filters));
         Assert.Equal(string.Empty, FilterString.Print(Array.Empty<MetadataFilter>()));
+    }
+
+    [Fact]
+    public void Print_QuotesNonBareFieldNamesAndEscapesValues()
+    {
+        var expression = FilterExpression.Compare("field with space", MetadataFilterOperator.Equal, "quote\"slash\\line\n");
+        string printed = FilterString.Print(expression);
+
+        Assert.StartsWith("\"field with space\" = ", printed, StringComparison.Ordinal);
+        var doc = new SearchDocument("d", "x", new Dictionary<string, string>
+        {
+            ["field with space"] = "quote\"slash\\line\n",
+        });
+
+        Assert.True(FilterString.Parse(printed).Matches(doc));
+    }
+
+    [Fact]
+    public void Parse_KeywordsAndBoundariesAndBooleanLiterals()
+    {
+        Assert.True(FilterString.Parse("TRUE").Matches(new SearchDocument("d", "x")));
+        Assert.False(FilterString.Parse("FALSE").Matches(new SearchDocument("d", "x")));
+        Assert.Throws<FormatException>(() => FilterString.Parse("x = 1 ANDY"));
+        Assert.Throws<FormatException>(() => FilterString.Parse("x = 1 AND"));
+        Assert.Throws<FormatException>(() => FilterString.Parse("x = 1 OR"));
+        Assert.Throws<FormatException>(() => FilterString.Parse("NOT"));
+        Assert.Throws<FormatException>(() => FilterString.Parse("\"\" = 1"));
+    }
+
+    [Fact]
+    public void Parse_RejectsExcessiveDepthAndConditions()
+    {
+        string nested = new string('(', 70) + "x = 1" + new string(')', 70);
+        Assert.Throws<FormatException>(() => FilterString.Parse(nested));
+
+        string negated = string.Concat(Enumerable.Repeat("NOT ", 70)) + "x = 1";
+        Assert.Throws<FormatException>(() => FilterString.Parse(negated));
+
+        string many = string.Join(" AND ", Enumerable.Repeat("x = 1", 513));
+        Assert.Throws<FormatException>(() => FilterString.Parse(many));
+    }
+
+    [Fact]
+    public void NullArguments_Throw()
+    {
+        Assert.Throws<ArgumentNullException>(() => FilterString.Parse(null!));
+        Assert.Throws<ArgumentNullException>(() => FilterString.Print((FilterExpression)null!));
+        Assert.Throws<ArgumentNullException>(() => FilterString.Print((IReadOnlyList<MetadataFilter>)null!));
     }
 
     [Fact]

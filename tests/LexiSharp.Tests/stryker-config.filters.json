@@ -1,0 +1,27 @@
+{
+  "stryker-config": {
+    "project": "LexiSharp.csproj",
+    "mutate": [
+      "**/FilterExpression.cs",
+      "**/FilterString.cs",
+      "**/QueryJson.cs"
+    ],
+    "test-case-filter": "FullyQualifiedName~FilterExpression|FullyQualifiedName~FilterString|FullyQualifiedName~QueryJson|FullyQualifiedName~ExpressiveFilterProperties",
+    "ignore-mutations": [
+      "string"
+    ],
+    "configuration": "Release",
+    "concurrency": 2,
+    "additional-timeout": 30000,
+    "reporters": [
+      "html",
+      "json",
+      "progress"
+    ],
+    "thresholds": {
+      "high": 85,
+      "low": 80,
+      "break": 65
+    }
+  }
+}

@@ -144,6 +144,29 @@ public class QueryJsonTests
     }
 
     [Fact]
+    public void NullArgumentsAndNegativePaging_AreRejected()
+    {
+        Assert.Throws<ArgumentNullException>(() => QueryJson.Write(null!));
+        Assert.Throws<ArgumentNullException>(() => QueryJson.Read(null!));
+        Assert.Throws<ArgumentException>(() => QueryJson.Write(new QueryRequest { Limit = -1 }));
+        Assert.Throws<ArgumentException>(() => QueryJson.Write(new QueryRequest { Offset = -1 }));
+        Assert.Throws<ArgumentException>(() => QueryJson.Read("{\"v\":1,\"offset\":-1}"));
+        Assert.Throws<ArgumentException>(() => QueryJson.Read("{\"v\":1,\"filter\":1}"));
+        Assert.Throws<ArgumentException>(() => QueryJson.Read("not json"));
+    }
+
+    [Fact]
+    public void ToSearchOptions_WithNoFilter_PreservesTheBaselineFilter()
+    {
+        var baselineFilter = FilterExpression.Compare("kind", MetadataFilterOperator.Equal, "article");
+
+        var options = new QueryRequest { Limit = 3 }.ToSearchOptions(new SearchOptions { Filter = baselineFilter });
+
+        Assert.Same(baselineFilter, options.Filter);
+        Assert.Equal(3, options.Limit);
+    }
+
+    [Fact]
     public void Write_RejectsUnsupportedVersion()
     {
         Assert.Throws<ArgumentException>(() => QueryJson.Write(new QueryRequest { Version = 2 }));

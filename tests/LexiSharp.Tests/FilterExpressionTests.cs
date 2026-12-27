@@ -176,6 +176,64 @@ public class FilterExpressionTests
         Assert.Contains(sql.Parameters, pair => pair.Value == "article");
     }
 
+    [Fact]
+    public void PublicFactories_RejectNullArguments()
+    {
+        var expression = FilterExpression.MatchAll;
+
+        Assert.Throws<ArgumentNullException>(() => expression.Matches(null!));
+        Assert.Throws<ArgumentNullException>(() => FilterExpression.Compare((MetadataFilter)null!));
+        Assert.Throws<ArgumentNullException>(() => FilterExpression.Range((FieldRange)null!));
+        Assert.Throws<ArgumentNullException>(() => FilterExpression.Not(null!));
+        Assert.Throws<ArgumentNullException>(() => _ = expression & null!);
+        Assert.Throws<ArgumentNullException>(() => _ = null! & expression);
+        Assert.Throws<ArgumentNullException>(() => _ = expression | null!);
+        Assert.Throws<ArgumentNullException>(() => _ = null! | expression);
+        Assert.Throws<ArgumentNullException>(() => FilterExpression.And((FilterExpression[])null!));
+        Assert.Throws<ArgumentNullException>(() => FilterExpression.And(expression, null!));
+        Assert.Throws<ArgumentNullException>(() => FilterExpression.Or((FilterExpression[])null!));
+        Assert.Throws<ArgumentNullException>(() => FilterExpression.Or(expression, null!));
+        Assert.Throws<ArgumentNullException>(() => FilterExpression.For<Document>((System.Linq.Expressions.Expression<Func<Document, bool>>)null!));
+    }
+
+    [Fact]
+    public void MatchAllAndMatchNone_SimplifyAndEvaluate()
+    {
+        Assert.True(FilterExpression.MatchAll.Matches(Article2023));
+        Assert.False(FilterExpression.MatchNone.Matches(Article2023));
+        Assert.True(FilterExpression.And().Matches(Article2023));
+        Assert.False(FilterExpression.Or().Matches(Article2023));
+        Assert.Same(FilterExpression.MatchNone, FilterExpression.Not(FilterExpression.MatchAll));
+        Assert.Same(FilterExpression.MatchAll, FilterExpression.Not(FilterExpression.MatchNone));
+        Assert.True(FilterExpression.And(FilterExpression.MatchAll, FilterExpression.MatchAll).Matches(Article2023));
+        Assert.False(FilterExpression.Or(FilterExpression.MatchNone, FilterExpression.MatchNone).Matches(Article2023));
+        Assert.False(FilterExpression.And(FilterExpression.MatchNone, FilterExpression.MatchAll).Matches(Article2023));
+        Assert.True(FilterExpression.Or(FilterExpression.MatchNone, FilterExpression.MatchAll).Matches(Article2023));
+        Assert.Equal("TRUE", FilterExpression.MatchAll.ToString());
+        Assert.Equal("FALSE", FilterExpression.MatchNone.ToString());
+    }
+
+    [Fact]
+    public void For_MatchesNestedAndStaticValuesAndRejectsDeepTrees()
+    {
+        var fields = new Dictionary<string, string> { ["Title"] = "title", ["Kind"] = "kind" };
+
+        var contains = FilterExpression.For<Document>(d => d.Title.Contains("Mach"), fields);
+        Assert.True(contains.Matches(Article2023));
+
+        var constant = FilterExpression.For<Document>(d => true);
+        Assert.True(constant.Matches(Article2023));
+
+        System.Linq.Expressions.Expression body = System.Linq.Expressions.Expression.Constant(true);
+        var parameter = System.Linq.Expressions.Expression.Parameter(typeof(Document), "d");
+
+        for (int i = 0; i < 70; i++)
+            body = System.Linq.Expressions.Expression.Not(body);
+
+        var deep = System.Linq.Expressions.Expression.Lambda<Func<Document, bool>>(body, parameter);
+        Assert.Throws<NotSupportedException>(() => FilterExpression.For<Document>(deep));
+    }
+
     private sealed class Document
     {
         public string Kind { get; set; } = string.Empty;

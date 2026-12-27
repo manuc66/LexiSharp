@@ -45,10 +45,10 @@ public sealed class FilterExpression
     }
 
     /// <summary>An expression that matches every document.</summary>
-    public static FilterExpression MatchAll => new(new AllFilterNode());
+    public static FilterExpression MatchAll { get; } = new(new AllFilterNode());
 
     /// <summary>An expression that matches no document.</summary>
-    public static FilterExpression MatchNone => new(new NoneFilterNode());
+    public static FilterExpression MatchNone { get; } = new(new NoneFilterNode());
 
     /// <summary>Wraps one <see cref="MetadataFilter"/> leaf as an expression.</summary>
     /// <param name="filter">The comparison to evaluate.</param>
@@ -190,12 +190,13 @@ public sealed class FilterExpression
     {
         ArgumentNullException.ThrowIfNull(expressions);
 
+        for (int i = 0; i < expressions.Length; i++)
+            ArgumentNullException.ThrowIfNull(expressions[i]);
+
         var nodes = new List<FilterNode>(expressions.Length);
 
         for (int i = 0; i < expressions.Length; i++)
         {
-            ArgumentNullException.ThrowIfNull(expressions[i]);
-
             foreach (FilterNode node in Flatten(expressions[i]._root, and))
             {
                 if (node is AllFilterNode)
