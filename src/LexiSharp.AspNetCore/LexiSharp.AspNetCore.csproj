@@ -9,7 +9,7 @@
     <RootNamespace>LexiSharp.AspNetCore</RootNamespace>
     <PackageId>LexiSharp.AspNetCore</PackageId>
     <Title>LexiSharp.AspNetCore</Title>
-    <Description>ASP.NET Core integration for LexiSharp: a minimal-API search endpoint on top of LexiSharpIndex&lt;T&gt;.</Description>
+    <Description>ASP.NET Core integration for LexiSharp: minimal-API search and budgeted cited-context endpoints on top of LexiSharpIndex&lt;T&gt;.</Description>
     <Authors>manu</Authors>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <RepositoryType>git</RepositoryType>

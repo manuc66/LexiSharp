@@ -180,6 +180,52 @@ The route passes `HttpContext.RequestAborted` into the search, so a client that 
 stops the ranking it started. `LexiSharpSearchEndpoint.Handle` has the same overload for a
 host that maps the route itself.
 
+### Context route (`GET /context`)
+
+The same package exposes a one-call RAG context route over the same index:
+
+```csharp
+app.MapLexiSharpSearch<SearchDocument>();  // GET /search?q=...
+app.MapLexiSharpContext<SearchDocument>(); // GET /context?q=...&budget=1200&topK=10
+
+// GET /context?q=distributed+consensus&budget=600
+```
+
+`MapLexiSharpContext<T>()` ranks with the index's configured pipeline (same search behavior,
+including rerankers, synonyms and fuzzy options), then packs the best passages under a
+character budget with `ContextPacker`, returning numbered, cited passages ready to hand to a
+generation model:
+
+```json
+{
+  "query": "distributed consensus",
+  "context": "[1] d1 (score 1.2345)\ndistributed systems consensus replication",
+  "budget": 600,
+  "usedCharacters": 41,
+  "sources": [
+    {
+      "cite": 1,
+      "documentId": "d1",
+      "sourceDocumentId": "d1",
+      "score": 1.2345
+    }
+  ]
+}
+```
+
+- Query parameters: `q` (required), `budget` (characters, default 1200, at most 100 000),
+  `topK` (ranked candidates considered, default 10, at most 100).
+- Invalid input — a blank `q`, a `budget`/`topK` out of range, or a query the engine refuses —
+  returns `400` with `{ "field": ..., "message": ... }`.
+- A passage whose chunk carries the provenance fields stamped by `DocumentChunking`
+  (`source`, `chunk_start`, `chunk_length`) renders `(source: ..., chars start..end, score ...)`
+  and exposes `sourceDocumentId`, `start` and `length` in `sources`; a plain document cites
+  itself without a span.
+- When nothing matches or no passage fits the budget, the response is still `200` with an empty
+  `context` and empty `sources`. The same authorization, rate-limiting and uniform response time
+  caveats apply as for the search route; the route also passes `RequestAborted` through.
+  `LexiSharpContextEndpoint.Handle` is the HTTP-agnostic handler for a host mapping its own
+  route.
 
 Change the ranking algorithm without rebuilding the index:
 

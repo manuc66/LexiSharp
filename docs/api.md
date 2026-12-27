@@ -767,6 +767,12 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 
 | Type | Kind | Contracts | What it is |
 | --- | --- | --- | --- |
+| `LexiSharpContextEndpoint` | class | — | The testable heart of the context endpoint: an HTTP-agnostic function from an index and request parameters to an IResult. It ranks with the index's configured… |
+| `LexiSharpContextEndpointBuilder` | class | — | Minimal-API wiring for the LexiSharpContextEndpoint handler. |
+| `LexiSharpContextError` | record | — | The payload of a failed context response. |
+| `LexiSharpContextParameters` | record | — | Query-string parameters of a LexiSharpContextEndpoint request, bound by ASP.NET Core model binding. |
+| `LexiSharpContextResponse` | record | — | The payload of a successful context response. |
+| `LexiSharpContextSource` | record | — | One cited source of a LexiSharpContextResponse. |
 | `LexiSharpFeedbackEndpoint` | class | — | The testable heart of the feedback endpoint: an HTTP-agnostic function from an index and a feedback request to an IResult. The minimal-API extension only wires… |
 | `LexiSharpFeedbackEndpointBuilder` | class | — | Minimal-API wiring for the LexiSharpFeedbackEndpoint handler. |
 | `LexiSharpFeedbackError` | record | — | The payload of a failed feedback request. |
