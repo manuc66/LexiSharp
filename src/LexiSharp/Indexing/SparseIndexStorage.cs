@@ -22,24 +22,8 @@ internal static class SparseIndexStorage
     {
         ArgumentNullException.ThrowIfNull(entries);
         ArgumentNullException.ThrowIfNull(path);
-        byte[] bytes = Save(entries);
-        string temporary = path + ".tmp";
-
-        try
-        {
-            using (var stream = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))
-            {
-                stream.Write(bytes, 0, bytes.Length);
-                stream.Flush(flushToDisk: true);
-            }
-
-            File.Move(temporary, path, overwrite: true);
-        }
-        finally
-        {
-            if (File.Exists(temporary))
-                File.Delete(temporary);
-        }
+        LexiSharp.PathSafety.ThrowIfUnsafe(path);
+        WriteAtomic(path, Save(entries));
     }
 
     public static IReadOnlyList<SparseIndexEntry> LoadFile(string path)
@@ -498,6 +482,7 @@ internal static class SparseIndexStorage
     {
         ArgumentNullException.ThrowIfNull(engine);
         ArgumentNullException.ThrowIfNull(path);
+        LexiSharp.PathSafety.ThrowIfUnsafe(path);
         WriteAtomic(path, SaveBlockMax(engine));
     }
 

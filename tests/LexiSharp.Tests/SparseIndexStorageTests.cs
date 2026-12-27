@@ -279,6 +279,22 @@ public class SparseIndexStorageTests
     }
 
     [Fact]
+    public void SingleByteMutationsOnBlockMaxPayloadAreRejected()
+    {
+        var provider = new QueryProvider(new Dictionary<string, float> { ["alpha"] = 1f });
+        var engine = new SparseBlockMaxSearchEngine(Entries(), provider);
+        byte[] valid = SparseIndexStorage.SaveBlockMax(engine);
+        int stride = Math.Max(1, valid.Length / 47);
+
+        for (int i = 0; i < valid.Length; i += stride)
+        {
+            byte[] mutated = valid.ToArray();
+            mutated[i] ^= 0x20;
+            Assert.Throws<InvalidDataException>(() => SparseIndexStorage.LoadBlockMax(mutated, provider));
+        }
+    }
+
+    [Fact]
     public void SaveRejectsNonStorableEntriesAndDuplicateIds()
     {
         Assert.Throws<ArgumentException>(() => SparseIndexStorage.Save([new SparseIndexEntry(new SearchDocument("d", "t"), new Dictionary<string, float> { ["a"] = -1f })]));
