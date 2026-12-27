@@ -108,7 +108,22 @@ public sealed class GraphAwareSearchEngine : IGraphSearchEngine
         var entities = DistinctEntities(triplets);
 
         if (entities.Count == 0)
+        {
+            if (_bridge is IGraphOverviewProvider overview)
+            {
+                var summaries = overview
+                    .QueryCommunitySummariesAsync(Array.Empty<string>(), _maxHops, CancellationToken.None)
+                    .GetAwaiter()
+                    .GetResult();
+
+                return new GraphHydratedResults(
+                    results,
+                    Array.Empty<EntityTriplet>(),
+                    summaries ?? Array.Empty<string>());
+            }
+
             return new GraphHydratedResults(results, Array.Empty<EntityTriplet>(), Array.Empty<string>());
+        }
 
         var context = _bridge
             .QuerySubGraphAsync(entities, _maxHops, CancellationToken.None)
