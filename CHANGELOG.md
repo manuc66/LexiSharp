@@ -35,6 +35,12 @@
   NFCorpus stays at 0.081–0.098 ms; protocol and synthetic third-corpus validation are in
   `docs/benchmarks.md`. Tests: `SparseQueryPlannerTests` and the expanded
   `SparseBlockMaxSearchEngineTests`.
+- **Optional graph overview for global GraphRAG questions (`IGraphOverviewProvider`).**
+  A knowledge-graph bridge can additionally implement `IGraphOverviewProvider`
+  (`QueryCommunitySummariesAsync(entities, maxHops, ct)`). `GraphAwareSearchEngine` calls it with
+  an empty entity set when a query mines no entity and returns the community summaries; bridges
+  that do not implement it keep the existing empty-context behavior and never call the sub-graph.
+  Tests: `GraphOverviewTests`.
 - **Page overlap between two rankings (`RankingOverlap`).** `JaccardAtK` and `JaccardDistanceAtK`
   compare the top-k document-id sets of two rankings (order ignored; both empty = 1, one empty = 0);
   `RankBiasedOverlap` weights shared prefixes at each rank with persistence (default 0.9) to see
