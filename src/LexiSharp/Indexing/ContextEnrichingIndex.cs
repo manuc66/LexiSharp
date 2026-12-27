@@ -329,6 +329,10 @@ public sealed class ContextEnrichingIndex : ITextIndex, IUnorderedCandidateIndex
     void IAccumulatingIndex.Accumulate<TWeight>(TWeight weight, ScoreAccumulator accumulator) =>
         _accumulating.Accumulate(weight, accumulator);
 
+    void IAccumulatingIndex.AccumulateGated<TWeight>(
+        TWeight weight, ScoreAccumulator accumulator, OrdinalEligibility? eligibility) =>
+        _accumulating.AccumulateGated(weight, accumulator, eligibility);
+
     /// <summary>
     /// The caller's original for an inner (enriched) document. The fallback — the document
     /// itself — is unreachable in normal operation: <see cref="Add"/> and <see cref="Remove"/>

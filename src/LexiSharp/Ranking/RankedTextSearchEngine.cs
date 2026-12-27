@@ -907,7 +907,8 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
         SearchOptions options,
         FacetCollector? facets,
         TopRankedWindow top,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        OrdinalEligibility? eligibility = null)
     {
         long ordinal = 0;
 
@@ -918,8 +919,6 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
         bool needsDocument = options.HasFilters
             || options.ExcludedDocumentIds is not null
             || facets is not null;
-        using OrdinalEligibility? eligibility = OrdinalEligibility.Rent(options, index);
-
         // Asked once per query rather than once per candidate: a plan whose finalisation is the
         // identity skips the call, which is 6.8 % of a head query when it runs per candidate.
         bool finalises = finisher.Finalises;
@@ -1102,7 +1101,7 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
             if (spanIndex is ISpanPostingArrayIndex arrayIndex && ShouldUseCursorPass(spanIndex, reachable))
             {
                 using OrdinalEligibility? cursorEligibility = OrdinalEligibility.Rent(options, spanIndex);
-                using var sink = new DocumentScoreSink(spanIndex, plan, options, facets, top, cancellationToken);
+                var sink = new DocumentScoreSink(spanIndex, plan, options, facets, top, cancellationToken, cursorEligibility);
 
                 if (plan.TryScoreSpanDocumentsGated(arrayIndex, terms, query, sink, cursorEligibility))
                     return (sink.Counts, scoreStarted);
@@ -1116,7 +1115,7 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
                 if (!plan.TryAccumulateSpansGated(spanIndex, terms, query, accumulator, eligibility))
                     return null;
 
-                return (FinishAccumulatedPass(spanIndex, accumulator, plan, options, facets, top, cancellationToken), scoreStarted);
+                return (FinishAccumulatedPass(spanIndex, accumulator, plan, options, facets, top, cancellationToken, eligibility), scoreStarted);
             }
             finally
             {
@@ -1271,7 +1270,7 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
         if (index is IPostingArrayIndex arrayIndex && ShouldUseCursorPass(index, reachableDocuments))
         {
             using OrdinalEligibility? cursorEligibility = OrdinalEligibility.Rent(options, index);
-            using var sink = new DocumentScoreSink(index, accumulating, options, facets, top, cancellationToken);
+            var sink = new DocumentScoreSink(index, accumulating, options, facets, top, cancellationToken, cursorEligibility);
 
             if (accumulating.TryScoreDocumentsGated(arrayIndex, sink, cursorEligibility))
                 return sink.Counts;
@@ -1285,7 +1284,7 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
             if (!accumulating.TryAccumulateGated(index, accumulator, eligibility))
                 return null;
 
-            return FinishAccumulatedPass(index, accumulator, accumulating, options, facets, top, cancellationToken);
+            return FinishAccumulatedPass(index, accumulator, accumulating, options, facets, top, cancellationToken, eligibility);
         }
         finally
         {
@@ -1366,12 +1365,13 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
         SearchOptions options,
         FacetCollector? facets,
         TopRankedWindow top,
-        CancellationToken cancellationToken) : IDocumentScoreSink, IDisposable
+        CancellationToken cancellationToken,
+        OrdinalEligibility? eligibility) : IDocumentScoreSink
     {
         private readonly bool _needsDocument = options.HasFilters
             || options.ExcludedDocumentIds is not null
             || facets is not null;
-        private readonly OrdinalEligibility? _eligibility = OrdinalEligibility.Rent(options, index);
+        private readonly OrdinalEligibility? _eligibility = eligibility;
 
         /// <summary>Documents that reached the window.</summary>
         public long Ordinal { get; private set; }
@@ -1412,7 +1412,6 @@ public sealed partial class RankedTextSearchEngine : IFacetedSearchEngine, IQuer
             Ordinal++;
         }
 
-        public void Dispose() => _eligibility?.Dispose();
     }
 
     /// <summary>

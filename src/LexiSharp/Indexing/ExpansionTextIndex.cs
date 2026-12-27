@@ -258,6 +258,10 @@ public sealed class ExpansionTextIndex : ITextIndex, IUnorderedCandidateIndex, I
     void IAccumulatingIndex.Accumulate<TWeight>(TWeight weight, ScoreAccumulator accumulator) =>
         _accumulating.Accumulate(weight, accumulator);
 
+    void IAccumulatingIndex.AccumulateGated<TWeight>(
+        TWeight weight, ScoreAccumulator accumulator, OrdinalEligibility? eligibility) =>
+        _accumulating.AccumulateGated(weight, accumulator, eligibility);
+
     private void Expand(string documentId, IReadOnlyList<string> terms)
     {
         if (terms.Count == 0)
