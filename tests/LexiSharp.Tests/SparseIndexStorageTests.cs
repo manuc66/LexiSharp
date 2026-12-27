@@ -1,4 +1,5 @@
 using LexiSharp.Core;
+using System.Buffers.Binary;
 using LexiSharp.Indexing;
 using Xunit;
 
@@ -79,6 +80,20 @@ public class SparseIndexStorageTests
         Assert.Throws<InvalidDataException>(() => SparseIndexStorage.Load(badVersion));
         byte[] badBody = valid.ToArray(); badBody[^1] ^= 1;
         Assert.Throws<InvalidDataException>(() => SparseIndexStorage.Load(badBody));
+    }
+
+    [Fact]
+    public void ForgedStringLengthWithValidChecksumsThrowsInvalidData()
+    {
+        byte[] bytes = SparseIndexStorage.Save(Entries());
+        int docsOffset = (int)BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan(64 + 4));
+        int docsLength = (int)BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan(64 + 12));
+        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(docsOffset), int.MaxValue);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(64 + 20), SegmentJournal.Crc32(bytes.AsSpan(docsOffset, docsLength)));
+        byte[] headAndTable = [.. bytes.AsSpan(0, 56), .. bytes.AsSpan(64, 120)];
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(56), SegmentJournal.Crc32(headAndTable));
+
+        Assert.Throws<InvalidDataException>(() => SparseIndexStorage.Load(bytes));
     }
 
     [Fact]

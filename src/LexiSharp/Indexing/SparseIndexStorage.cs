@@ -221,11 +221,21 @@ internal static class SparseIndexStorage
             sections[s] = ((int)off, (int)len);
         }
 
-        var docs = ReadDocuments(payload.Slice(sections[0].Offset, sections[0].Length), documentCount);
-        var terms = ReadTerms(payload.Slice(sections[1].Offset, sections[1].Length), termCount);
-        var weightsByDoc = new Dictionary<string, float>[docs.Count];
+        List<SearchDocument> docs;
+        string[] terms;
+        var weightsByDoc = new Dictionary<string, float>[documentCount];
         for (int i = 0; i < weightsByDoc.Length; i++) weightsByDoc[i] = new Dictionary<string, float>(StringComparer.Ordinal);
-        ReadPostings(payload.Slice(sections[2].Offset, sections[2].Length), terms, postingCount, weightsByDoc);
+
+        try
+        {
+            docs = ReadDocuments(payload.Slice(sections[0].Offset, sections[0].Length), documentCount);
+            terms = ReadTerms(payload.Slice(sections[1].Offset, sections[1].Length), termCount);
+            ReadPostings(payload.Slice(sections[2].Offset, sections[2].Length), terms, postingCount, weightsByDoc);
+        }
+        catch (Exception exception) when (exception is EndOfStreamException or IOException or ArgumentException or OverflowException)
+        {
+            throw new InvalidDataException("Sparse index section body is malformed.", exception);
+        }
 
         var entries = new List<SparseIndexEntry>(docs.Count);
         for (int i = 0; i < docs.Count; i++) entries.Add(new SparseIndexEntry(docs[i], weightsByDoc[i]));
