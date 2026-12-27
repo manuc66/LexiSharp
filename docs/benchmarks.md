@@ -2620,11 +2620,23 @@ rents no cache and takes the unchanged path. Parity and no-regression coverage:
 `FilteredSearchAllocationTests`, segment chain/overlay tests and `QueryPlanParityTests`.
 
 A selectivity sweep lane (`filter-selectivity`, 5,000 synthetic documents, 100 queries, five runs
-per query on a shared host) measures p50 **171 µs** no filter, **615 µs** at 100 %, **215 µs** at
-10 %, **194 µs** at 1 %, **184 µs** at 0.1 %: the filter expression itself dominates at high
-selectivity. Reproduce with
-`dotnet run --project bench/LexiSharp.Benchmarks -c Release -- filter-selectivity`; the lane is a
-current snapshot and can be run against a prior commit for A/B.
+per query on a shared host) was run before and after the pushdown (commit `6f4187a` vs current).
+p50 in µs:
+
+| Filter | before | after |
+|---|---:|---:|
+| no filter | 244.6 | 176.2 |
+| 100 % | 585.5 | 626.3 |
+| 10 % | 206.2 | 214.2 |
+| 1 % | 204.6 | 196.8 |
+| 0.1 % | 183.8 | 173.9 |
+
+Verdict: on this small-document in-memory corpus the filter predicate itself dominates the cost
+(about 450 µs at 100 %) and the no-filter rows move with host noise; the sweep does **not** show a
+clear latency win from skipping in-memory postings at 1 %, only reduced rejected posting work and
+segment decode avoidance measured elsewhere. The pushdown is kept for correctness-preserving
+capability and future selective/segment workloads; the lane can be re-run with
+`dotnet run --project bench/LexiSharp.Benchmarks -c Release -- filter-selectivity`.
 
 ## Sparse engine lane (`sparse-engine`): where a learned-sparse query spends its time
 
