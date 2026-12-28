@@ -17,7 +17,7 @@ Everything on this page is in the core package unless a section says otherwise: 
 namespaces `LexiSharp.Sources`, `LexiSharp.Classification` and the rest all ship inside
 `LexiSharp`. The separate packages are `LexiSharp.MessagePack`, `LexiSharp.AspNetCore`,
 `LexiSharp.Postgres`, `LexiSharp.Onnx`, `LexiSharp.StaticEmbeddings`, `LexiSharp.VectorData`,
-`LexiSharp.OfficeIMO` and the `LexiSharp.Cli` tool.
+the `LexiSharp.Cli` tool (including embedded document extraction via `--documents`).
 
 ## Quick start
 

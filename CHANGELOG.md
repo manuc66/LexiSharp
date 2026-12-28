@@ -2,7 +2,7 @@
 
 ### Added
 
-- **`LexiSharp.OfficeIMO` and `--documents` extraction in CLI/MCP.** New package wraps
+- **`--documents` extraction in CLI/MCP.** The CLI adapter wraps
   OfficeIMO.Reader to extract PDF, Word, Excel, PowerPoint, OpenDocument, RTF, ebooks, email,
   HTML, CSV, Visio, OneNote, XPS and other documents into `SearchDocument` chunks with
   `path`/`source`/`format`, `chunk_index`/`chunk_start`/`chunk_length` and recovered location

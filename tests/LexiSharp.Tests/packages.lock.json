@@ -1273,9 +1273,9 @@
         "dependencies": {
           "JsonSubTypes.Text.Json": "[1.0.0, )",
           "LexiSharp": "[1.7.0, )",
-          "LexiSharp.OfficeIMO": "[1.7.0, )",
           "LexiSharp.Onnx": "[1.7.0, )",
-          "LexiSharp.StaticEmbeddings": "[1.7.0, )"
+          "LexiSharp.StaticEmbeddings": "[1.7.0, )",
+          "OfficeIMO.Reader.All": "[4.1.0, )"
         }
       },
       "lexisharp.codeshape": {
@@ -1306,13 +1306,6 @@
           "LexiSharp": "[1.7.0, )",
           "MessagePack": "[4.1.2, )",
           "MessagePack.LZ4": "[4.1.2, )"
-        }
-      },
-      "lexisharp.officeimo": {
-        "type": "Project",
-        "dependencies": {
-          "LexiSharp": "[1.7.0, )",
-          "OfficeIMO.Reader.All": "[4.1.0, )"
         }
       },
       "lexisharp.onnx": {

@@ -42,7 +42,6 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/LexiSharp/LexiSharp.csproj" />
-    <ProjectReference Include="../../src/LexiSharp.OfficeIMO/LexiSharp.OfficeIMO.csproj" />
     <ProjectReference Include="../../src/LexiSharp.StaticEmbeddings/LexiSharp.StaticEmbeddings.csproj" />
     <ProjectReference Include="../../src/LexiSharp.VectorData/LexiSharp.VectorData.csproj" />
     <ProjectReference Include="../../src/LexiSharp.AspNetCore/LexiSharp.AspNetCore.csproj" />

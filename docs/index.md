@@ -47,10 +47,11 @@ foreach (var result in engine.Search("textual search"))
 `LexiSharp.AspNetCore` (`GET`/`POST /search` and `GET`/`POST /context` endpoints), `LexiSharp.Postgres` (lexical, vector,
 sparse, fuzzy and true BM25 backends), `LexiSharp.Onnx` (ONNX Runtime models and tokenizers),
 `LexiSharp.StaticEmbeddings` (Model2Vec static embeddings in pure managed code) and
-`LexiSharp.OfficeIMO` (PDF, Office, email and other documents through OfficeIMO.Reader). The
+`LexiSharp.VectorData` (`Microsoft.Extensions.VectorData` adapter). The
 engine is also a .NET tool — `dotnet tool install -g LexiSharp.Cli`, then
-`lexisharp search ./docs --query "rank fusion"` (add `--documents` for PDF/Office files), or
-`lexisharp mcp ./docs --documents` to serve the corpus to an MCP client.
+`lexisharp search ./docs --query "rank fusion"` (add `--documents` for PDF/Office files
+through the embedded OfficeIMO.Reader adapter), or `lexisharp mcp ./docs --documents` to serve
+the corpus to an MCP client.
 
 ## See it running
 

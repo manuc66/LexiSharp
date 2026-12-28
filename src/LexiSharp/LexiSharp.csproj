@@ -43,7 +43,6 @@
   -->
   <ItemGroup>
     <InternalsVisibleTo Include="LexiSharp.Cli" />
-    <InternalsVisibleTo Include="LexiSharp.OfficeIMO" />
     <!-- The evaluation harness, and only it, needs the reproduction switches. They are internal
          because two of them are not settings: DocumentLengthQuantization changes what a length IS
          rather than how precisely it is reported, and ScoreRounding reorders documents that score

@@ -1,5 +1,5 @@
 using LexiSharp.Core;
-using LexiSharp.OfficeIMO;
+using LexiSharp.Cli;
 using OfficeIMO.Excel;
 using OfficeIMO.Pdf;
 using OfficeIMO.PowerPoint;

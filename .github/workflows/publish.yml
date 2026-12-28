@@ -114,9 +114,6 @@ jobs:
       - name: Pack LexiSharp.VectorData
         run: dotnet pack src/LexiSharp.VectorData/LexiSharp.VectorData.csproj -c Release -o nupkgs /p:Version=${{ steps.ver.outputs.version }}
 
-      - name: Pack LexiSharp.OfficeIMO
-        run: dotnet pack src/LexiSharp.OfficeIMO/LexiSharp.OfficeIMO.csproj -c Release -o nupkgs /p:Version=${{ steps.ver.outputs.version }}
-
       - name: Pack LexiSharp.Cli
         run: dotnet pack bench/LexiSharp.Cli/LexiSharp.Cli.csproj -c Release -o nupkgs /p:Version=${{ steps.ver.outputs.version }}
 

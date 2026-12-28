@@ -6,7 +6,6 @@ using LexiSharp.Core;
 using LexiSharp.Hybrid;
 using LexiSharp.Indexing;
 using LexiSharp.Linguistics;
-using LexiSharp.OfficeIMO;
 using LexiSharp.Onnx;
 using LexiSharp.Ranking;
 using LexiSharp.Sources;

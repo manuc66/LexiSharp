@@ -30,6 +30,7 @@
 
   <ItemGroup>
     <PackageReference Include="JsonSubTypes.Text.Json" Version="1.0.0" />
+    <PackageReference Include="OfficeIMO.Reader.All" Version="4.1.0" />
     <PackageReference Include="JsonSubTypes.Text.Json.Aot" Version="1.0.1" PrivateAssets="all" />
   </ItemGroup>
 
@@ -39,7 +40,6 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/LexiSharp/LexiSharp.csproj" />
-    <ProjectReference Include="../../src/LexiSharp.OfficeIMO/LexiSharp.OfficeIMO.csproj" />
     <ProjectReference Include="../../src/LexiSharp.Onnx/LexiSharp.Onnx.csproj" />
     <ProjectReference Include="../../src/LexiSharp.StaticEmbeddings/LexiSharp.StaticEmbeddings.csproj" />
     <None Include="README.md" Pack="true" PackagePath="\" />

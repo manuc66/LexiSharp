@@ -4,10 +4,10 @@ using LexiSharp.Sources;
 using OfficeIMO.Reader;
 using OfficeIMO.Reader.All;
 
-namespace LexiSharp.OfficeIMO;
+namespace LexiSharp.Cli;
 
 /// <summary>Knobs for <see cref="DocumentLoader"/>.</summary>
-public sealed record DocumentLoadOptions
+internal sealed record DocumentLoadOptions
 {
     /// <summary>Whether <see cref="DocumentLoader.LoadDirectory"/> descends into subdirectories. Default: <c>true</c>.</summary>
     public bool Recursive { get; init; } = true;
@@ -48,12 +48,12 @@ public sealed record DocumentLoadOptions
 /// <summary>One file that could not be turned into searchable chunks.</summary>
 /// <param name="Path">Path relative to the scanned root, with forward-slash separators.</param>
 /// <param name="Message">Why extraction produced no indexable document.</param>
-public sealed record DocumentReadFailure(string Path, string Message);
+internal sealed record DocumentReadFailure(string Path, string Message);
 
 /// <summary>The chunks extracted from a directory plus the files that produced none.</summary>
 /// <param name="Documents">Index-ready chunks in deterministic path then reading order.</param>
 /// <param name="Failures">Files that were skipped because extraction failed or yielded no text.</param>
-public sealed record DocumentLoadResult(
+internal sealed record DocumentLoadResult(
     IReadOnlyList<SearchDocument> Documents,
     IReadOnlyList<DocumentReadFailure> Failures);
 
@@ -78,7 +78,7 @@ public sealed record DocumentLoadResult(
 /// network client; scanned images are not OCR'd unless the host adds an OCR provider itself.
 /// </para>
 /// </remarks>
-public static class DocumentLoader
+internal static class DocumentLoader
 {
     private static readonly string[] DefaultExtensionList =
     {

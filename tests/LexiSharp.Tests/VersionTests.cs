@@ -57,7 +57,6 @@ public partial class VersionTests
         "LexiSharp.Onnx",
         "LexiSharp.StaticEmbeddings",
         "LexiSharp.VectorData",
-        "LexiSharp.OfficeIMO",
     ];
 
     [GeneratedRegex(@"<Version>(?<value>[^<]*)</Version>")]
