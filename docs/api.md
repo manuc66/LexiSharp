@@ -711,9 +711,11 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 
 | Type | Kind | Contracts | What it is |
 | --- | --- | --- | --- |
+| `CodeTextChunker` | class | `ITextChunker` | A code-oriented ITextChunker: a new chunk starts at a line that looks like a declaration (C#, Java/Kotlin, JavaScript/TypeScript, Python, Rust, Go, ...), while… |
 | `DocumentChunking` | class | — | Applies an ITextChunker to loaded documents: the folder-to-chunks path (MarkdownLoader.LoadDirectory(...) then chunking) without the loaders themselves growing… |
 | `JsonDocumentLoadOptions` | record | — | Knobs for JsonDocumentsLoader: which object property holds what. |
 | `JsonDocumentsLoader` | class | — | Loads documents from a JSON array of objects, e.g. [{"id": "1", "text": "hello"}]. |
+| `LineTextChunker` | class | `ITextChunker` | A line-oriented ITextChunker: consecutive whole lines are grouped up to the character budget, and only a single line longer than the budget is split further.… |
 | `LoadedDocument` | record | — | A document loaded from an external source (a markdown file, a JSON record, a text file) and ready to be indexed — the bridge between your data and the search… |
 | `MarkdownLoadOptions` | record | — | Knobs for MarkdownLoader. |
 | `MarkdownLoader` | class | — | Loads markdown documents: the optional YAML front matter (----delimited block at the top of the file) is parsed into structured fields, and the rest of the file… |
@@ -850,4 +852,15 @@ expression, and calling it a `struct` would be as wrong as calling a `record` a 
 | --- | --- | --- | --- |
 | `LexiSharpVectorStore` | class | `VectorStore` | In-process VectorStore backed by LexiSharp: collections hold typed records with vector properties, metadata fields and full-text search. |
 | `LexiSharpVectorStoreCollection<TKey, TRecord>` | class | `IKeywordHybridSearchable`, `VectorStoreCollection` | A VectorStoreCollection over LexiSharp: stores records with dense vectors, metadata fields and a lexical BM25 index, and supports dense, lexical and RRF hybrid… |
+
+### `LexiSharp.OfficeIMO` package
+
+#### `LexiSharp.OfficeIMO`
+
+| Type | Kind | Contracts | What it is |
+| --- | --- | --- | --- |
+| `DocumentLoadOptions` | record | — | Knobs for DocumentLoader. |
+| `DocumentLoadResult` | record | — | The chunks extracted from a directory plus the files that produced none. |
+| `DocumentLoader` | class | — | Loads PDF, Office, email, ebook and other document formats into chunked SearchDocuments using OfficeIMO.Reader. |
+| `DocumentReadFailure` | record | — | One file that could not be turned into searchable chunks. |
 

@@ -11,6 +11,7 @@ on:
       - "src/LexiSharp/**"
       - "src/LexiSharp.StaticEmbeddings/**"
       - "src/LexiSharp.VectorData/**"
+      - "src/LexiSharp.OfficeIMO/**"
       - ".github/workflows/docs.yml"
   workflow_dispatch:
 

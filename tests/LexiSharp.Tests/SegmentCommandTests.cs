@@ -86,6 +86,99 @@ public class SegmentCommandTests
     }
 
     [Fact]
+    public void WorkspaceStoreSyncAddsUpdatesAndRemovesIncrementally()
+    {
+        string corpus = NewDirectory();
+        string store = NewDirectory();
+
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(corpus, "src"));
+            string alpha = Path.Combine(corpus, "src", "Alpha.cs");
+            string beta = Path.Combine(corpus, "src", "Beta.cs");
+            File.WriteAllText(alpha, "class Alpha { string AlphaSymbol() => \"a\"; }");
+            File.WriteAllText(beta, "class Beta { string BetaSymbol() => \"b\"; }");
+
+            var build = Run("build", corpus, "--store", store, "--workspace");
+            Assert.Equal(0, build.ExitCode);
+            Assert.Contains("Built 2 documents", build.Output, StringComparison.Ordinal);
+
+            File.WriteAllText(alpha, "class Alpha { string AlphaChangedSymbol() => \"a2\"; }");
+            File.Delete(beta);
+            File.WriteAllText(Path.Combine(corpus, "src", "Gamma.cs"), "class Gamma { string GammaSymbol() => \"g\"; }");
+
+            var sync = Run("sync", store, "--corpus", corpus);
+            Assert.Equal(0, sync.ExitCode);
+            Assert.Contains("1 added, 1 updated, 1 removed, 0 unchanged", sync.Output, StringComparison.Ordinal);
+
+            var gamma = Run("search", store, "--query", "GammaSymbol", "--top-k", "3");
+            Assert.Equal(0, gamma.ExitCode);
+            Assert.Contains("src/Gamma.cs", gamma.Output, StringComparison.Ordinal);
+
+            var oldBeta = Run("search", store, "--query", "BetaSymbol", "--top-k", "3");
+            Assert.Equal(0, oldBeta.ExitCode);
+            Assert.Contains("(no matches)", oldBeta.Output, StringComparison.Ordinal);
+
+            Assert.True(SegmentCommands.TryReadStore(store, out _, out string analyzer, out var documents));
+            Assert.Equal("default", analyzer);
+            Assert.Contains(documents, d => d.Id.StartsWith("src/Alpha.cs#", StringComparison.Ordinal));
+            Assert.DoesNotContain(documents, d => d.Id.StartsWith("src/Beta.cs#", StringComparison.Ordinal));
+        }
+        finally
+        {
+            if (Directory.Exists(corpus)) Directory.Delete(corpus, recursive: true);
+            if (Directory.Exists(store)) Directory.Delete(store, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task WorkspaceStoreWatchAppliesAFileChange()
+    {
+        string corpus = NewDirectory();
+        string store = NewDirectory();
+
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(corpus, "src"));
+            File.WriteAllText(Path.Combine(corpus, "src", "Initial.cs"), "class Initial { string InitialSymbol() => \"i\"; }");
+            Assert.Equal(0, Run("build", corpus, "--store", store, "--workspace").ExitCode);
+
+            using var cts = new CancellationTokenSource();
+            Task watch = Task.Run(() => SegmentCommands.Watch(
+                store, corpus, workspace: true, [], noDefaultExcludes: false, commit: false, cts.Token));
+
+            try
+            {
+                await Task.Delay(500);
+                File.WriteAllText(Path.Combine(corpus, "src", "Watched.cs"), "class Watched { string WatchedSymbol() => \"w\"; }");
+
+                using var reader = SegmentedTextIndex.OpenReader(store);
+                bool found = false;
+
+                for (int attempt = 0; attempt < 80 && !found; attempt++)
+                {
+                    reader.Refresh();
+                    found = reader.Documents.Any(d => d.Text.Contains("WatchedSymbol", StringComparison.Ordinal));
+                    if (!found)
+                        await Task.Delay(100);
+                }
+
+                Assert.True(found, "the watcher did not sync the new file into the store");
+            }
+            finally
+            {
+                cts.Cancel();
+                await watch.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(corpus)) Directory.Delete(corpus, recursive: true);
+            if (Directory.Exists(store)) Directory.Delete(store, recursive: true);
+        }
+    }
+
+    [Fact]
     public void BuildThenSearchServesTheCommittedCorpus()
     {
         string store = NewDirectory();

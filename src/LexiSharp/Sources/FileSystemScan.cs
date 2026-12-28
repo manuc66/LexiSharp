@@ -9,7 +9,9 @@ internal static class FileSystemScan
     /// <summary>
     /// Enumerates the files under <paramref name="root"/> whose extension is listed in
     /// <paramref name="extensions"/> (ordinal, case-insensitive), in deterministic order.
-    /// Hidden files and files under a hidden directory are skipped.
+    /// Hidden files and files under a hidden directory are skipped, as are files under a
+    /// directory named in <paramref name="excludedDirectories"/> (for example build output
+    /// directories such as <c>bin</c>, <c>obj</c> or <c>node_modules</c>).
     /// </summary>
     /// <remarks>
     /// The order is ordinal-sorted, and it has to be. <see cref="Directory.EnumerateFiles(string, string,
@@ -19,39 +21,114 @@ internal static class FileSystemScan
     /// runner. Document insertion order is observable, because ranking breaks score ties on
     /// enumeration order, so an unsorted walk made result order environment-dependent.
     /// </remarks>
-    public static IEnumerable<string> Enumerate(string root, IReadOnlyList<string> extensions, bool recursive)
+    public static IEnumerable<string> Enumerate(
+        string root,
+        IReadOnlyList<string> extensions,
+        bool recursive,
+        IReadOnlyCollection<string>? excludedDirectories = null,
+        IReadOnlyCollection<string>? excludedPatterns = null)
     {
         PathSafety.ThrowIfUnsafe(root, nameof(root));
 
         var wanted = new HashSet<string>(extensions, StringComparer.OrdinalIgnoreCase);
-        var searchOption = recursive ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly;
+        var excluded = excludedDirectories is { Count: > 0 }
+            ? new HashSet<string>(excludedDirectories, StringComparer.OrdinalIgnoreCase)
+            : null;
+        IgnoreRules? ignore = IgnoreRules.Create(excludedPatterns);
+        var matches = new List<string>();
+
+        void Visit(string directory)
+        {
+            foreach (string file in Directory.EnumerateFiles(directory, "*", SearchOption.TopDirectoryOnly))
+            {
+                string relative = RelativeId(root, file);
+
+                if (!wanted.Contains(Path.GetExtension(file)))
+                    continue;
+
+                if (!IsVisible(relative))
+                    continue;
+
+                if (IsExcluded(Path.GetDirectoryName(relative) ?? string.Empty, excluded))
+                    continue;
+
+                if (ignore is not null && ignore.IsIgnored(relative, isDirectory: false))
+                    continue;
+
+                matches.Add(file);
+            }
+
+            if (!recursive)
+                return;
+
+            foreach (string child in Directory.EnumerateDirectories(directory, "*", SearchOption.TopDirectoryOnly))
+            {
+                string relative = RelativeId(root, child);
+
+                if (!IsVisible(relative))
+                    continue;
+
+                if (IsExcluded(relative, excluded))
+                    continue;
+
+                if (ignore is not null && ignore.IsIgnored(relative, isDirectory: true))
+                    continue;
+
+                Visit(child);
+            }
+        }
+
+        Visit(root);
 
         // Collected before yielding: a total order cannot be produced by streaming an unordered
         // sequence, and the alternative -- letting callers sort -- pushes the requirement onto
         // every one of them.
-        var matches = new List<string>();
-
-        foreach (var file in Directory.EnumerateFiles(root, "*", searchOption))
-        {
-            if (!wanted.Contains(Path.GetExtension(file)))
-                continue;
-
-            if (!IsVisible(file, root))
-                continue;
-
-            matches.Add(file);
-        }
-
         matches.Sort(StringComparer.Ordinal);
 
         return matches;
     }
 
-    /// <summary>Whether no path component from the root onward starts with a dot.</summary>
-    private static bool IsVisible(string file, string root)
+    /// <summary>
+    /// Whether any directory component of <paramref name="relativeDirectory"/> is excluded. An
+    /// entry without a separator matches a directory name anywhere in the tree; an entry with one
+    /// (for example <c>bench/data</c>) matches that relative directory prefix only.
+    /// </summary>
+    private static bool IsExcluded(string relativeDirectory, HashSet<string>? excluded)
     {
-        var relative = Path.GetRelativePath(root, file);
+        if (excluded is null || relativeDirectory.Length == 0)
+            return false;
 
+        relativeDirectory = relativeDirectory
+            .Replace(Path.DirectorySeparatorChar, '/')
+            .Replace(Path.AltDirectorySeparatorChar, '/');
+
+        foreach (string entry in excluded)
+        {
+            if (entry.Contains('/') || entry.Contains('\\'))
+            {
+                string normalized = entry.Replace('\\', '/').Trim('/');
+
+                if (normalized.Length > 0
+                    && (string.Equals(relativeDirectory, normalized, StringComparison.OrdinalIgnoreCase)
+                        || relativeDirectory.StartsWith(normalized + "/", StringComparison.OrdinalIgnoreCase)))
+                    return true;
+
+                continue;
+            }
+
+            foreach (var part in relativeDirectory.Split('/'))
+            {
+                if (string.Equals(part, entry, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>Whether no path component starts with a dot.</summary>
+    private static bool IsVisible(string relative)
+    {
         // Spelled out as a collection so the call cannot silently change meaning. Written in
         // expanded-params form -- Split(a, b) -- it binds to a two-separator split only because
         // neither Split(char, int) nor Split(char, StringSplitOptions) accepts a second char, which

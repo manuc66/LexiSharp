@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
@@ -38,14 +39,21 @@ internal sealed class McpServer
     };
 
     private readonly IReadOnlyList<SearchDocument> _documents;
+    private readonly IReadOnlyList<SearchDocument>? _passages;
     private readonly Dictionary<string, SearchDocument> _documentById;
+    private readonly Dictionary<string, List<SearchDocument>>? _passagesBySource;
     private readonly string _analyzerName;
     private readonly int _defaultTopK;
     private readonly ITokenizer _tokenizer;
     private readonly RankedTextSearchEngine _lexical;
+    private readonly ITextSearchEngine? _boostedLexical;
+    private readonly RankedTextSearchEngine? _passageEngine;
     private readonly InMemoryVectorSearchEngine? _dense;
     private readonly HybridTextSearchEngine? _hybrid;
     private readonly StaticEmbeddingModel? _model;
+    private readonly double _testBoost;
+    private readonly TextWriter? _requestLog;
+    private readonly object _requestLogLock = new();
 
     /// <summary>Builds the engines over <paramref name="documents"/>.</summary>
     /// <param name="documents">Corpus documents.</param>
@@ -53,12 +61,23 @@ internal sealed class McpServer
     /// <param name="analyzerName">Analyzer name reported by <c>stats</c>.</param>
     /// <param name="model">Optional embeddings producer; when present adds the semantic lane.</param>
     /// <param name="defaultTopK">Default result count when a tool call omits <c>top_k</c>.</param>
+    /// <param name="requestLog">Optional JSON-lines writer receiving one record per tool call.</param>
+    /// <param name="testBoost">Opt-in multiplicative boost for documents with <c>is_test=true</c>; 1.0 disables it.</param>
+    /// <param name="passages">
+    /// Optional chunk corpus for dual-level workspace mode: <paramref name="documents"/> ranks
+    /// files, while these chunks are searched to pick cited passages for <c>context</c>.
+    /// </param>
+    /// <param name="scorer">Optional lexical scorer; defaults to stock BM25.</param>
     public McpServer(
         IReadOnlyList<SearchDocument> documents,
         Tokenizer tokenizer,
         string analyzerName = "default",
         StaticEmbeddingModel? model = null,
-        int defaultTopK = 10)
+        int defaultTopK = 10,
+        TextWriter? requestLog = null,
+        double testBoost = 1.0,
+        IReadOnlyList<SearchDocument>? passages = null,
+        ITextScorer? scorer = null)
     {
         ArgumentNullException.ThrowIfNull(documents);
         ArgumentNullException.ThrowIfNull(tokenizer);
@@ -66,20 +85,55 @@ internal sealed class McpServer
         if (defaultTopK < 1 || defaultTopK > MaxTopK)
             throw new ArgumentOutOfRangeException(nameof(defaultTopK), defaultTopK, $"defaultTopK must be between 1 and {MaxTopK}.");
 
+        if (double.IsNaN(testBoost) || double.IsInfinity(testBoost) || testBoost < 0)
+            throw new ArgumentOutOfRangeException(nameof(testBoost), testBoost, "testBoost must be non-negative and finite.");
+
         _documents = documents.ToList();
+        _passages = passages?.ToList();
         _analyzerName = analyzerName;
         _defaultTopK = defaultTopK;
         _model = model;
+        _testBoost = testBoost;
+        _requestLog = requestLog;
 
         _documentById = new Dictionary<string, SearchDocument>(StringComparer.Ordinal);
 
         foreach (SearchDocument document in _documents)
             _documentById[document.Id] = document;
 
+        if (_passages is not null)
+        {
+            _passagesBySource = new Dictionary<string, List<SearchDocument>>(StringComparer.Ordinal);
+
+            foreach (SearchDocument passage in _passages)
+            {
+                _documentById[passage.Id] = passage;
+                string source = PassageSource(passage);
+
+                if (!_passagesBySource.TryGetValue(source, out List<SearchDocument>? list))
+                {
+                    list = new List<SearchDocument>();
+                    _passagesBySource[source] = list;
+                }
+
+                list.Add(passage);
+            }
+
+            var passageIndex = new InMemoryTextIndex(tokenizer);
+            passageIndex.Index(_passages);
+            _passageEngine = new RankedTextSearchEngine(passageIndex, scorer ?? new Bm25Scorer(), tokenizer);
+        }
+
         var index = new InMemoryTextIndex(tokenizer);
         index.Index(_documents);
         _tokenizer = tokenizer;
-        _lexical = new RankedTextSearchEngine(index, new Bm25Scorer(), tokenizer);
+        _lexical = new RankedTextSearchEngine(index, scorer ?? new Bm25Scorer(), tokenizer);
+        _boostedLexical = testBoost == 1.0
+            ? null
+            : new BoostedTextSearchEngine(
+                _lexical,
+                result => WorkspaceBoost.Apply(result, testBoost),
+                maxCandidates: 200);
 
         if (model is not null)
         {
@@ -565,9 +619,11 @@ internal sealed class McpServer
             arguments = argumentsElement;
         }
 
+        long started = Stopwatch.GetTimestamp();
+
         try
         {
-            return name switch
+            Dictionary<string, object?> result = name switch
             {
                 "search" => CallSearch(arguments),
                 "context" => CallContext(arguments),
@@ -583,9 +639,14 @@ internal sealed class McpServer
                         ? "Tool 'similar' requires a model; start the server with --model <checkpoint>."
                         : $"Unknown tool: {name}"),
             };
+
+            bool isError = result.TryGetValue("isError", out object? errorFlag) && errorFlag is true;
+            LogToolCall(name, arguments, started, isError, result, isError ? "tool error" : null);
+            return result;
         }
-        catch (McpRpcException)
+        catch (McpRpcException exception)
         {
+            LogToolCall(name, arguments, started, isError: true, result: null, exception.Message);
             throw;
         }
         catch (Exception exception)
@@ -593,7 +654,56 @@ internal sealed class McpServer
             if (exception is not McpToolException)
                 Console.Error.WriteLine($"lexisharp mcp: tool '{name}' failed: {exception.Message}");
 
+            LogToolCall(name, arguments, started, isError: true, result: null, exception.Message);
             return ToolError(exception.Message);
+        }
+    }
+
+    private void LogToolCall(
+        string name,
+        JsonElement? arguments,
+        long started,
+        bool isError,
+        Dictionary<string, object?>? result,
+        string? error)
+    {
+        if (_requestLog is null)
+            return;
+
+        double elapsedMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        int? resultCount = null;
+
+        if (result is not null
+            && result.TryGetValue("structuredContent", out object? structured)
+            && structured is Dictionary<string, object?> payload)
+        {
+            if (payload.TryGetValue("count", out object? count) && count is int countValue)
+                resultCount = countValue;
+            else if (payload.TryGetValue("results", out object? results) && results is IList<object> resultList)
+                resultCount = resultList.Count;
+            else if (payload.TryGetValue("sources", out object? sources) && sources is IList<object> sourceList)
+                resultCount = sourceList.Count;
+        }
+
+        var record = new Dictionary<string, object?>
+        {
+            ["ts"] = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture),
+            ["tool"] = name,
+            ["arguments"] = arguments is JsonElement args ? args : null,
+            ["duration_ms"] = Math.Round(elapsedMs, 3),
+            ["result_count"] = resultCount,
+            ["is_error"] = isError,
+        };
+
+        if (error is not null)
+            record["error"] = error;
+
+        string line = JsonSerializer.Serialize(record);
+
+        lock (_requestLogLock)
+        {
+            _requestLog.WriteLine(line);
+            _requestLog.Flush();
         }
     }
 
@@ -633,6 +743,15 @@ internal sealed class McpServer
 
         switch (mode)
         {
+            case "lexical" when _boostedLexical is not null
+                && facetFields is null
+                && numericFacetRequests is null
+                && sort is null
+                && searchAfter is null
+                && distinct is null:
+                foreach (SearchResult result in _boostedLexical.Search(query, options))
+                    entries.Add((result, null));
+                break;
             case "lexical":
                 var lexicalRun = _lexical.SearchWithNumericFacetsAndCursor(
                     query,
@@ -664,7 +783,7 @@ internal sealed class McpServer
             {
                 ["id"] = result.DocumentId,
                 ["score"] = result.Score,
-                ["snippet"] = MakeSnippet(result.Document.Text, maxChars),
+                ["snippet"] = MakeSnippet(result.Document.Text, maxChars, query),
             };
 
             if (contributions is { Count: > 0 })
@@ -729,7 +848,7 @@ internal sealed class McpServer
                     text.Append(')');
                 }
 
-                text.Append('\n').Append("   ").Append(MakeSnippet(result.Document.Text, maxChars));
+                text.Append('\n').Append("   ").Append(MakeSnippet(result.Document.Text, maxChars, query));
 
                 if (i + 1 < entries.Count)
                     text.Append('\n');
@@ -753,12 +872,16 @@ internal sealed class McpServer
 
         IReadOnlyList<SearchResult> hits = mode switch
         {
-            "lexical" => _lexical.Search(query, options),
+            "lexical" => (_boostedLexical ?? _lexical).Search(query, options),
             "semantic" => _dense!.Search(query, options),
             _ => _hybrid!.Search(query, options),
         };
 
-        PackedContext packed = new ContextPacker().Pack(hits, new ContextPackOptions(Budget: budget));
+        IReadOnlyList<SearchResult> contextHits = _passageEngine is null
+            ? hits
+            : SelectPassages(query, hits, parseSyntax);
+
+        PackedContext packed = new ContextPacker().Pack(contextHits, new ContextPackOptions(Budget: budget));
         var sources = new List<Dictionary<string, object?>>(packed.Items.Count);
 
         for (int i = 0; i < packed.Items.Count; i++)
@@ -811,6 +934,98 @@ internal sealed class McpServer
         }
 
         return ToolResult(text, payload);
+    }
+
+    private static string PassageSource(SearchDocument passage) =>
+        passage.Fields is { } fields
+        && fields.TryGetValue(TextChunk.SourceField, out string? source)
+        && !string.IsNullOrEmpty(source)
+            ? source
+            : passage.Id.Split('#')[0];
+
+    private static string FileSource(SearchDocument file) =>
+        file.Fields is { } fields
+        && fields.TryGetValue("path", out string? path)
+        && !string.IsNullOrEmpty(path)
+            ? path
+            : PassageSource(file);
+
+    /// <summary>
+    /// Dual-level context selection: file-level <paramref name="fileHits"/> decide which files
+    /// matter and in what order; passage-level matches supply the cited chunk spans inside them.
+    /// </summary>
+    private IReadOnlyList<SearchResult> SelectPassages(
+        string query,
+        IReadOnlyList<SearchResult> fileHits,
+        bool parseSyntax)
+    {
+        if (fileHits.Count == 0)
+            return fileHits;
+
+        int passagePool = Math.Clamp(fileHits.Count * 25, 100, 500);
+        IReadOnlyList<SearchResult> passageHits = _passageEngine!.Search(
+            query,
+            new SearchOptions(Limit: passagePool, ParseQuerySyntax: parseSyntax));
+        var bySource = new Dictionary<string, List<SearchResult>>(StringComparer.Ordinal);
+
+        foreach (SearchResult hit in passageHits)
+        {
+            string source = PassageSource(hit.Document);
+
+            if (!bySource.TryGetValue(source, out List<SearchResult>? list))
+            {
+                list = new List<SearchResult>();
+                bySource[source] = list;
+            }
+
+            list.Add(hit);
+        }
+
+        var selected = new List<SearchResult>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (SearchResult fileHit in fileHits)
+        {
+            string source = FileSource(fileHit.Document);
+            int added = 0;
+
+            if (bySource.TryGetValue(source, out List<SearchResult>? chunkHits))
+            {
+                foreach (SearchResult chunkHit in chunkHits)
+                {
+                    if (seen.Add(chunkHit.DocumentId))
+                    {
+                        selected.Add(new SearchResult(chunkHit.DocumentId, fileHit.Score, chunkHit.Document));
+                        added++;
+                    }
+
+                    if (added >= 3)
+                        break;
+                }
+            }
+
+            if (added == 0
+                && _passagesBySource is not null
+                && _passagesBySource.TryGetValue(source, out List<SearchDocument>? fallback))
+            {
+                SearchDocument first = fallback.OrderBy(passage => ChunkOrder(passage)).First();
+
+                if (seen.Add(first.Id))
+                    selected.Add(new SearchResult(first.Id, fileHit.Score, first));
+            }
+        }
+
+        return selected;
+    }
+
+    private static int ChunkOrder(SearchDocument passage)
+    {
+        if (passage.Fields is { } fields
+            && fields.TryGetValue(TextChunk.ChunkIndexField, out string? text)
+            && int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int index))
+            return index;
+
+        return 0;
     }
 
     private static string RenderContext(PackedContext packed)
@@ -922,7 +1137,7 @@ internal sealed class McpServer
             {
                 ["id"] = result.DocumentId,
                 ["score"] = result.Score,
-                ["snippet"] = MakeSnippet(result.Document.Text, maxChars),
+                ["snippet"] = MakeSnippet(result.Document.Text, maxChars, sourceText),
             });
         }
 
@@ -951,7 +1166,7 @@ internal sealed class McpServer
                 SearchResult result = results[i];
                 summary.Append(i + 1).Append(". ").Append(result.DocumentId)
                     .Append(" [").Append(result.Score.ToString("0.0000", CultureInfo.InvariantCulture)).Append("]\n")
-                    .Append("   ").Append(MakeSnippet(result.Document.Text, maxChars));
+                    .Append("   ").Append(MakeSnippet(result.Document.Text, maxChars, sourceText));
 
                 if (i + 1 < results.Count)
                     summary.Append('\n');
@@ -1469,7 +1684,76 @@ internal sealed class McpServer
         return requested;
     }
 
-    private static string MakeSnippet(string text, int maxChars)
+    private static string MakeSnippet(string text, int maxChars, string? query = null)
+    {
+        int start = query is null ? 0 : FindSnippetStart(text, query, maxChars);
+
+        if (start <= 0 || maxChars <= 1)
+            return MakeSnippetCore(text, maxChars);
+
+        return "…" + MakeSnippetCore(text[start..], maxChars - 1);
+    }
+
+    /// <summary>
+    /// Chooses a window around the longest query token found in the text, snapped forward to a
+    /// word boundary so the snippet starts around the match instead of at the top of the file.
+    /// </summary>
+    private static int FindSnippetStart(string text, string query, int maxChars)
+    {
+        if (maxChars < 8 || text.Length <= maxChars)
+            return 0;
+
+        int bestIndex = -1;
+        int bestLength = 0;
+
+        for (int i = 0; i < query.Length;)
+        {
+            if (!char.IsLetterOrDigit(query[i]) && query[i] != '_')
+            {
+                i++;
+                continue;
+            }
+
+            int tokenStart = i;
+            while (i < query.Length && (char.IsLetterOrDigit(query[i]) || query[i] == '_'))
+                i++;
+
+            int tokenLength = i - tokenStart;
+            if (tokenLength < 2)
+                continue;
+
+            int match = text.IndexOf(query.AsSpan(tokenStart, tokenLength), StringComparison.OrdinalIgnoreCase);
+            if (match < 0)
+                continue;
+
+            if (tokenLength > bestLength || (tokenLength == bestLength && (bestIndex < 0 || match < bestIndex)))
+            {
+                bestIndex = match;
+                bestLength = tokenLength;
+            }
+        }
+
+        if (bestIndex < 0 || bestIndex <= maxChars / 2)
+            return 0;
+
+        int start = bestIndex - maxChars / 3;
+
+        if (start <= 0)
+            return 0;
+
+        if (!char.IsWhiteSpace(text[start - 1]) && !char.IsWhiteSpace(text[start]))
+        {
+            while (start < bestIndex && !char.IsWhiteSpace(text[start]))
+                start++;
+        }
+
+        while (start < text.Length && char.IsWhiteSpace(text[start]))
+            start++;
+
+        return start < text.Length ? start : 0;
+    }
+
+    private static string MakeSnippetCore(string text, int maxChars)
     {
         var builder = new StringBuilder(Math.Min(maxChars + 1, text.Length + 1));
         bool pendingSpace = false;

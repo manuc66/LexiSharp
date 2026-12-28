@@ -175,6 +175,71 @@ public class LoaderTests
     }
 
     [Fact]
+    public void MarkdownLoader_LoadDirectory_SkipsExcludedDirectories()
+    {
+        using var dir = new TempDir();
+        dir.Write("a.md", "alpha");
+        dir.Write("bin/b.md", "beta");
+        dir.Write("nested/node_modules/c.md", "gamma");
+
+        var documents = MarkdownLoader.LoadDirectory(
+            dir.Path,
+            new MarkdownLoadOptions { ExcludedDirectories = ["bin", "node_modules"] });
+
+        Assert.Equal(new[] { "a.md" }, documents.Select(d => d.Id).ToArray());
+    }
+
+    [Fact]
+    public void MarkdownLoader_LoadDirectory_ExcludesRelativePathWithoutExcludingSameNameElsewhere()
+    {
+        using var dir = new TempDir();
+        dir.Write("bench/data/train.md", "excluded");
+        dir.Write("notes/data/keep.md", "kept");
+
+        var documents = MarkdownLoader.LoadDirectory(
+            dir.Path,
+            new MarkdownLoadOptions { ExcludedDirectories = ["bench/data"] });
+
+        Assert.Equal(new[] { "notes/data/keep.md" }, documents.Select(d => d.Id).ToArray());
+    }
+
+    [Fact]
+    public void MarkdownLoader_LoadDirectory_SkipsExcludedGlobPatternsWithNegation()
+    {
+        using var dir = new TempDir();
+        dir.Write("keep.md", "kept");
+        dir.Write("draft.local.md", "ignored by *.local.md");
+        dir.Write("important.local.md", "unignored");
+        dir.Write("artifacts/generated.md", "ignored directory");
+
+        var documents = MarkdownLoader.LoadDirectory(
+            dir.Path,
+            new MarkdownLoadOptions
+            {
+                ExcludedPatterns = ["*.local.md", "!important.local.md", "artifacts/"],
+            });
+
+        Assert.Equal(
+            new[] { "important.local.md", "keep.md" },
+            documents.Select(d => d.Id).OrderBy(x => x, StringComparer.Ordinal).ToArray());
+    }
+
+    [Fact]
+    public void TextFileLoader_ScanDirectory_SkipsExcludedDirectories()
+    {
+        using var dir = new TempDir();
+        dir.Write("src/a.cs", "class A");
+        dir.Write("bin/b.cs", "class B");
+        dir.Write("src/obj/c.cs", "class C");
+
+        var documents = TextFileLoader.ScanDirectory(
+            dir.Path,
+            new TextFileLoadOptions { Extensions = [".cs"], ExcludedDirectories = ["bin", "obj"] });
+
+        Assert.Equal(new[] { "src/a.cs" }, documents.Select(d => d.Id).ToArray());
+    }
+
+    [Fact]
     public void TextFileLoader_ScanDirectory_LoadsWholeFileWithMetadata()
     {
         using var dir = new TempDir();

@@ -22,13 +22,14 @@ test and reproduce the numbers.
 | `LexiSharp.Onnx` | ONNX Runtime embeddings and cross-encoder reranking (no model shipped) |
 | `LexiSharp.StaticEmbeddings` | Model2Vec static embeddings in pure managed code: WordPiece/WordLevel/Unigram tokenizers (multilingual pipelines), safetensors reader, mean pooling (no native library, no model shipped) |
 | `LexiSharp.VectorData` | `Microsoft.Extensions.VectorData` adapter: `LexiSharpVectorStore` / `LexiSharpVectorStoreCollection<TKey, TRecord>` over `LexiSharpIndex<T>` with dense, BM25 and RRF hybrid search |
+| `LexiSharp.OfficeIMO` | document loader backed by OfficeIMO.Reader: PDF, Word, Excel, PowerPoint, OpenDocument, ebooks, email, HTML, CSV and other formats into cited chunks |
 | `LexiSharp.Cli` | a .NET tool — `lexisharp search`, `mcp`, `segment build|search|info`, `benchmark`, `diff`, `baseline`, `verify` |
 
-The seven library packages target `net10.0` and are on [nuget.org](https://www.nuget.org/packages/LexiSharp/).
+The eight library packages target `net10.0` and are on [nuget.org](https://www.nuget.org/packages/LexiSharp/).
 `LexiSharp.Cli` is a tool rather than a library: it packs the core assembly inside itself, so
 `dotnet tool install -g LexiSharp.Cli` has no other package to resolve.
 The core package and `LexiSharp.StaticEmbeddings` have **no** third-party dependency; the others
-bring their own (MessagePack, Npgsql, ONNX Runtime).
+bring their own (MessagePack, Npgsql, ONNX Runtime, OfficeIMO.Reader).
 
 ### Native AOT
 
@@ -48,7 +49,7 @@ dotnet publish tests/LexiSharp.AotSmoke -c Release -r linux-x64 -o /tmp/aot-smok
 Without `POSTGRES_TEST_CONNECTION` the Postgres half reports itself skipped; ILC compiles it
 either way, because the code is rooted whether or not the variable is set.
 
-**Not AOT-validated, and not claimed to be: `LexiSharp.MessagePack`, `LexiSharp.AspNetCore` and `LexiSharp.VectorData`.**
+**Not AOT-validated, and not claimed to be: `LexiSharp.MessagePack`, `LexiSharp.AspNetCore`, `LexiSharp.VectorData` and `LexiSharp.OfficeIMO`.**
 MessagePack's resolver reaches for reflection on first use, so `Save` fails in an AOT binary
 (`MissingMethodException` on `ListFormatter<T>`); the AspNetCore endpoint's
 `MapGet(route, Delegate)` is annotated `RequiresUnreferencedCode`/`RequiresDynamicCode` and stops

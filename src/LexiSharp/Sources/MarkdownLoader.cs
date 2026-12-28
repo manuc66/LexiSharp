@@ -16,6 +16,20 @@ public sealed record MarkdownLoadOptions
     public bool FirstHeadingAsTitle { get; init; } = true;
 
     /// <summary>
+    /// Directories skipped under the scanned root, compared case-insensitively. A bare name
+    /// (<c>bin</c>, <c>node_modules</c>) matches any directory with that name anywhere in the
+    /// tree; a relative path (<c>bench/data</c>) matches only that prefix. Default: none.
+    /// </summary>
+    public IReadOnlyCollection<string> ExcludedDirectories { get; init; } = Array.Empty<string>();
+
+    /// <summary>
+    /// Gitignore-style patterns for paths to skip (<c>*.local.md</c>, <c>artifacts/</c>,
+    /// <c>!important.local.md</c>), matched case-sensitively relative to the scanned root.
+    /// Default: none.
+    /// </summary>
+    public IReadOnlyCollection<string> ExcludedPatterns { get; init; } = Array.Empty<string>();
+
+    /// <summary>
     /// Front-matter keys to expose additionally as <see cref="Core.SearchDocument.TextFields"/>,
     /// so a field-weighted scorer (<c>Bm25FScorer</c>) can weigh them. Matched against the resolved
     /// front matter, so <c>title</c> also picks up a heading-synthesized title. Default: none.
@@ -103,7 +117,12 @@ public static class MarkdownLoader
         var loaderOptions = options ?? new MarkdownLoadOptions();
         var documents = new List<LoadedDocument>();
 
-        foreach (var file in FileSystemScan.Enumerate(root, loaderOptions.Extensions, loaderOptions.Recursive))
+        foreach (var file in FileSystemScan.Enumerate(
+                     root,
+                     loaderOptions.Extensions,
+                     loaderOptions.Recursive,
+                     loaderOptions.ExcludedDirectories,
+                     loaderOptions.ExcludedPatterns))
             documents.Add(ParseCore(File.ReadAllText(file), FileSystemScan.RelativeId(root, file), loaderOptions));
 
         return documents;

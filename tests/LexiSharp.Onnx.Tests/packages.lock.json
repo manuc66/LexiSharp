@@ -140,7 +140,7 @@
       "lexisharp.onnx": {
         "type": "Project",
         "dependencies": {
-          "LexiSharp": "[1.6.0, )",
+          "LexiSharp": "[1.7.0, )",
           "Microsoft.ML.OnnxRuntime": "[1.32.0, )",
           "Microsoft.ML.Tokenizers": "[3.0.0, )"
         }

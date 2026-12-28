@@ -111,7 +111,8 @@ notes, ending in a budgeted, citable context — details in its
 | `LexiSharp.MessagePack` | Binary persistence for the in-memory index |
 | `LexiSharp.AspNetCore` | `GET`/`POST /search` and `GET`/`POST /context` minimal-API endpoints over `LexiSharpIndex<T>` |
 | `LexiSharp.VectorData` | `Microsoft.Extensions.VectorData` adapter: `VectorStore` / `VectorStoreCollection` over `LexiSharpIndex<T>` with dense, BM25 and RRF hybrid search |
-| `LexiSharp.Cli` | `dotnet tool`: search a directory, build a store, serve it over MCP (`lexisharp mcp`), benchmark a config |
+| `LexiSharp.OfficeIMO` | Document loader backed by OfficeIMO.Reader: PDF, Word, Excel, PowerPoint, OpenDocument, ebooks, email, HTML and more into cited chunks |
+| `LexiSharp.Cli` | `dotnet tool`: workspace code and document search (`--documents`), persistent sync/watch store, dual-level MCP (`lexisharp mcp`) with cited `context`, benchmark configs |
 
 Text analysis (lexical similarity, keyword extraction, Naive Bayes, decision tree, ensemble,
 linear classifier): [text analysis →](docs/text-analysis.md).

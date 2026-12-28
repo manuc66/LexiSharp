@@ -1,10 +1,13 @@
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using LexiSharp.Benchmarking;
 using LexiSharp.Core;
 using LexiSharp.Hybrid;
 using LexiSharp.Indexing;
 using LexiSharp.Linguistics;
+using LexiSharp.OfficeIMO;
+using LexiSharp.Onnx;
 using LexiSharp.Ranking;
 using LexiSharp.Sources;
 using LexiSharp.StaticEmbeddings;
@@ -14,17 +17,35 @@ namespace LexiSharp.Cli;
 public static class Program
 {
     private const string SearchUsage =
-        "Usage: lexisharp search [<dir>] --query <text> [--model <dir>] [--mode lexical|dense|hybrid] [--analyzer default|english] [--top-k <n>]\n"
+        "Usage: lexisharp search [<dir>] --query <text> [--model <dir>] [--mode lexical|dense|hybrid] [--analyzer default|english] [--top-k <n>] [--exclude <dir>]... [--no-default-excludes] [--documents]\n"
         + "  Search a folder, or the store built in it: <dir> itself when it holds a store, else\n"
-        + "  <dir>/.lexisharp, else <dir> is scanned in memory. <dir> defaults to '.'.\n"
+        + "  <dir>/.lexisharp, else <dir> is scanned in memory (markdown, text and source files,\n"
+        + "  skipping build/dependency directories, chunked for citation). <dir> defaults to '.'.\n"
+        + "  --documents          Also extract PDF, Word, Excel, PowerPoint, OpenDocument, ebook,\n"
+        + "                       email, HTML, CSV and other document formats (OfficeIMO.Reader).\n"
+        + "                       A store must be built with 'segment build --documents' instead.\n"
+        + "  --exclude <dir>      Skip a directory name anywhere (e.g. 'data') or a relative path\n"
+        + "                       (e.g. 'bench/data'); repeatable. Default skips: bin, obj, node_modules,\n"
+        + "                       TestResults, BenchmarkDotNet.Artifacts, __pycache__.\n"
+        + "  --no-default-excludes  Do not apply the default skip list; only --exclude entries apply.\n"
+        + "  --test-boost <factor>  Multiply scores of documents with is_test=true (workspace default 0.75; 1.0 = off).\n"
         + "  --model loads a Model2Vec checkpoint directory; --mode selects the lane: 'lexical' (BM25),\n"
         + "  'dense' (static embeddings only) or 'hybrid' (both by reciprocal rank fusion, the default\n"
         + "  with --model). Without --model only 'lexical' is available.\n";
 
     private const string McpUsage =
-        "Usage: lexisharp mcp [<dir>] [--model <dir>] [--analyzer default|english] [--top-k <n>]\n"
+        "Usage: lexisharp mcp [<dir>] [--model <dir>] [--analyzer default|english] [--top-k <n>] [--exclude <dir>]... [--no-default-excludes] [--documents]\n"
         + "  Serve the corpus in <dir> over the Model Context Protocol on stdin/stdout (JSON-RPC 2.0,\n"
-        + "  one message per line). <dir> defaults to '.'. --model loads a Model2Vec checkpoint\n"
+        + "  one message per line). <dir> indexes markdown, text and common source files, skipping\n"
+        + "  build/dependency directories and chunking documents for cited context. Defaults to '.'.\n"
+        + "  --documents          Also extract PDF, Word, Excel, PowerPoint, OpenDocument, ebook,\n"
+        + "                       email, HTML, CSV and other document formats (OfficeIMO.Reader).\n"
+        + "                       A store must be built with 'segment build --documents' instead.\n"
+        + "  --exclude <dir>      Skip a directory name anywhere or a relative path; repeatable.\n"
+        + "  --no-default-excludes  Do not apply the default skip list; only --exclude entries apply.\n"
+        + "  --log <path>         Append one JSON line per tool call (tool, args, duration, count, error).\n"
+        + "  --test-boost <factor>  Multiply scores of documents with is_test=true (workspace default 0.75; 1.0 = off).\n"
+        + "  --model loads a Model2Vec checkpoint\n"
         + "  directory and adds a semantic lane to search plus the 'similar' tool; without it the\n"
         + "  server is lexical only. --top-k sets the default result count (1-100, default 10).\n"
         + "  Tools: search, context (cited passages packed under a character budget), fetch, explain,\n"
@@ -54,8 +75,18 @@ public static class Program
         + "                       (iteration ignored; negative grades count as non-relevant; '#' comments)\n"
         + "  --top-k <n>          Retrieval depth for every metric (default: 10)\n"
         + "  --limit <n>          Cap the number of queries evaluated (default: all)\n"
-        + "  --configs <list>     Comma-separated: bm25, bm25-tuned, tfidf, ql, hybrid, bm25-semantic, bm25f, bm25f-title, bm25f-tuned, bm25-proximity, bm25-proximity-full, bm25-proximity-boost, bm25+, bm25+-tuned, bm25l, bm25l-tuned, static, hybrid-static (default: bm25,tfidf,ql,hybrid,bm25-tuned)\n"
+        + "  --configs <list>     Comma-separated: bm25, bm25-tuned, tfidf, ql, hybrid, bm25-semantic, bm25f, bm25f-title, bm25f-tuned, bm25-proximity, bm25-proximity-full, bm25-proximity-boost, bm25+, bm25+-tuned, bm25l, bm25l-tuned, static, hybrid-static, onnx-dense, hybrid-onnx, bm25-rerank, bm25+-rerank, hybrid-onnx-rerank (default: bm25,tfidf,ql,hybrid,bm25-tuned)\n"
         + "  --model <dir>        Model2Vec checkpoint directory; required by the static and hybrid-static configs\n"
+        + "  --onnx-model <dir>   ONNX E5 directory (onnx/model.onnx + sentencepiece.bpe.model); required by onnx-dense and hybrid-onnx configs\n"
+        + "  --cross-encoder <dir> ONNX cross-encoder directory (onnx/model.onnx + vocab.txt); required by *-rerank configs\n"
+        + "  --onnx-seq <n>       Max sequence length for the ONNX encoder (default: 256)\n"
+        + "  --rerank-top <n>     Candidate pool sent to the reranker (default: 100)\n"
+        + "  --workspace          Index the folder as a developer workspace (markdown, text and source files,\n"
+        + "                       file-level ids for qrels), skipping build/dependency directories\n"
+        + "  --exclude <dir>      Workspace mode: skip a directory name or relative path; repeatable\n"
+        + "  --no-default-excludes  Workspace mode: disable the default skip list\n"
+        + "  --chunked            Workspace mode: index chunks and collapse results back to source files for file-level qrels\n"
+        + "  --test-boost <factor> Multiply scores of documents with is_test=true (default 1.0 = off)\n"
         + "  --metric <name>      Objective the *-tuned configs maximize: precision, recall, f1, ndcg (default: f1)\n"
         + "  --run <path>         Write the TREC run file for the single configuration selected by --configs\n"
         + "  --json <path>        Write the results as JSON to this file\n"
@@ -168,6 +199,7 @@ public static class Program
                      {
                          options.CorpusDir, options.QueriesPath, options.QrelsPath, options.JsonPath,
                          options.OutPath, options.AgainstPath, options.ModelDir, options.RunPath,
+                         options.OnnxModelDir, options.CrossEncoderDir,
                      })
             {
                 if (candidate is not null)
@@ -354,17 +386,27 @@ public static class Program
         "diff" => RunDiff(
             options.CorpusDir!, options.QueriesPath!, options.QrelsPath!, options.TopK, options.Limit,
             options.BaselineName!, options.CandidateName!, options.Epsilon, options.TuningMetric,
-            options.ModelDir),
+            options.ModelDir, options.Workspace, options.ExcludedDirectories, !options.NoDefaultExcludes,
+            options.OnnxModelDir, options.CrossEncoderDir, options.OnnxSeq, options.RerankCandidates,
+            options.Chunked, options.TestBoost),
         "baseline" => RunBaseline(
             options.CorpusDir!, options.QueriesPath!, options.QrelsPath!, options.TopK, options.Limit,
-            options.ConfigNames, options.OutPath!, options.TuningMetric, options.ModelDir),
+            options.ConfigNames, options.OutPath!, options.TuningMetric, options.ModelDir,
+            options.Workspace, options.ExcludedDirectories, !options.NoDefaultExcludes,
+            options.OnnxModelDir, options.CrossEncoderDir, options.OnnxSeq, options.RerankCandidates,
+            options.Chunked, options.TestBoost),
         "verify" => RunVerify(
             options.CorpusDir!, options.QueriesPath!, options.QrelsPath!, options.TopK, options.Limit,
-            options.ConfigNames, options.AgainstPath!, options.TuningMetric, options.ModelDir),
+            options.ConfigNames, options.AgainstPath!, options.TuningMetric, options.ModelDir,
+            options.Workspace, options.ExcludedDirectories, !options.NoDefaultExcludes,
+            options.OnnxModelDir, options.CrossEncoderDir, options.OnnxSeq, options.RerankCandidates,
+            options.Chunked, options.TestBoost),
         _ => Run(
             options.CorpusDir!, options.QueriesPath!, options.QrelsPath!, options.TopK, options.Limit,
             options.ConfigNames, options.JsonPath, options.TuningMetric, options.TieDetail,
-            options.ModelDir, options.RunPath),
+            options.ModelDir, options.RunPath, options.Workspace, options.ExcludedDirectories,
+            !options.NoDefaultExcludes, options.OnnxModelDir, options.CrossEncoderDir,
+            options.OnnxSeq, options.RerankCandidates, options.Chunked, options.TestBoost),
     };
 
     private sealed class BenchmarkArguments
@@ -389,6 +431,15 @@ public static class Program
         // "winner" is just the first grid point the tie-break reached.
         public TuningMetric TuningMetric = TuningMetric.F1;
         public string[] ConfigNames = ["bm25", "tfidf", "ql", "hybrid", "bm25-tuned"];
+        public bool Workspace;
+        public List<string> ExcludedDirectories = new();
+        public bool NoDefaultExcludes;
+        public string? OnnxModelDir;
+        public string? CrossEncoderDir;
+        public int OnnxSeq = 256;
+        public int RerankCandidates = 100;
+        public bool Chunked;
+        public double TestBoost = 1.0;
 
         public static (BenchmarkArguments? Options, int ExitCode) Parse(string[] args)
         {
@@ -445,6 +496,33 @@ public static class Program
                 case "--model" when i + 1 < args.Length:
                     ModelDir = args[++i];
                     return true;
+                case "--workspace":
+                    Workspace = true;
+                    return true;
+                case "--exclude" when i + 1 < args.Length:
+                    ExcludedDirectories.Add(args[++i]);
+                    return true;
+                case "--no-default-excludes":
+                    NoDefaultExcludes = true;
+                    return true;
+                case "--onnx-model" when i + 1 < args.Length:
+                    OnnxModelDir = args[++i];
+                    return true;
+                case "--cross-encoder" when i + 1 < args.Length:
+                    CrossEncoderDir = args[++i];
+                    return true;
+                case "--onnx-seq" when i + 1 < args.Length:
+                    OnnxSeq = ParsePositive(args[++i], "--onnx-seq");
+                    return true;
+                case "--rerank-top" when i + 1 < args.Length:
+                    RerankCandidates = ParsePositive(args[++i], "--rerank-top");
+                    return true;
+                case "--chunked":
+                    Chunked = true;
+                    return true;
+                case "--test-boost" when i + 1 < args.Length:
+                    TestBoost = ParseBoost(args[++i]);
+                    return true;
                 default:
                     return false;
             }
@@ -500,7 +578,8 @@ public static class Program
             ValidateRequiredPaths()
             ?? ValidateDiff(command)
             ?? ValidateBaseline(command)
-            ?? ValidateVerify(command);
+            ?? ValidateVerify(command)
+            ?? ValidateWorkspace();
 
         private int? ValidateRequiredPaths()
         {
@@ -549,6 +628,18 @@ public static class Program
 
             return null;
         }
+
+        private int? ValidateWorkspace()
+        {
+            if (!Workspace && (ExcludedDirectories.Count > 0 || NoDefaultExcludes || Chunked))
+            {
+                Console.Error.WriteLine("--exclude, --no-default-excludes and --chunked require --workspace on evaluation commands.");
+                Console.Error.WriteLine(Usage);
+                return 2;
+            }
+
+            return null;
+        }
     }
 
     private static int RunDiff(
@@ -561,7 +652,16 @@ public static class Program
         string candidateName,
         double epsilon,
         TuningMetric tuningMetric,
-        string? modelDir = null)
+        string? modelDir = null,
+        bool workspace = false,
+        IReadOnlyCollection<string>? excludedDirectories = null,
+        bool useDefaultExcludes = true,
+        string? onnxModelDir = null,
+        string? crossEncoderDir = null,
+        int onnxSeq = 256,
+        int rerankCandidates = 100,
+        bool chunked = false,
+        double testBoost = 1.0)
     {
         using var cts = new CancellationTokenSource();
         Console.CancelKeyPress += (_, eventArgs) =>
@@ -570,9 +670,17 @@ public static class Program
             cts.Cancel();
         };
 
-        var configs = ResolveConfigs([baselineName, candidateName], modelDir: modelDir);
+        var configs = ResolveConfigs(
+            [baselineName, candidateName],
+            modelDir: modelDir,
+            onnxModelDir: onnxModelDir,
+            crossEncoderDir: crossEncoderDir,
+            onnxSeq: onnxSeq,
+            rerankCandidates: rerankCandidates,
+            chunked: chunked,
+            testBoost: testBoost);
 
-        var documents = LoadCorpus(corpusDir);
+        var documents = LoadEvaluationCorpus(corpusDir, workspace, excludedDirectories, useDefaultExcludes, chunked);
         var queries = LoadQueries(queriesPath, qrelsPath, limit);
 
         Console.WriteLine($"LexiSharp diff: {configs[0].Name} -> {configs[1].Name}");
@@ -638,13 +746,23 @@ public static class Program
         string[] configNames,
         string outPath,
         TuningMetric tuningMetric,
-        string? modelDir = null)
+        string? modelDir = null,
+        bool workspace = false,
+        IReadOnlyCollection<string>? excludedDirectories = null,
+        bool useDefaultExcludes = true,
+        string? onnxModelDir = null,
+        string? crossEncoderDir = null,
+        int onnxSeq = 256,
+        int rerankCandidates = 100,
+        bool chunked = false,
+        double testBoost = 1.0)
     {
         using var cts = new CancellationTokenSource();
         Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
 
-        var configs = ResolveConfigs(configNames, tuningMetric, modelDir);
-        var documents = LoadCorpus(corpusDir);
+        var configs = ResolveConfigs(
+            configNames, tuningMetric, modelDir, onnxModelDir, crossEncoderDir, onnxSeq, rerankCandidates, chunked, testBoost);
+        var documents = LoadEvaluationCorpus(corpusDir, workspace, excludedDirectories, useDefaultExcludes, chunked);
         var queries = LoadQueries(queriesPath, qrelsPath, limit);
 
         Console.WriteLine($"Recording baseline from {corpusDir} ({documents.Count} documents, {queries.Count} queries, top-k {topK}).");
@@ -697,7 +815,16 @@ public static class Program
         string[] configNames,
         string againstPath,
         TuningMetric tuningMetric,
-        string? modelDir = null)
+        string? modelDir = null,
+        bool workspace = false,
+        IReadOnlyCollection<string>? excludedDirectories = null,
+        bool useDefaultExcludes = true,
+        string? onnxModelDir = null,
+        string? crossEncoderDir = null,
+        int onnxSeq = 256,
+        int rerankCandidates = 100,
+        bool chunked = false,
+        double testBoost = 1.0)
     {
         if (!File.Exists(againstPath))
         {
@@ -718,8 +845,9 @@ public static class Program
             return 2;
         }
 
-        var configs = ResolveConfigs(configNames, tuningMetric, modelDir);
-        var documents = LoadCorpus(corpusDir);
+        var configs = ResolveConfigs(
+            configNames, tuningMetric, modelDir, onnxModelDir, crossEncoderDir, onnxSeq, rerankCandidates, chunked, testBoost);
+        var documents = LoadEvaluationCorpus(corpusDir, workspace, excludedDirectories, useDefaultExcludes, chunked);
         var queries = LoadQueries(queriesPath, qrelsPath, limit);
 
         if (recorded.CorpusDocuments != documents.Count)
@@ -774,6 +902,10 @@ public static class Program
         string? modelDir = null;
         string? mode = null;
         int topK = 10;
+        double testBoost = WorkspaceDefaultTestBoost;
+        var excludes = new List<string>();
+        bool noDefaultExcludes = false;
+        bool includeDocuments = false;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -793,6 +925,18 @@ public static class Program
                     break;
                 case "--top-k" when i + 1 < args.Length:
                     topK = ParsePositive(args[++i], "--top-k");
+                    break;
+                case "--exclude" when i + 1 < args.Length:
+                    excludes.Add(args[++i]);
+                    break;
+                case "--no-default-excludes":
+                    noDefaultExcludes = true;
+                    break;
+                case "--documents":
+                    includeDocuments = true;
+                    break;
+                case "--test-boost" when i + 1 < args.Length:
+                    testBoost = ParseBoost(args[++i]);
                     break;
                 case "--help":
                 case "-h":
@@ -863,6 +1007,14 @@ public static class Program
                 return 2;
             }
 
+            if (includeDocuments)
+            {
+                Console.Error.WriteLine(
+                    "--documents is not accepted when the target is a store: rebuild the store with "
+                    + "'lexisharp segment build --documents'.");
+                return 2;
+            }
+
             return SegmentCommands.Run(
             [
                 "search",
@@ -871,6 +1023,8 @@ public static class Program
                 query,
                 "--top-k",
                 topK.ToString(CultureInfo.InvariantCulture),
+                "--test-boost",
+                testBoost.ToString(CultureInfo.InvariantCulture),
             ]);
         }
 
@@ -879,7 +1033,7 @@ public static class Program
 
         try
         {
-            var documents = LoadCorpus(corpusDir);
+            var documents = LoadWorkspaceCorpus(corpusDir, excludes, !noDefaultExcludes, chunkDocuments: false, includeDocuments: includeDocuments);
             var tokenizer = ResolveTokenizer(analyzerName);
 
             ITextSearchEngine engine;
@@ -889,8 +1043,8 @@ public static class Program
             {
                 var index = new InMemoryTextIndex(tokenizer);
                 index.Index(documents);
-                engine = new RankedTextSearchEngine(index, new Bm25Scorer(), tokenizer);
-                lane = "lexical only";
+                engine = new RankedTextSearchEngine(index, new Bm25PlusScorer(), tokenizer);
+                lane = "lexical only (BM25+ workspace, test boost " + testBoost.ToString("0.##", CultureInfo.InvariantCulture) + ")";
             }
             else
             {
@@ -908,13 +1062,21 @@ public static class Program
                     // Hybrid needs the lexical lane too; dense-only above skips tokenizing the corpus.
                     var index = new InMemoryTextIndex(tokenizer);
                     index.Index(documents);
-                    var lexical = new RankedTextSearchEngine(index, new Bm25Scorer(), tokenizer);
+                    var lexical = new RankedTextSearchEngine(index, new Bm25PlusScorer(), tokenizer);
                     engine = new HybridTextSearchEngine(
                         new ITextSearchEngine[] { lexical, dense },
                         new ReciprocalRankFusionMerger(),
                         sourceNames: new[] { "lexical", "semantic" });
                     lane = $"hybrid BM25 + {model.Name} ({model.EmbeddingSignature![..12]})";
                 }
+            }
+
+            if (testBoost != 1.0)
+            {
+                engine = new BoostedTextSearchEngine(
+                    engine,
+                    result => WorkspaceBoost.Apply(result, testBoost),
+                    maxCandidates: 200);
             }
 
             var results = engine.Search(query, new SearchOptions(topK));
@@ -954,7 +1116,12 @@ public static class Program
         string? target = null;
         string? modelDir = null;
         string? analyzer = null;
+        string? logPath = null;
         int topK = 10;
+        double testBoost = WorkspaceDefaultTestBoost;
+        var excludes = new List<string>();
+        bool noDefaultExcludes = false;
+        bool includeDocuments = false;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -968,6 +1135,21 @@ public static class Program
                     break;
                 case "--top-k" when i + 1 < args.Length:
                     topK = ParsePositive(args[++i], "--top-k");
+                    break;
+                case "--exclude" when i + 1 < args.Length:
+                    excludes.Add(args[++i]);
+                    break;
+                case "--no-default-excludes":
+                    noDefaultExcludes = true;
+                    break;
+                case "--documents":
+                    includeDocuments = true;
+                    break;
+                case "--log" when i + 1 < args.Length:
+                    logPath = args[++i];
+                    break;
+                case "--test-boost" when i + 1 < args.Length:
+                    testBoost = ParseBoost(args[++i]);
                     break;
                 case "--help":
                 case "-h":
@@ -989,6 +1171,9 @@ public static class Program
         target ??= ".";
         LexiSharp.PathSafety.ThrowIfUnsafe(target, nameof(target));
 
+        if (logPath is not null)
+            LexiSharp.PathSafety.ThrowIfUnsafe(logPath, nameof(logPath));
+
         if (topK > 100)
         {
             Console.Error.WriteLine("--top-k must be between 1 and 100.");
@@ -999,8 +1184,47 @@ public static class Program
 
         try
         {
-            var tokenizer = ResolveTokenizer(analyzerName);
-            var documents = LoadCorpus(target);
+            Tokenizer tokenizer;
+            IReadOnlyList<SearchDocument> documents;
+            IReadOnlyList<SearchDocument>? passages = null;
+
+            if (SegmentCommands.TryReadStore(target, out Tokenizer storeTokenizer, out string storeAnalyzer, out IReadOnlyList<SearchDocument> storeDocuments))
+            {
+                if (analyzer is not null)
+                {
+                    Console.Error.WriteLine(
+                        "--analyzer is not accepted when the target holds a store: the store records the "
+                        + "analyzer it was built with.");
+                    return 2;
+                }
+
+                if (includeDocuments)
+                {
+                    Console.Error.WriteLine(
+                        "--documents is not accepted when the target holds a store: rebuild the store with "
+                        + "'lexisharp segment build --documents'.");
+                    return 2;
+                }
+
+                tokenizer = storeTokenizer;
+                analyzerName = storeAnalyzer;
+
+                if (storeDocuments.Any(IsChunkDocument))
+                {
+                    passages = storeDocuments;
+                    documents = CollapseChunksToFiles(storeDocuments);
+                }
+                else
+                {
+                    documents = storeDocuments;
+                }
+            }
+            else
+            {
+                tokenizer = ResolveTokenizer(analyzerName);
+                (documents, passages) = LoadWorkspaceCorpusDual(target, excludes, !noDefaultExcludes, includeDocuments);
+            }
+
             LexiSharp.StaticEmbeddings.StaticEmbeddingModel? model = null;
 
             if (modelDir is not null)
@@ -1009,9 +1233,24 @@ public static class Program
                 model = new LexiSharp.StaticEmbeddings.StaticEmbeddingModel(modelDir);
             }
 
-            var server = new McpServer(documents, tokenizer, analyzerName, model, topK);
+            using StreamWriter? requestLog = logPath is null
+                ? null
+                : new StreamWriter(new FileStream(logPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite))
+                {
+                    AutoFlush = true,
+                };
+            var server = new McpServer(
+                documents,
+                tokenizer,
+                analyzerName,
+                model,
+                topK,
+                requestLog,
+                testBoost,
+                passages,
+                new Bm25PlusScorer());
             string lane = model is null
-                ? "lexical only"
+                ? $"workspace lexical BM25+ (test boost {testBoost.ToString("0.##", CultureInfo.InvariantCulture)})"
                 : $"semantic model {model.Name} ({model.EmbeddingSignature![..12]})";
             Console.Error.WriteLine(
                 $"lexisharp mcp: {documents.Count} document(s), analyzer {analyzerName}, {lane}");
@@ -1055,7 +1294,16 @@ public static class Program
         TuningMetric tuningMetric,
         bool tieDetail,
         string? modelDir = null,
-        string? runPath = null)
+        string? runPath = null,
+        bool workspace = false,
+        IReadOnlyCollection<string>? excludedDirectories = null,
+        bool useDefaultExcludes = true,
+        string? onnxModelDir = null,
+        string? crossEncoderDir = null,
+        int onnxSeq = 256,
+        int rerankCandidates = 100,
+        bool chunked = false,
+        double testBoost = 1.0)
     {
         using var cts = new CancellationTokenSource();
         Console.CancelKeyPress += (_, eventArgs) =>
@@ -1064,7 +1312,8 @@ public static class Program
             cts.Cancel();
         };
 
-        var configs = ResolveConfigs(configNames, tuningMetric, modelDir);
+        var configs = ResolveConfigs(
+            configNames, tuningMetric, modelDir, onnxModelDir, crossEncoderDir, onnxSeq, rerankCandidates, chunked, testBoost);
 
         if (runPath is not null && configs.Count != 1)
         {
@@ -1073,7 +1322,7 @@ public static class Program
                 + "Name exactly one configuration, e.g. --configs bm25.");
         }
 
-        var documents = LoadCorpus(corpusDir);
+        var documents = LoadEvaluationCorpus(corpusDir, workspace, excludedDirectories, useDefaultExcludes, chunked);
         var queries = LoadQueries(queriesPath, qrelsPath, limit);
 
         Console.WriteLine("LexiSharp benchmark");
@@ -1138,6 +1387,32 @@ public static class Program
             $"{entries.Count:N0} lines, depth {topK}.");
     }
 
+    // A workspace is a developer folder, not a judged IR corpus: it mixes documentation and source
+    // code, and it carries build output under bin/obj/node_modules that must not be indexed.
+    private static readonly string[] WorkspaceExtensions =
+    {
+        ".txt", ".cs", ".csproj", ".props", ".targets", ".sln", ".slnx",
+        ".json", ".jsonc", ".yml", ".yaml", ".xml", ".sql",
+        ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
+        ".sh", ".ps1", ".py", ".css", ".html", ".razor", ".cshtml",
+    };
+
+    private static readonly string[] DefaultWorkspaceExcludedDirectories =
+    {
+        "bin", "obj", "node_modules", "TestResults", "BenchmarkDotNet.Artifacts", "__pycache__",
+    };
+
+    // Document formats owned by the text/markdown loaders are not extracted a second time.
+    private static readonly string[] CliDocumentExtensions = DocumentLoader.DefaultExtensions
+        .Where(extension => !WorkspaceExtensions.Contains(extension, StringComparer.OrdinalIgnoreCase))
+        .ToArray();
+
+    private const int WorkspaceChunkBudget = 1200;
+
+    // Workspace code profile measured on the 55-query dogfooding set: BM25+ and a 0.75 damping of
+    // test files beat stock BM25 on the same corpus (+ test-boost 0.75 significant).
+    private const double WorkspaceDefaultTestBoost = 0.75;
+
     internal static IReadOnlyList<SearchDocument> LoadCorpus(string corpusDir)
     {
         LexiSharp.PathSafety.ThrowIfUnsafe(corpusDir, nameof(corpusDir));
@@ -1164,6 +1439,421 @@ public static class Program
             throw new ArgumentException($"No markdown or text documents found under {root}.", nameof(corpusDir));
 
         return documents;
+    }
+
+    /// <summary>
+    /// Loads a developer workspace for `search`/`mcp`: markdown, plain text and common source
+    /// files, skipping build/dependency directories, then chunks every document so the budgeted
+    /// `context` tool can cite passages instead of skipping oversized files.
+    /// </summary>
+    private static IReadOnlyList<SearchDocument> LoadEvaluationCorpus(
+        string corpusDir,
+        bool workspace,
+        IReadOnlyCollection<string>? excludedDirectories,
+        bool useDefaultExcludes,
+        bool chunked = false) =>
+        workspace
+            ? LoadWorkspaceCorpus(corpusDir, excludedDirectories, useDefaultExcludes, chunkDocuments: chunked)
+            : LoadCorpus(corpusDir);
+
+    internal static IReadOnlyList<SearchDocument> LoadWorkspaceCorpus(
+        string corpusDir,
+        IReadOnlyCollection<string>? extraExcludedDirectories = null,
+        bool useDefaultExcludes = true,
+        bool chunkDocuments = true,
+        bool includeDocuments = false)
+    {
+        (IReadOnlyList<LoadedDocument> markdown, IReadOnlyList<LoadedDocument> code, IReadOnlyList<SearchDocument> documentChunks) =
+            LoadWorkspaceSources(corpusDir, extraExcludedDirectories, useDefaultExcludes, includeDocuments);
+        IReadOnlyList<SearchDocument> documents = WithDocumentMetadata(documentChunks);
+
+        if (chunkDocuments)
+        {
+            if (documents.Count == 0)
+                return BuildWorkspaceChunks(markdown, code);
+
+            var chunks = new List<SearchDocument>(BuildWorkspaceChunks(markdown, code));
+            chunks.AddRange(documents);
+            return chunks;
+        }
+
+        IReadOnlyList<SearchDocument> files = BuildWorkspaceFiles(markdown, code);
+
+        if (documents.Count == 0)
+            return files;
+
+        var allFiles = new List<SearchDocument>(files);
+        allFiles.AddRange(CollapseChunksToFiles(documents));
+        return allFiles;
+    }
+
+    /// <summary>
+    /// Loads the workspace once and returns both file-level documents (for ranking) and chunk
+    /// documents (for cited context/passages), sharing one filesystem scan.
+    /// </summary>
+    internal static (IReadOnlyList<SearchDocument> Files, IReadOnlyList<SearchDocument> Passages) LoadWorkspaceCorpusDual(
+        string corpusDir,
+        IReadOnlyCollection<string>? extraExcludedDirectories = null,
+        bool useDefaultExcludes = true,
+        bool includeDocuments = false)
+    {
+        (IReadOnlyList<LoadedDocument> markdown, IReadOnlyList<LoadedDocument> code, IReadOnlyList<SearchDocument> documentChunks) =
+            LoadWorkspaceSources(corpusDir, extraExcludedDirectories, useDefaultExcludes, includeDocuments);
+        IReadOnlyList<SearchDocument> documents = WithDocumentMetadata(documentChunks);
+        IReadOnlyList<SearchDocument> files = BuildWorkspaceFiles(markdown, code);
+        IReadOnlyList<SearchDocument> passages = BuildWorkspaceChunks(markdown, code);
+
+        if (documents.Count == 0)
+            return (files, passages);
+
+        var allFiles = new List<SearchDocument>(files);
+        allFiles.AddRange(CollapseChunksToFiles(documents));
+        var allPassages = new List<SearchDocument>(passages);
+        allPassages.AddRange(documents);
+
+        return (allFiles, allPassages);
+    }
+
+    private static (IReadOnlyList<LoadedDocument> Markdown, IReadOnlyList<LoadedDocument> Code, IReadOnlyList<SearchDocument> DocumentChunks) LoadWorkspaceSources(
+        string corpusDir,
+        IReadOnlyCollection<string>? extraExcludedDirectories,
+        bool useDefaultExcludes,
+        bool includeDocuments)
+    {
+        LexiSharp.PathSafety.ThrowIfUnsafe(corpusDir, nameof(corpusDir));
+
+        var root = Path.GetFullPath(corpusDir);
+
+        if (!Directory.Exists(root))
+            throw new DirectoryNotFoundException($"Corpus directory not found: {root}");
+
+        var excluded = new List<string>();
+
+        if (useDefaultExcludes)
+            excluded.AddRange(DefaultWorkspaceExcludedDirectories);
+
+        if (extraExcludedDirectories is not null)
+            excluded.AddRange(extraExcludedDirectories);
+
+        IReadOnlyList<string> patterns = LoadWorkspaceIgnorePatterns(root);
+
+        IReadOnlyList<LoadedDocument> markdown = MarkdownLoader.LoadDirectory(
+            root,
+            new MarkdownLoadOptions
+            {
+                TextFieldNames = ["title"],
+                ExcludedDirectories = excluded,
+                ExcludedPatterns = patterns,
+            });
+        IReadOnlyList<LoadedDocument> code = TextFileLoader.ScanDirectory(
+            root,
+            new TextFileLoadOptions
+            {
+                Extensions = WorkspaceExtensions,
+                ExcludedDirectories = excluded,
+                ExcludedPatterns = patterns,
+            });
+        IReadOnlyList<SearchDocument> documentChunks = includeDocuments
+            ? LoadDocumentChunks(root, excluded, patterns)
+            : Array.Empty<SearchDocument>();
+
+        if (markdown.Count == 0 && code.Count == 0 && documentChunks.Count == 0)
+        {
+            string kinds = includeDocuments ? "markdown, text, source or document" : "markdown, text or source";
+            throw new ArgumentException($"No {kinds} documents found under {root}.", nameof(corpusDir));
+        }
+
+        return (markdown, code, documentChunks);
+    }
+
+    private static IReadOnlyList<SearchDocument> LoadDocumentChunks(
+        string root,
+        IReadOnlyCollection<string> excludedDirectories,
+        IReadOnlyCollection<string> excludedPatterns)
+    {
+        DocumentLoadResult result = DocumentLoader.LoadDirectory(
+            root,
+            new DocumentLoadOptions
+            {
+                Extensions = CliDocumentExtensions,
+                ExcludedDirectories = excludedDirectories,
+                ExcludedPatterns = excludedPatterns,
+            });
+
+        foreach (DocumentReadFailure failure in result.Failures)
+            Console.Error.WriteLine($"lexisharp: skipped {failure.Path}: {failure.Message}");
+
+        return result.Documents;
+    }
+
+    private static IReadOnlyList<SearchDocument> WithDocumentMetadata(IReadOnlyList<SearchDocument> documents)
+    {
+        if (documents.Count == 0)
+            return documents;
+
+        var result = new List<SearchDocument>(documents.Count);
+
+        foreach (SearchDocument document in documents)
+        {
+            string path = document.Fields is { } sourceFields && sourceFields.TryGetValue("path", out string? value)
+                ? value
+                : document.Id.Split('#')[0];
+            var fields = document.Fields is null
+                ? new Dictionary<string, string>(StringComparer.Ordinal)
+                : new Dictionary<string, string>(document.Fields, StringComparer.Ordinal);
+
+            fields["path"] = path;
+            fields["language"] = WorkspaceLanguage(path);
+            fields["is_test"] = WorkspaceIsTestPath(path) ? "true" : "false";
+            result.Add(document with { Fields = fields });
+        }
+
+        return result;
+    }
+
+    private static IReadOnlyList<SearchDocument> BuildWorkspaceFiles(
+        IReadOnlyList<LoadedDocument> markdown,
+        IReadOnlyList<LoadedDocument> code)
+    {
+        var files = new List<SearchDocument>(markdown.Count + code.Count);
+
+        foreach (LoadedDocument document in markdown)
+            files.AddRange(WithWorkspaceMetadata(document, [document.ToSearchDocument()]));
+
+        foreach (LoadedDocument document in code)
+            files.AddRange(WithWorkspaceMetadata(document, [document.ToSearchDocument()]));
+
+        return files;
+    }
+
+    private static IReadOnlyList<SearchDocument> BuildWorkspaceChunks(
+        IReadOnlyList<LoadedDocument> markdown,
+        IReadOnlyList<LoadedDocument> code)
+    {
+        var markdownChunker = new MarkdownTextChunker(new SentenceTextChunker(budget: WorkspaceChunkBudget));
+        var codeChunker = new CodeTextChunker(budget: WorkspaceChunkBudget);
+        var documents = new List<SearchDocument>();
+
+        foreach (LoadedDocument document in markdown)
+            documents.AddRange(WithWorkspaceMetadata(document, DocumentChunking.ToSearchDocuments(document, markdownChunker)));
+
+        foreach (LoadedDocument document in code)
+            documents.AddRange(WithWorkspaceMetadata(document, DocumentChunking.ToSearchDocuments(document, codeChunker)));
+
+        return documents;
+    }
+
+    /// <summary>
+    /// Stamps workspace metadata on each chunk/document: <c>path</c>, <c>language</c>,
+    /// <c>is_test</c>, <c>line_start</c> and <c>line_end</c> (1-based source lines), on top of the
+    /// chunk provenance fields. These are ordinary filterable/facetable fields.
+    /// </summary>
+    private static IReadOnlyList<SearchDocument> WithWorkspaceMetadata(
+        LoadedDocument source,
+        IReadOnlyList<SearchDocument> documents)
+    {
+        string language = WorkspaceLanguage(source.Id);
+        string isTest = WorkspaceIsTestPath(source.Id) ? "true" : "false";
+        var result = new List<SearchDocument>(documents.Count);
+
+        foreach (SearchDocument document in documents)
+        {
+            var fields = document.Fields is null
+                ? new Dictionary<string, string>(StringComparer.Ordinal)
+                : new Dictionary<string, string>(document.Fields, StringComparer.Ordinal);
+
+            fields["path"] = source.Id;
+            fields["language"] = language;
+            fields["is_test"] = isTest;
+
+            int start = 0;
+            int length = source.Text.Length;
+
+            if (fields.TryGetValue(TextChunk.ChunkStartField, out string? startText)
+                && fields.TryGetValue(TextChunk.ChunkLengthField, out string? lengthText)
+                && int.TryParse(startText, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedStart)
+                && int.TryParse(lengthText, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedLength)
+                && parsedStart >= 0)
+            {
+                start = Math.Min(parsedStart, source.Text.Length);
+                length = Math.Max(0, parsedLength);
+            }
+
+            int lastOffset = length > 0
+                ? Math.Min(source.Text.Length - 1, start + length - 1)
+                : start;
+            fields["line_start"] = LineNumberAt(source.Text, start).ToString(CultureInfo.InvariantCulture);
+            fields["line_end"] = LineNumberAt(source.Text, lastOffset).ToString(CultureInfo.InvariantCulture);
+
+            result.Add(document with { Fields = fields });
+        }
+
+        return result;
+    }
+
+    private static int LineNumberAt(string text, int offset)
+    {
+        if (offset <= 0)
+            return 1;
+
+        offset = Math.Min(offset, text.Length);
+        int line = 1;
+
+        for (int i = 0; i < offset; i++)
+        {
+            if (text[i] == '\n')
+                line++;
+        }
+
+        return line;
+    }
+
+    private static string WorkspaceLanguage(string path)
+    {
+        string extension = Path.GetExtension(path).ToLowerInvariant();
+
+        return extension switch
+        {
+            ".cs" => "csharp",
+            ".csproj" or ".props" or ".targets" or ".sln" or ".slnx" or ".xml" => "xml",
+            ".json" or ".jsonc" => "json",
+            ".yml" or ".yaml" => "yaml",
+            ".ts" or ".tsx" => "typescript",
+            ".js" or ".jsx" or ".mjs" or ".cjs" => "javascript",
+            ".py" => "python",
+            ".md" or ".markdown" or ".mdx" => "markdown",
+            ".txt" => "text",
+            ".sh" => "shell",
+            ".ps1" => "powershell",
+            ".sql" => "sql",
+            ".html" => "html",
+            ".css" => "css",
+            ".razor" or ".cshtml" => "razor",
+            ".toml" => "toml",
+            _ => extension.TrimStart('.') is { Length: > 0 } name ? name : "text",
+        };
+    }
+
+    private static bool WorkspaceIsTestPath(string path)
+    {
+        string normalized = path.Replace('\\', '/').ToLowerInvariant();
+
+        foreach (string segment in normalized.Split('/'))
+        {
+            if (segment is "test" or "tests" or "__tests__" or "spec" or "specs" or "testdata"
+                || segment.EndsWith(".tests", StringComparison.Ordinal))
+                return true;
+        }
+
+        string fileName = Path.GetFileName(normalized);
+
+        return fileName.EndsWith("test.cs", StringComparison.Ordinal)
+            || fileName.EndsWith("tests.cs", StringComparison.Ordinal)
+            || fileName.EndsWith(".test.ts", StringComparison.Ordinal)
+            || fileName.EndsWith(".spec.ts", StringComparison.Ordinal)
+            || fileName.EndsWith(".test.js", StringComparison.Ordinal)
+            || fileName.EndsWith(".spec.js", StringComparison.Ordinal)
+            || fileName.StartsWith("test_", StringComparison.Ordinal)
+            || fileName.EndsWith("_test.py", StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Reads the workspace's root <c>.gitignore</c> and <c>.git/info/exclude</c> as gitignore-style
+    /// patterns. Nested <c>.gitignore</c> files are not read yet; the root files cover the common
+    /// build-output and local-file exclusions.
+    /// </summary>
+    private static bool IsChunkDocument(SearchDocument document) =>
+        document.Fields is { } fields && fields.ContainsKey(TextChunk.ChunkIndexField);
+
+    /// <summary>
+    /// Reconstructs file-level documents from a chunked store's passages (used when `mcp` serves a
+    /// workspace store): orders chunks by source offset, concatenates their verbatim text and keeps
+    /// the shared path/language/is_test metadata.
+    /// </summary>
+    private static IReadOnlyList<SearchDocument> CollapseChunksToFiles(IReadOnlyList<SearchDocument> chunks)
+    {
+        var files = new List<SearchDocument>();
+        var groups = new Dictionary<string, List<SearchDocument>>(StringComparer.Ordinal);
+
+        foreach (SearchDocument chunk in chunks)
+        {
+            string source = chunk.Fields is { } fields
+                && fields.TryGetValue(TextChunk.SourceField, out string? value)
+                && !string.IsNullOrEmpty(value)
+                ? value
+                : chunk.Id.Split('#')[0];
+
+            if (!groups.TryGetValue(source, out List<SearchDocument>? list))
+            {
+                list = new List<SearchDocument>();
+                groups[source] = list;
+            }
+
+            list.Add(chunk);
+        }
+
+        foreach ((string source, List<SearchDocument> sourceChunks) in groups)
+        {
+            sourceChunks.Sort((left, right) =>
+            {
+                int leftStart = ChunkStart(left);
+                int rightStart = ChunkStart(right);
+                int byStart = leftStart.CompareTo(rightStart);
+                return byStart != 0 ? byStart : string.CompareOrdinal(left.Id, right.Id);
+            });
+
+            var text = new StringBuilder();
+            foreach (SearchDocument chunk in sourceChunks)
+                text.Append(chunk.Text);
+
+            IReadOnlyDictionary<string, string>? sourceFields = sourceChunks[0].Fields;
+            var fields = sourceFields is null
+                ? new Dictionary<string, string>(StringComparer.Ordinal)
+                : new Dictionary<string, string>(sourceFields, StringComparer.Ordinal);
+            fields.Remove(TextChunk.ChunkIndexField);
+            fields.Remove(TextChunk.ChunkStartField);
+            fields.Remove(TextChunk.ChunkLengthField);
+            fields.Remove("page");
+            fields.Remove("sheet");
+            fields.Remove("range");
+            fields.Remove("slide");
+            fields.Remove("heading");
+            fields["path"] = source;
+            fields["line_start"] = "1";
+            fields["line_end"] = LineNumberAt(text.ToString(), Math.Max(0, text.Length - 1)).ToString(CultureInfo.InvariantCulture);
+
+            files.Add(new SearchDocument(source, text.ToString(), fields, sourceChunks[0].Category, sourceChunks[0].TextFields));
+        }
+
+        return files;
+    }
+
+    private static int ChunkStart(SearchDocument chunk)
+    {
+        if (chunk.Fields is { } fields
+            && fields.TryGetValue(TextChunk.ChunkStartField, out string? startText)
+            && int.TryParse(startText, NumberStyles.Integer, CultureInfo.InvariantCulture, out int start)
+            && start >= 0)
+            return start;
+
+        return int.MaxValue;
+    }
+
+    private static IReadOnlyList<string> LoadWorkspaceIgnorePatterns(string root)
+    {
+        var patterns = new List<string>();
+
+        foreach (string path in new[]
+                 {
+                     Path.Combine(root, ".gitignore"),
+                     Path.Combine(root, ".git", "info", "exclude"),
+                 })
+        {
+            if (File.Exists(path))
+                patterns.AddRange(File.ReadLines(path));
+        }
+
+        return patterns;
     }
 
     private static IReadOnlyList<BenchmarkQuery> LoadQueries(string queriesPath, string qrelsPath, int? limit)
@@ -1328,7 +2018,15 @@ public static class Program
     }
 
     private static IReadOnlyList<BenchmarkConfig> ResolveConfigs(
-        string[] names, TuningMetric metric = TuningMetric.F1, string? modelDir = null)
+        string[] names,
+        TuningMetric metric = TuningMetric.F1,
+        string? modelDir = null,
+        string? onnxModelDir = null,
+        string? crossEncoderDir = null,
+        int onnxSeq = 256,
+        int rerankCandidates = 100,
+        bool chunked = false,
+        double testBoost = 1.0)
     {
         var configs = new List<BenchmarkConfig>(names.Length);
 
@@ -1342,12 +2040,57 @@ public static class Program
             staticModel = new StaticEmbeddingModel(modelDir);
         }
 
+        OnnxTextEncoder? onnxEncoder = null;
+
+        if (names.Any(name => name is "onnx-dense" or "hybrid-onnx" or "hybrid-onnx-rerank"))
+        {
+            if (onnxModelDir is null)
+                throw new ArgumentException("The ONNX configurations require --onnx-model <dir>.");
+
+            onnxEncoder = OnnxBenchmarkAdapters.CreateE5Encoder(onnxModelDir, onnxSeq);
+        }
+
+        IReranker? reranker = null;
+
+        if (names.Any(name => name.EndsWith("-rerank", StringComparison.Ordinal)))
+        {
+            if (crossEncoderDir is null)
+                throw new ArgumentException("The *-rerank configurations require --cross-encoder <dir>.");
+
+            reranker = OnnxBenchmarkAdapters.CreateCrossEncoderReranker(crossEncoderDir);
+        }
+
         foreach (string name in names)
         {
             configs.Add(name switch
             {
                 "static" => BenchmarkConfig.Dense(staticModel!),
                 "hybrid-static" => BenchmarkConfig.HybridDense(staticModel!),
+                "onnx-dense" => BenchmarkConfig.Dense(onnxEncoder!, name: "Dense E5 ONNX"),
+                "hybrid-onnx" => BenchmarkConfig.HybridDense(onnxEncoder!, name: "Hybrid BM25+E5 ONNX RRF"),
+                "bm25-rerank" => new BenchmarkConfig("BM25 + cross-encoder rerank", (index, tokenizer, _, _) =>
+                    new RerankedTextSearchEngine(
+                        new RankedTextSearchEngine(index, new Bm25Scorer(), tokenizer),
+                        reranker!,
+                        rerankCandidates)),
+                "bm25+-rerank" => new BenchmarkConfig("BM25+ + cross-encoder rerank", (index, tokenizer, _, _) =>
+                    new RerankedTextSearchEngine(
+                        new RankedTextSearchEngine(index, new Bm25PlusScorer(), tokenizer),
+                        reranker!,
+                        rerankCandidates)),
+                "hybrid-onnx-rerank" => new BenchmarkConfig("Hybrid BM25+E5 ONNX RRF + rerank", (index, tokenizer, _, k) =>
+                {
+                    var bm25 = new RankedTextSearchEngine(index, new Bm25Scorer(), tokenizer);
+                    var dense = new InMemoryVectorSearchEngine(onnxEncoder!);
+                    dense.Index(index.Documents);
+                    var hybrid = new HybridTextSearchEngine(
+                        new ITextSearchEngine[] { bm25, dense },
+                        new ReciprocalRankFusionMerger(),
+                        minCandidatesPerEngine: Math.Max(50, k),
+                        sourceNames: new[] { "bm25", "dense" });
+
+                    return new RerankedTextSearchEngine(hybrid, reranker!, rerankCandidates);
+                }),
                 "bm25" => BenchmarkConfig.Bm25(),
                 "bm25-tuned" => BenchmarkConfig.Bm25Tuned(metric: metric),
                 "tfidf" => BenchmarkConfig.TfIdf(),
@@ -1373,11 +2116,32 @@ public static class Program
                 // comparable — neither is a held-out number.
                 "bm25+-tuned" => BenchmarkConfig.Bm25PlusTuned(metric: metric),
                 "bm25l-tuned" => BenchmarkConfig.Bm25LTuned(metric: metric),
-                _ => throw new ArgumentException($"Unknown configuration '{name}'. Valid: bm25, bm25-tuned, tfidf, ql, hybrid, bm25-semantic, bm25f, bm25f-title, bm25f-tuned, bm25-proximity, bm25-proximity-full, bm25-proximity-boost, bm25+, bm25+-tuned, bm25l, bm25l-tuned, static, hybrid-static.", nameof(names)),
+                _ => throw new ArgumentException($"Unknown configuration '{name}'. Valid: bm25, bm25-tuned, tfidf, ql, hybrid, bm25-semantic, bm25f, bm25f-title, bm25f-tuned, bm25-proximity, bm25-proximity-full, bm25-proximity-boost, bm25+, bm25+-tuned, bm25l, bm25l-tuned, static, hybrid-static, onnx-dense, hybrid-onnx, bm25-rerank, bm25+-rerank, hybrid-onnx-rerank.", nameof(names)),
             });
         }
 
-        return configs;
+        if (!chunked && testBoost == 1.0)
+            return configs;
+
+        return configs
+            .Select(config => new BenchmarkConfig(config.Name, (index, tokenizer, queries, k) =>
+            {
+                ITextSearchEngine engine = config.Build(index, tokenizer, queries, k);
+
+                if (testBoost != 1.0)
+                {
+                    engine = new BoostedTextSearchEngine(
+                        engine,
+                        result => WorkspaceBoost.Apply(result, testBoost),
+                        maxCandidates: Math.Max(200, k * 4));
+                }
+
+                if (chunked)
+                    engine = new SourceCollapsingSearchEngine(engine);
+
+                return engine;
+            }))
+            .ToList();
     }
 
     private static void PrintTable(IReadOnlyList<BenchmarkConfigResult> results, int topK, bool tieDetail)
@@ -1513,6 +2277,17 @@ public static class Program
     {
         if (!int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out int parsed) || parsed <= 0)
             throw new ArgumentException($"{argument} expects a positive integer, got '{value}'.", argument);
+
+        return parsed;
+    }
+
+    private static double ParseBoost(string value)
+    {
+        if (!double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed)
+            || double.IsNaN(parsed)
+            || double.IsInfinity(parsed)
+            || parsed < 0)
+            throw new ArgumentException($"--test-boost expects a non-negative finite number, got '{value}'.", nameof(value));
 
         return parsed;
     }

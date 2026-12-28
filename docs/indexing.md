@@ -478,6 +478,15 @@ The default budget of 1200 (characters, absent a measure) is an unmeasured start
 a recommendation — nothing in this repository's evaluation was measured against it, so tune it
 on your own corpus, in characters or in your model's tokens.
 
+**Line and code chunkers.** `LineTextChunker` groups whole consecutive lines up to a character
+budget and splits only an overlong line, never cutting a UTF-16 surrogate pair; `CodeTextChunker`
+starts a new chunk at lines that look like declarations (C#, Java/Kotlin, JS/TS, Python, Rust,
+Go, Ruby/PHP) and falls back to line grouping when it recognizes none. Both preserve verbatim
+spans, so citations keep `source`/`chunk_start`/`chunk_length`. The CLI workspace loader uses
+`CodeTextChunker` for source files and `MarkdownTextChunker` for Markdown; `MarkdownLoadOptions`
+and `TextFileLoadOptions` also expose `ExcludedDirectories` and gitignore-style
+`ExcludedPatterns` for skipping build output and local files.
+
 **Bringing your own chunks.** Implement `ITextChunker` — three lines for a paragraph splitter —
 and `DocumentChunking` honours it as-is (ids, spans and text all yours; synthesize text instead
 of slicing and set `Start = -1` to say so). The helper enforces the contract it documents: a

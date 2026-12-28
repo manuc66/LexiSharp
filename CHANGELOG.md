@@ -1,6 +1,15 @@
-## [Unreleased]
+## [1.7.0] — 2026-12-28
 
 ### Added
+
+- **`LexiSharp.OfficeIMO` and `--documents` extraction in CLI/MCP.** New package wraps
+  OfficeIMO.Reader to extract PDF, Word, Excel, PowerPoint, OpenDocument, RTF, ebooks, email,
+  HTML, CSV, Visio, OneNote, XPS and other documents into `SearchDocument` chunks with
+  `path`/`source`/`format`, `chunk_index`/`chunk_start`/`chunk_length` and recovered location
+  fields (`page`, `sheet`, `range`, `slide`, `heading`). `lexisharp search`, `mcp` and
+  `segment build|add|sync|watch` accept `--documents`; the store manifest remembers the choice
+  for later syncs. Per-file extraction failures are reported and skipped. Tests:
+  `DocumentLoaderTests`, `DocumentCliTests`; guide in `docs/officeimo.md`.
 
 - **`LexiSharp.VectorData` — first-class `Microsoft.Extensions.VectorData` 11.1 adapter.**
   New package `LexiSharp.VectorData` exposes `LexiSharpVectorStore : VectorStore` and
@@ -26,6 +35,83 @@
   explicit and non-decreasing and access is thread-safe. This is a weighted mean, not a decayed
   rate: a lone old query keeps its own score until newer evidence outweighs it or `MaxAge` drops
   it. Tests: `tests/LexiSharp.Tests/DecayingRankingMetricsTests.cs`; guide in `docs/evaluation.md`.
+
+- **Workspace CLI code profile.** `lexisharp search` and `lexisharp mcp` on a workspace now
+  rank files with `Bm25PlusScorer` and damp `is_test=true` documents by `0.75` by default
+  (`--test-boost 1.0` disables; `segment search` uses BM25+ for workspace stores). The core
+  library and generic corpus search keep stock BM25 as their default. Tests:
+  `WorkspaceCorpusTests` (`CliWorkspaceProfileRanksSourceBeforeTestFilesByDefault`).
+
+- **`CodeTextChunker`: symbol/line-aware code chunker.** Starts a new chunk at lines that look
+  like declarations (C#, Java/Kotlin, JS/TS, Python, Rust, Go, Ruby/PHP) and groups consecutive
+  lines up to the budget, falling back to line splits for overlong declarations or files with
+  no recognized symbol. The CLI workspace loader uses it for source files. Tests:
+  `CodeTextChunkerTests`.
+
+- **Dual-level workspace MCP: file ranking + cited chunk context.** `mcp` on a workspace (or
+  workspace store) now ranks whole files with metadata (`path`/`language`/`is_test`/lines) for
+  `search`, and uses the chunk index only to select up to three matching passages per top file
+  for `context` citations (with source/start/length spans). This recovers file-level ranking
+  while preserving passage-level context; store-backed MCP reconstructs files from chunks.
+  Tests: `McpServerTests` (`DualLevelSearchRanksFilesAndContextCitesPassagesFromThoseFiles`).
+
+- **Workspace metadata fields for code filtering/ranking.** Each workspace chunk/document now
+  carries `path`, `language`, `is_test`, `line_start` and `line_end` (1-based) alongside the
+  chunk provenance fields, so existing `FilterString`/`FilterExpression` queries can restrict
+  or facet by file type, path and test status. `--test-boost <factor>` (CLI `search`, `mcp`,
+  `segment search`; and `McpServer` constructor `testBoost`) optionally damps documents with
+  `is_test=true`; default `1.0` leaves ranking unchanged. Tests: `WorkspaceCorpusTests`,
+  `McpServerTests`.
+
+- **Match-centered MCP snippets.** `search`/`similar` snippets now start around the longest
+  query token found in the document (snapped to a word boundary and prefixed with `…`),
+  instead of always showing the beginning of the file. Tests: `McpServerTests`.
+
+- **`LineTextChunker`: line-oriented code chunker.** Groups consecutive whole lines up to a
+  character budget (default 1 200) and splits only an overlong line, preserving verbatim
+  source spans and never cutting a UTF-16 surrogate pair. The CLI workspace loader now uses it
+  for source/text files while markdown keeps `MarkdownTextChunker`, replacing sentence-based
+  chunking that produced tens of thousands of tiny code fragments. Tests:
+  `LineTextChunkerTests`.
+
+- **Workspace ignore rules and gitignore patterns.** `MarkdownLoadOptions.ExcludedPatterns`
+  and `TextFileLoadOptions.ExcludedPatterns` accept gitignore-style patterns (comments, blank
+  lines, negation `!`, directory-only trailing `/`, anchored/relative paths, `*`, `?`, `**`,
+  character classes), evaluated last-match-wins. `FileSystemScan` now walks directories with
+  pruning instead of enumerating ignored trees. The CLI workspace loader reads root
+  `.gitignore` and `.git/info/exclude` automatically, on top of the conservative default
+  directory list and `--exclude` overrides. Tests: `LoaderTests`,
+  `WorkspaceCorpusTests`.
+
+- **MCP tool-call observability.** `McpServer` accepts an optional request log writer and the
+  CLI `mcp --log <path>` appends one JSON line per tool call (`ts`, `tool`, `arguments`,
+  `duration_ms`, `result_count`, `is_error`, optional `error`). Tests: `McpServerTests`.
+
+- **Persistent incremental workspace store and watcher.** `segment build --workspace` and
+  `segment add --workspace` index the chunked workspace corpus; `segment sync <store> --corpus
+  <dir>` diffs documents by id/text and incrementally adds, replaces or tombstones only what
+  changed (optionally `--commit`); `segment watch <store> --corpus <dir>` debounces
+  `FileSystemWatcher` events and syncs automatically. The manifest records the workspace mode,
+  and `mcp` resolves and serves an existing store through a read-only reader instead of
+  rescanning. Tests: `SegmentCommandTests`.
+
+- **Workspace corpus for `search`/`mcp`: source files, exclusions and chunking.**
+  The CLI's `search` and `mcp` paths now load a developer workspace instead of markdown/text
+  only: markdown keeps front-matter fields, plain text and common source extensions (`.cs`,
+  project/props files, JSON/YAML/XML, TypeScript/JavaScript, shell, Python, ...) are indexed
+  as text. A conservative default skip list (`bin`, `obj`, `node_modules`, `TestResults`,
+  `BenchmarkDotNet.Artifacts`, `__pycache__`) avoids build output; `--exclude <dir>` adds a
+  directory name or relative path (repeatable) and `--no-default-excludes` disables the
+  built-in list. `MarkdownLoadOptions.ExcludedDirectories` and
+  `TextFileLoadOptions.ExcludedDirectories` expose the same filter with case-insensitive
+  name-or-relative-path matching, so nothing is burned without an override. Evaluation
+  commands (`benchmark`, `diff`, `baseline`, `verify`) accept `--workspace` to evaluate the
+  same workspace at file-level ids (compatible with file qrels and TREC runs), plus
+  `--exclude`/`--no-default-excludes`. Workspace documents are chunked (`MarkdownTextChunker` for markdown,
+  `SentenceTextChunker` otherwise, 1 200-character budget) so the budgeted MCP `context`
+  tool returns cited passages with `source`/`chunk_start`/`chunk_length` provenance instead
+  of skipping oversized documents. Tests: `LoaderTests`, `WorkspaceCorpusTests`,
+  `McpServerTests`.
 
 - **HTTP facet-value search, boundary mutation scopes and AOT isolation guard.**
   `MapLexiSharpJsonFacetValues<TDocument>()` maps `POST /search/facet-values` with

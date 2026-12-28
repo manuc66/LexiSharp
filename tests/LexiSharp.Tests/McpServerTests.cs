@@ -245,6 +245,155 @@ public sealed class McpServerTests
     }
 
     [Fact]
+    public void SnippetsAreCenteredAroundTheQueryMatch()
+    {
+        string text = new string('a', 400) + " needleword " + new string('b', 400);
+        McpServer server = new([new SearchDocument("long.md", text)], Tokenizer.Default, "default");
+
+        JsonElement result = ToolCall(server, "search", new Dictionary<string, object?>
+        {
+            ["query"] = "needleword",
+            ["max_chars"] = 80,
+        }).GetProperty("result").GetProperty("structuredContent").GetProperty("results")[0];
+
+        string snippet = result.GetProperty("snippet").GetString()!;
+        Assert.True(snippet.Length <= 80);
+        Assert.Contains("needleword", snippet, StringComparison.Ordinal);
+        Assert.StartsWith("…", snippet, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DualLevelSearchRanksFilesAndContextCitesPassagesFromThoseFiles()
+    {
+        SearchDocument sourceFile = new(
+            "src/Foo.cs",
+            "class Foo { void Needle() -> returns a needle result }",
+            new Dictionary<string, string> { ["path"] = "src/Foo.cs", ["is_test"] = "false", ["language"] = "csharp" });
+        SearchDocument testFile = new(
+            "tests/FooTests.cs",
+            "needle needle needle needle needle",
+            new Dictionary<string, string> { ["path"] = "tests/FooTests.cs", ["is_test"] = "true", ["language"] = "csharp" });
+        SearchDocument sourceChunk = new(
+            "src/Foo.cs#1",
+            "class Foo { void Needle() -> returns a needle result }",
+            new Dictionary<string, string>
+            {
+                [TextChunk.SourceField] = "src/Foo.cs",
+                [TextChunk.ChunkIndexField] = "1",
+                [TextChunk.ChunkStartField] = "12",
+                [TextChunk.ChunkLengthField] = "50",
+            });
+        SearchDocument testChunk = new(
+            "tests/FooTests.cs#0",
+            "needle needle needle needle needle",
+            new Dictionary<string, string>
+            {
+                [TextChunk.SourceField] = "tests/FooTests.cs",
+                [TextChunk.ChunkIndexField] = "0",
+                [TextChunk.ChunkStartField] = "0",
+                [TextChunk.ChunkLengthField] = "35",
+            });
+
+        McpServer server = new(
+            [sourceFile, testFile],
+            Tokenizer.Default,
+            "default",
+            defaultTopK: 10,
+            passages: [sourceChunk, testChunk]);
+
+        JsonElement search = ToolCall(server, "search", new Dictionary<string, object?>
+        {
+            ["query"] = "needle",
+            ["filter"] = "is_test = false",
+        }).GetProperty("result").GetProperty("structuredContent");
+
+        Assert.Equal("src/Foo.cs", search.GetProperty("results")[0].GetProperty("id").GetString());
+        Assert.DoesNotContain("#", search.GetProperty("results")[0].GetProperty("id").GetString(), StringComparison.Ordinal);
+
+        JsonElement context = ToolCall(server, "context", new Dictionary<string, object?>
+        {
+            ["query"] = "needle",
+            ["budget"] = 500,
+            ["filter"] = "is_test = false",
+        }).GetProperty("result").GetProperty("structuredContent");
+
+        Assert.True(context.GetProperty("count").GetInt32() > 0);
+        JsonElement first = context.GetProperty("sources")[0];
+        Assert.Equal("src/Foo.cs#1", first.GetProperty("id").GetString());
+        Assert.Equal("src/Foo.cs", first.GetProperty("source").GetString());
+        Assert.Equal(12, first.GetProperty("start").GetInt32());
+        Assert.Equal(50, first.GetProperty("length").GetInt32());
+        Assert.Contains("needle", context.GetProperty("context").GetString(), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void TestBoostDampsTestDocumentsInSearchAndContext()
+    {
+        SearchDocument source = new(
+            "src/Math.cs",
+            "refresh token implementation",
+            new Dictionary<string, string> { ["is_test"] = "false" });
+        SearchDocument test = new(
+            "tests/MathTests.cs",
+            "refresh token test refresh token refresh token",
+            new Dictionary<string, string> { ["is_test"] = "true" });
+
+        McpServer plain = new([source, test], Tokenizer.Default, "default");
+        McpServer boosted = new([source, test], Tokenizer.Default, "default", testBoost: 0.25);
+
+        JsonElement plainFirst = ToolCall(plain, "search", new Dictionary<string, object?>
+        {
+            ["query"] = "refresh token",
+        }).GetProperty("result").GetProperty("structuredContent").GetProperty("results")[0];
+        Assert.Equal("tests/MathTests.cs", plainFirst.GetProperty("id").GetString());
+
+        JsonElement boostedFirst = ToolCall(boosted, "search", new Dictionary<string, object?>
+        {
+            ["query"] = "refresh token",
+        }).GetProperty("result").GetProperty("structuredContent").GetProperty("results")[0];
+        Assert.Equal("src/Math.cs", boostedFirst.GetProperty("id").GetString());
+
+        JsonElement context = ToolCall(boosted, "context", new Dictionary<string, object?>
+        {
+            ["query"] = "refresh token",
+            ["budget"] = 200,
+        }).GetProperty("result").GetProperty("structuredContent");
+        Assert.Equal("src/Math.cs", context.GetProperty("sources")[0].GetProperty("id").GetString());
+    }
+
+    [Fact]
+    public void ToolCallsAreLoggedAsJsonLinesWhenARequestLogIsSupplied()
+    {
+        using var log = new StringWriter();
+        McpServer server = new(Documents(), Tokenizer.Default, "default", null, 10, log);
+
+        ToolCall(server, "search", new Dictionary<string, object?> { ["query"] = "refresh", ["top_k"] = 2 });
+        ToolCall(server, "context", new Dictionary<string, object?> { ["query"] = "refresh", ["budget"] = 100 });
+        ToolCall(server, "nope", new Dictionary<string, object?>());
+
+        string[] lines = log.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(3, lines.Length);
+
+        using JsonDocument searchLog = JsonDocument.Parse(lines[0]);
+        JsonElement first = searchLog.RootElement;
+        Assert.Equal("search", first.GetProperty("tool").GetString());
+        Assert.Equal("refresh", first.GetProperty("arguments").GetProperty("query").GetString());
+        Assert.Equal(2, first.GetProperty("result_count").GetInt32());
+        Assert.False(first.GetProperty("is_error").GetBoolean());
+        Assert.True(first.GetProperty("duration_ms").GetDouble() >= 0);
+        Assert.False(first.TryGetProperty("error", out _));
+
+        using JsonDocument contextLog = JsonDocument.Parse(lines[1]);
+        Assert.Equal("context", contextLog.RootElement.GetProperty("tool").GetString());
+        Assert.Equal(2, contextLog.RootElement.GetProperty("result_count").GetInt32());
+
+        using JsonDocument errorLog = JsonDocument.Parse(lines[2]);
+        Assert.Equal("nope", errorLog.RootElement.GetProperty("tool").GetString());
+        Assert.True(errorLog.RootElement.GetProperty("is_error").GetBoolean());
+        Assert.Contains("Unknown tool", errorLog.RootElement.GetProperty("error").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ContextPacksRankedPassagesUnderABudgetWithCitations()
     {
         McpServer server = CreateLexicalServer();

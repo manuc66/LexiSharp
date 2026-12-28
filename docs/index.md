@@ -45,11 +45,12 @@ foreach (var result in engine.Search("textual search"))
 
 `net10.0`, MIT. Optional packages: `LexiSharp.MessagePack` (binary index persistence),
 `LexiSharp.AspNetCore` (`GET`/`POST /search` and `GET`/`POST /context` endpoints), `LexiSharp.Postgres` (lexical, vector,
-sparse, fuzzy and true BM25 backends), `LexiSharp.Onnx` (ONNX Runtime models and tokenizers)
-and `LexiSharp.StaticEmbeddings` (Model2Vec static embeddings in pure managed code). The engine
-is also a .NET tool — `dotnet tool install -g LexiSharp.Cli`, then
-`lexisharp search ./docs --query "rank fusion"`, or `lexisharp mcp ./docs` to serve the corpus
-to an MCP client.
+sparse, fuzzy and true BM25 backends), `LexiSharp.Onnx` (ONNX Runtime models and tokenizers),
+`LexiSharp.StaticEmbeddings` (Model2Vec static embeddings in pure managed code) and
+`LexiSharp.OfficeIMO` (PDF, Office, email and other documents through OfficeIMO.Reader). The
+engine is also a .NET tool — `dotnet tool install -g LexiSharp.Cli`, then
+`lexisharp search ./docs --query "rank fusion"` (add `--documents` for PDF/Office files), or
+`lexisharp mcp ./docs --documents` to serve the corpus to an MCP client.
 
 ## See it running
 
@@ -156,11 +157,12 @@ twice. Every figure below is reproducible with a command on the
 | Page | What is in it |
 |---|---|
 | [Getting started](getting-started.md) | the engine in three lines, the typed `LexiSharpIndex<T>` facade, document loaders, an ASP.NET Core endpoint, the demo app |
-| [Building an inverted index](indexing.md) | the inverted index and its statistics, named text fields, the tokenizer and stemming, binary persistence |
+| [Building an inverted index](indexing.md) | the inverted index and its statistics, named text fields, the tokenizer and stemming, chunkers, binary persistence |
 | [Querying: filters, facets, highlighting](querying.md) | metadata filters, pagination, phrase queries, highlighting, prefix & fuzzy terms, synonyms, facets, the span-first API |
 | [BM25 and ranking functions](ranking.md) | four scorers, BM25+ / BM25L and their δ tuners, BM25F, score boosting, proximity, per-term explanations — each with the measurement behind it |
 | [Rerankers and hybrid search](pipelines.md) | rerankers (MMR, cascade, cross-encoder, MaxSim), hybrid federation, cost-based and intent-based routing |
 | [Dense, sparse and query expansion](embeddings.md) | dense, learned-sparse and corpus-derived expansion, all behind consumer-supplied seams |
+| [Microsoft.Extensions.VectorData adapter](vector-data.md) | `LexiSharpVectorStore` / `LexiSharpVectorStoreCollection` over `LexiSharpIndex<T>`: records, embeddings, LINQ filters, dense/BM25/RRF hybrid |
 | [Classification and text analysis](text-analysis.md) | lexical similarity, keyword extraction, Naive Bayes, trees/forest/linear, centroids, nearest neighbours and blends |
 | [PostgreSQL and ParadeDB backends](backends.md) | PostgreSQL lexical / BM25 / vector / sparse / fuzzy, ParadeDB BM25, managed-service support, what the integration tests cover |
 | [Search traces and telemetry](observability.md) | `SearchTrace`, production telemetry, source agreement, calibrated score confidence |
@@ -168,7 +170,7 @@ twice. Every figure below is reproducible with a command on the
 | [Allocation and latency benchmarks](benchmarks.md) | allocations and timings, with the machine they came from and the command to reproduce them |
 | [Reference](reference.md) | packages, architecture, scoring conventions, scope and limits, build and test |
 | [SPLADE: learned sparse retrieval](SPLADE.md) | writing a consumer-side `ISparseEmbeddingProvider` around a SPLADE ONNX model |
-| [API reference](api.md) | every public type of the five packages, generated from the assemblies — the contracts you implement, and the classes that implement them |
+| [API reference](api.md) | every public type of the shipped packages, generated from the assemblies — the contracts you implement, and the classes that implement them |
 
 ## Scope
 

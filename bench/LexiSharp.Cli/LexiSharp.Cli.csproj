@@ -39,6 +39,8 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/LexiSharp/LexiSharp.csproj" />
+    <ProjectReference Include="../../src/LexiSharp.OfficeIMO/LexiSharp.OfficeIMO.csproj" />
+    <ProjectReference Include="../../src/LexiSharp.Onnx/LexiSharp.Onnx.csproj" />
     <ProjectReference Include="../../src/LexiSharp.StaticEmbeddings/LexiSharp.StaticEmbeddings.csproj" />
     <None Include="README.md" Pack="true" PackagePath="\" />
   </ItemGroup>
