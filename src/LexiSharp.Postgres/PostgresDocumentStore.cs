@@ -38,11 +38,15 @@ internal static class PostgresDocumentWriter
         if (!SafeIdentifier.IsValid(contentField))
             throw new ArgumentException("The content field must match [A-Za-z0-9_].", nameof(contentField));
 
+        // Validate at the point where the statement is built: a caller that bypassed the engine
+        // constructors must not be able to reach this statement with an unchecked table name.
+        string qualifiedTableName = SafeIdentifier.QualifiedTableName(options.Schema, options.Table);
+
         using var command = connection.CreateCommand();
         var tsvExpr = PostgresSchema.TsvExpression(options, "@content", "@text_fields", "tsv");
         var tsvExprUpsert = PostgresSchema.TsvExpression(options, "EXCLUDED.content", "EXCLUDED.text_fields", "tsv_up");
 
-        command.CommandText = BuildInsertSql(options, contentField, includePhonetic, tsvExpr, tsvExprUpsert); // NOSONAR:S2077
+        command.CommandText = BuildInsertSql(qualifiedTableName, contentField, includePhonetic, tsvExpr, tsvExprUpsert); // NOSONAR:S2077
         tsvExpr.Bind(command);
         tsvExprUpsert.Bind(command);
 
@@ -54,7 +58,7 @@ internal static class PostgresDocumentWriter
     }
 
     private static string BuildInsertSql(
-        PostgresIndexOptions options,
+        string qualifiedTableName,
         string contentField,
         bool includePhonetic,
         TsvExpressionSql tsvExpr,
@@ -63,7 +67,7 @@ internal static class PostgresDocumentWriter
         // The shared table's canonical content column stays populated even when a backend matches
         // an alternate column. That keeps lexical/BM25 readers and the derived tsv coherent.
         bool alternateContent = !string.Equals(contentField, "content", StringComparison.Ordinal);
-        string quotedContentField = SafeIdentifier.QuoteIdentifier(contentField);
+        string quotedContentField = SafeIdentifier.QuoteValidated(contentField);
         string contentColumns = alternateContent ? $"content, {quotedContentField}" : "content";
         string contentValues = alternateContent ? "@content, @content" : "@content";
         string contentAssignments = alternateContent
@@ -75,8 +79,11 @@ internal static class PostgresDocumentWriter
             ? ",\n                    metaphone = metaphone(EXCLUDED.content, 4)"
             : string.Empty;
 
+        // Identifiers are validated by SafeIdentifier and all values are parameters; the tsv
+        // expressions are built by TsvExpression from fixed SQL and field-name parameters.
+#pragma warning disable S2077 // identifier only; NOSONAR does not apply to vulnerabilities
         return $"""
-            INSERT INTO {options.QualifiedTableName} (id, {contentColumns}, category, fields, text_fields, tsv{phoneticColumn})
+            INSERT INTO {qualifiedTableName} (id, {contentColumns}, category, fields, text_fields, tsv{phoneticColumn})
             VALUES (@id, {contentValues}, @category, @fields, @text_fields, {tsvExpr.Sql}{phoneticValue})
             ON CONFLICT (id) DO UPDATE
                 SET {contentAssignments}
@@ -85,6 +92,7 @@ internal static class PostgresDocumentWriter
                     text_fields = EXCLUDED.text_fields,
                     tsv = {tsvExprUpsert.Sql}{phoneticAssignment};
             """;
+#pragma warning restore S2077
     }
 
     private static void BindDocumentParameters(NpgsqlCommand command, SearchDocument document)

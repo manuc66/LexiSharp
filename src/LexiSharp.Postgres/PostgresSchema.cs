@@ -163,6 +163,11 @@ public static class PostgresSchema
     {
         ArgumentNullException.ThrowIfNull(options);
 
+        // The config is spliced into a SQL literal, so check it here rather than relying on every
+        // caller to have checked options.IsValid first: TsvExpression is public.
+        if (!SafeIdentifier.IsValid(options.TextSearchConfig))
+            throw new ArgumentException("The text search configuration must match [A-Za-z0-9_].", nameof(options));
+
         string ToVector(string text) => $"to_tsvector('{options.TextSearchConfig}', unaccent({text}))";
 
         if (options.FieldWeights is not { Count: > 0 } weights)

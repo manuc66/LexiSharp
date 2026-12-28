@@ -63,4 +63,23 @@ internal static class SafeIdentifier
     /// about, and the quoting is what keeps a statement whole whatever else arrives.
     /// </summary>
     internal static string QuoteIdentifier(string name) => "\"" + name.Replace("\"", "\"\"") + "\"";
+
+    /// <summary>
+    /// Validates <paramref name="name"/> and quotes it, throwing on anything outside
+    /// <c>[A-Za-z0-9_]+</c>. Use this at a SQL interpolation site so the guard and the quoting are
+    /// in the same expression and no unvalidated caller string can reach a statement.
+    /// </summary>
+    internal static string QuoteValidated(string name)
+    {
+        if (!IsValid(name))
+            throw new ArgumentException("The identifier must match [A-Za-z0-9_].", nameof(name));
+
+        return QuoteIdentifier(name);
+    }
+
+    /// <summary>
+    /// Validates schema and table, then returns the fully quoted <c>"schema"."table"</c>.
+    /// </summary>
+    internal static string QualifiedTableName(string schema, string table) =>
+        QuoteValidated(schema) + "." + QuoteValidated(table);
 }

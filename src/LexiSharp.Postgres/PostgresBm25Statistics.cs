@@ -67,6 +67,10 @@ internal sealed class PostgresBm25Statistics
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(options);
 
+        // Validate at this statement's own sink, not just in the engine constructor: the guard and
+        // the quoted identifier are then in the same expression.
+        string qualifiedTableName = SafeIdentifier.QualifiedTableName(options.Schema, options.Table);
+
         int documentCount;
         long corpusTokenCount = 0;
 
@@ -75,7 +79,7 @@ internal sealed class PostgresBm25Statistics
             // Identifiers only are interpolated (validated [A-Za-z0-9_]+ and quoted).
 #pragma warning disable S2077 // identifier only; NOSONAR does not apply to vulnerabilities
             count.CommandText =
-                $"SELECT count(*) FROM {options.QualifiedTableName} WHERE tsv IS NOT NULL AND tsv::text <> ''";
+                $"SELECT count(*) FROM {qualifiedTableName} WHERE tsv IS NOT NULL AND tsv::text <> ''";
 #pragma warning restore S2077
 
             documentCount = Convert.ToInt32(count.ExecuteScalar());
@@ -89,7 +93,7 @@ internal sealed class PostgresBm25Statistics
             // quoted identifier and carries no quote character of its own.
 #pragma warning disable S2077 // identifier only; NOSONAR does not apply to vulnerabilities
             command.CommandText =
-                $"SELECT word, ndoc, nentry FROM ts_stat('SELECT tsv FROM {options.QualifiedTableName}')";
+                $"SELECT word, ndoc, nentry FROM ts_stat('SELECT tsv FROM {qualifiedTableName}')";
 #pragma warning restore S2077
 
             using var reader = command.ExecuteReader();

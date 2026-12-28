@@ -150,7 +150,7 @@ internal static class VectorAnnBenchmark
                 // The plan is read once, on the statistics every point shares. It does not change
                 // during the passes: nothing here writes to the table, and the ef_search the search
                 // runs with is the one this read used.
-                await AnalyzeAsync(connectionString, options.QualifiedTableName);
+                await AnalyzeAsync(connectionString, SafeIdentifier.QualifiedTableName(options.Schema, options.Table));
 
                 string plan = await ReadPlanAsync(
                     connectionString, options, efSearch, VectorLiteral(queries[0].Vector), topK);
@@ -308,13 +308,28 @@ internal static class VectorAnnBenchmark
     /// <c>VectorAnnPlanTests</c> asserts the two strings are equal — which is what makes the node
     /// reported beside a point the node a search actually gets.
     /// </summary>
-    internal static string SearchStatement(PostgresVectorOptions options, string filterFragment = "") => $"""
-        SELECT id, content, category, fields, text_fields, 1 - ("embedding" <=> @query::vector) AS score
-        FROM {options.QualifiedTableName}
-        WHERE "embedding" IS NOT NULL{filterFragment}
-        ORDER BY "embedding" <=> @query::vector, id COLLATE "C" ASC
-        LIMIT @limit;
-        """;
+    /// <remarks>
+    /// The filter is a <see cref="PostgresMetadataFilterSql.FilterSql"/> rather than a caller string:
+    /// its fragment is built only from fixed predicates and parameter placeholders, and its values
+    /// are bound to the command. Table identifiers pass through
+    /// <see cref="SafeIdentifier.QualifiedTableName"/>, which validates before quoting.
+    /// </remarks>
+    internal static string SearchStatement(
+        PostgresVectorOptions options,
+        PostgresMetadataFilterSql.FilterSql filter = default)
+    {
+        string qualifiedTableName = SafeIdentifier.QualifiedTableName(options.Schema, options.Table);
+
+#pragma warning disable S2077 // validated, quoted identifier and a generated parameterized predicate
+        return $"""
+            SELECT id, content, category, fields, text_fields, 1 - ("embedding" <=> @query::vector) AS score
+            FROM {qualifiedTableName}
+            WHERE "embedding" IS NOT NULL{filter.Fragment}
+            ORDER BY "embedding" <=> @query::vector, id COLLATE "C" ASC
+            LIMIT @limit;
+            """;
+#pragma warning restore S2077
+    }
 
     /// <summary>
     /// A vector as a pgvector literal. The engine has its own formatter behind an internal door; the
