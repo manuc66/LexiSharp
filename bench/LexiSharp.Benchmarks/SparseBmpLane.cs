@@ -1095,6 +1095,8 @@ internal static partial class SparseBlockLane
 
     private static Dictionary<string, Dictionary<string, double>> LoadQrels(string path)
     {
+        LexiSharp.PathSafety.ThrowIfUnsafe(path, nameof(path));
+
         var qrels = new Dictionary<string, Dictionary<string, double>>(StringComparer.Ordinal);
 
         if (!File.Exists(path))

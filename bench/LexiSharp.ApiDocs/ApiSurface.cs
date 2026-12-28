@@ -71,6 +71,8 @@ internal static class ApiSurface
     /// <param name="assemblyPath">The managed assembly to read.</param>
     public static IReadOnlyList<ApiType> Read(string assemblyPath)
     {
+        LexiSharp.PathSafety.ThrowIfUnsafe(assemblyPath, nameof(assemblyPath));
+
         var summaries = ReadSummaries(XmlPathFor(assemblyPath));
         var types = new List<ApiType>();
 

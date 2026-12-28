@@ -44,6 +44,7 @@ internal static class Program
 
         string verb = args[0];
         string root = ValueOf(args, "--root") ?? ".";
+        LexiSharp.PathSafety.ThrowIfUnsafe(root, nameof(root));
         string output = Path.Combine(root, "docs", "api.md");
 
         return verb switch
@@ -58,6 +59,8 @@ internal static class Program
     /// <summary>Generates the page and writes it, creating the file if it does not exist yet.</summary>
     private static int Write(string root, string output)
     {
+        LexiSharp.PathSafety.ThrowIfUnsafe(output, nameof(output));
+
         var page = Generate(root);
 
         Directory.CreateDirectory(Path.GetDirectoryName(output)!);
@@ -84,6 +87,7 @@ internal static class Program
             return 1;
         }
 
+        LexiSharp.PathSafety.ThrowIfUnsafe(output, nameof(output));
         string actual = File.ReadAllText(output);
 
         if (string.Equals(expected, actual, StringComparison.Ordinal))

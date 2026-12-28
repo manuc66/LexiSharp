@@ -59,6 +59,8 @@ internal sealed class BertTokenizer
 
     public BertTokenizer(string vocabPath)
     {
+        LexiSharp.PathSafety.ThrowIfUnsafe(vocabPath, nameof(vocabPath));
+
         _vocab = new Dictionary<string, int>(StringComparer.Ordinal);
         string[] lines = File.ReadAllLines(vocabPath);
 

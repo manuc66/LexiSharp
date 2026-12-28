@@ -182,6 +182,9 @@ internal static class SparseEngineLane
         string? queriesPath,
         int queryLimit)
     {
+        LexiSharp.PathSafety.ThrowIfUnsafe(path, nameof(path));
+        LexiSharp.PathSafety.ThrowIfUnsafe(queriesPath, nameof(queriesPath));
+
         var encoder = new SparseSemanticEncoder(maxTerms: maxTerms);
         var entries = new List<SparseIndexEntry>();
         var termCounts = new List<int>();

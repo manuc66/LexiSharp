@@ -123,6 +123,7 @@ internal static class AdaptiveCostCommand
 
         if (write is not null)
         {
+            LexiSharp.PathSafety.ThrowIfUnsafe(write, nameof(write));
             string? directory = Path.GetDirectoryName(Path.GetFullPath(write));
 
             if (directory is not null)
@@ -162,6 +163,8 @@ internal static class AdaptiveCostCommand
 
     private static int Verify(AdaptiveCostPin actual, string path)
     {
+        LexiSharp.PathSafety.ThrowIfUnsafe(path, nameof(path));
+
         if (!File.Exists(path))
         {
             Console.Error.WriteLine($"adaptive-cost: pin not found: {path}");
