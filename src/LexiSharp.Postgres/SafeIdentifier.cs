@@ -39,8 +39,14 @@ namespace LexiSharp.Postgres;
 /// </remarks>
 internal static class SafeIdentifier
 {
-    private static readonly Regex SafeNameRegex =
-        new(@"\A[A-Za-z0-9_]+\z", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+    private static readonly Regex SafeNameRegex = new(@"\A[A-Za-z0-9_]+\z", SafeNameRegexOptions);
+
+    /// <summary>
+    /// The regex options the guard's pattern is built with: culture-invariant matching and the
+    /// linear-time engine, so a caller's name cannot walk it into exponential backtracking.
+    /// </summary>
+    internal static RegexOptions SafeNameRegexOptions =>
+        RegexOptions.CultureInvariant | RegexOptions.NonBacktracking;
 
     /// <summary>
     /// Whether <paramref name="name"/> is a name this library is willing to interpolate into SQL.

@@ -1,0 +1,26 @@
+{
+  "stryker-config": {
+    "project": "LexiSharp.Postgres.csproj",
+    "mutate": [
+      "**/SafeIdentifier.cs",
+      "**/PostgresMetadataFilterSql.cs"
+    ],
+    "test-case-filter": "FullyQualifiedName~PostgresSqlBuilderPropertiesTests|FullyQualifiedName~PostgresIdentifierValidationTests|FullyQualifiedName~FilterExpressionTests|FullyQualifiedName~VectorAnnPlanTests",
+    "ignore-mutations": [
+      "string"
+    ],
+    "configuration": "Release",
+    "concurrency": 2,
+    "additional-timeout": 30000,
+    "reporters": [
+      "html",
+      "json",
+      "progress"
+    ],
+    "thresholds": {
+      "high": 90,
+      "low": 80,
+      "break": 70
+    }
+  }
+}
