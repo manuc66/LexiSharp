@@ -1444,26 +1444,26 @@ internal sealed class McpServer
         bool parseSyntax = ResolveParseQuerySyntax(input, query);
         IReadOnlyList<string>? requestedFields = input.OptionalStringArray("fields");
         IReadOnlyList<NumericFacetRequest>? numericRequests = ReadNumericFacetRequests(input.OptionalElement("numeric_facets"));
+        IReadOnlyList<string> knownFields = KnownFacetFieldNames();
         IReadOnlyList<string> fields;
 
         if (requestedFields is not null)
         {
+            foreach (string requested in requestedFields)
+            {
+                if (!knownFields.Contains(requested, StringComparer.Ordinal))
+                {
+                    throw new McpRpcException(
+                        -32602,
+                        $"Invalid params: unknown facet field '{requested}'. Known fields: {FormatKnownFacetFields(knownFields)}.");
+                }
+            }
+
             fields = requestedFields;
         }
         else
         {
-            var inferred = new SortedSet<string>(StringComparer.Ordinal);
-
-            foreach (SearchDocument document in _fileDocuments.Values)
-            {
-                if (document.Fields is null)
-                    continue;
-
-                foreach (string field in document.Fields.Keys)
-                    inferred.Add(field);
-            }
-
-            fields = inferred.ToList();
+            fields = knownFields;
         }
 
         SearchOptions options = BuildMcpSearchOptions(
@@ -1555,6 +1555,14 @@ internal sealed class McpServer
             offset: 0,
             parseSyntax);
 
+        IReadOnlyList<string> knownFields = KnownFacetFieldNames();
+        if (!knownFields.Contains(field, StringComparer.Ordinal))
+        {
+            throw new McpRpcException(
+                -32602,
+                $"Invalid params: unknown facet field '{field}'. Known fields: {FormatKnownFacetFields(knownFields)}.");
+        }
+
         FacetValueSearchResult page = ((IFacetedSearchEngine)_lexical).SearchFacetValuesPage(
             query,
             field,
@@ -1630,6 +1638,25 @@ internal sealed class McpServer
 
         return result;
     }
+
+    private IReadOnlyList<string> KnownFacetFieldNames()
+    {
+        var inferred = new SortedSet<string>(StringComparer.Ordinal);
+
+        foreach (SearchDocument document in _fileDocuments.Values)
+        {
+            if (document.Fields is null)
+                continue;
+
+            foreach (string field in document.Fields.Keys)
+                inferred.Add(field);
+        }
+
+        return inferred.ToList();
+    }
+
+    private static string FormatKnownFacetFields(IReadOnlyList<string> fields) =>
+        fields.Count == 0 ? "(none)" : string.Join(", ", fields);
 
     private static List<Dictionary<string, object?>> SerializeNumericBuckets(IReadOnlyList<NumericFacetBucket> buckets)
     {

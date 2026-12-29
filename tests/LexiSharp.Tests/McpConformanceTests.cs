@@ -1,0 +1,232 @@
+using System.Text;
+using System.Text.Json;
+using LexiSharp.Cli;
+using LexiSharp.Core;
+using LexiSharp.Linguistics;
+using Xunit;
+
+namespace LexiSharp.Tests;
+
+/// <summary>
+/// Black-box MCP protocol/contract expectations over a deterministic synthetic corpus.
+/// No external or user documents are used.
+/// </summary>
+public sealed class McpConformanceTests
+{
+    private static SearchDocument[] Corpus() =>
+    [
+        new SearchDocument(
+            "docs/auth.md",
+            "OAuth refresh token rotation for API clients.",
+            new Dictionary<string, string>
+            {
+                ["title"] = "Auth guide",
+                ["category"] = "security",
+                ["lang"] = "en",
+            },
+            TextFields: new Dictionary<string, string> { ["title"] = "Auth guide" }),
+        new SearchDocument(
+            "docs/cookbook.md",
+            "Sourdough bread recipe with starter and flour.",
+            new Dictionary<string, string>
+            {
+                ["title"] = "Bread recipe",
+                ["category"] = "cooking",
+                ["lang"] = "en",
+            },
+            TextFields: new Dictionary<string, string> { ["title"] = "Bread recipe" }),
+        new SearchDocument(
+            "docs/notes.txt",
+            "Refresh database credentials after rotation.",
+            new Dictionary<string, string>
+            {
+                ["title"] = "Ops notes",
+                ["category"] = "security",
+                ["lang"] = "en",
+            },
+            TextFields: new Dictionary<string, string> { ["title"] = "Ops notes" }),
+    ];
+
+    private static McpServer CreateServer() => new(Corpus(), Tokenizer.Default, "default", model: null, defaultTopK: 5);
+
+    [Fact]
+    public void Stdio_IsProtocolOnly_AndResponsesAreSingleLineJson()
+    {
+        McpServer server = CreateServer();
+        string input = string.Join('\n',
+        [
+            """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}""",
+            """{"jsonrpc":"2.0","method":"notifications/initialized"}""",
+            """{"jsonrpc":"2.0","id":2,"method":"tools/list"}""",
+            """{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"search","arguments":{"query":"refresh token","top_k":2}}}""",
+            """{"jsonrpc":"2.0","id":4,"method":"unknown/method"}""",
+        ]);
+
+        using var inputStream = new MemoryStream(Encoding.UTF8.GetBytes(input));
+        using var outputStream = new MemoryStream();
+        server.Run(inputStream, outputStream);
+
+        string output = Encoding.UTF8.GetString(outputStream.ToArray());
+        string[] lines = output.Split('\n');
+        Assert.Equal(string.Empty, lines[^1]); // trailing newline
+        string[] frames = lines[..^1];
+        Assert.Equal(4, frames.Length); // notification gets no response
+
+        foreach (string frame in frames)
+        {
+            Assert.DoesNotContain("\r", frame);
+            using JsonDocument doc = JsonDocument.Parse(frame);
+            Assert.Equal("2.0", doc.RootElement.GetProperty("jsonrpc").GetString());
+        }
+
+        using JsonDocument error = JsonDocument.Parse(frames[3]);
+        Assert.Equal(-32601, error.RootElement.GetProperty("error").GetProperty("code").GetInt32());
+    }
+
+    [Fact]
+    public void ToolsList_ExposesExpectedContractWithoutModel()
+    {
+        JsonElement result = Request("tools/list").GetProperty("result");
+        string[] names = result.GetProperty("tools").EnumerateArray()
+            .Select(tool => tool.GetProperty("name").GetString()!)
+            .ToArray();
+
+        Assert.Equal(["search", "context", "fetch", "explain", "facets", "facet_values", "stats"], names);
+
+        foreach (JsonElement tool in result.GetProperty("tools").EnumerateArray())
+        {
+            Assert.Equal(JsonValueKind.String, tool.GetProperty("name").ValueKind);
+            Assert.False(string.IsNullOrWhiteSpace(tool.GetProperty("description").GetString()));
+            JsonElement schema = tool.GetProperty("inputSchema");
+            Assert.Equal("object", schema.GetProperty("type").GetString());
+            Assert.Equal(JsonValueKind.Object, schema.GetProperty("properties").ValueKind);
+        }
+
+        JsonElement search = result.GetProperty("tools").EnumerateArray().First(t => t.GetProperty("name").GetString() == "search");
+        JsonElement required = search.GetProperty("inputSchema").GetProperty("required");
+        Assert.Contains("query", required.EnumerateArray().Select(v => v.GetString()));
+        Assert.False(search.GetProperty("inputSchema").GetProperty("properties").TryGetProperty("mode", out _));
+    }
+
+    [Fact]
+    public void ToolResults_HaveContentAndStructuredPayload_OnSuccess()
+    {
+        McpServer server = CreateServer();
+
+        AssertSuccessPayload(server, "search", new Dictionary<string, object?> { ["query"] = "refresh", ["top_k"] = 2 }, payload =>
+        {
+            Assert.Equal("refresh", payload.GetProperty("query").GetString());
+            Assert.Equal("lexical", payload.GetProperty("mode").GetString());
+            Assert.Equal(JsonValueKind.Array, payload.GetProperty("results").ValueKind);
+            Assert.True(payload.GetProperty("count").GetInt32() <= 2);
+        });
+
+        AssertSuccessPayload(server, "context", new Dictionary<string, object?> { ["query"] = "refresh token", ["budget"] = 400 }, payload =>
+        {
+            Assert.Equal("lexical", payload.GetProperty("mode").GetString());
+            Assert.True(payload.GetProperty("used_chars").GetInt32() <= 400);
+            Assert.Equal(JsonValueKind.Array, payload.GetProperty("sources").ValueKind);
+        });
+
+        AssertSuccessPayload(server, "fetch", new Dictionary<string, object?> { ["id"] = "docs/auth.md", ["max_chars"] = 20 }, payload =>
+        {
+            Assert.Equal("docs/auth.md", payload.GetProperty("id").GetString());
+            Assert.True(payload.GetProperty("text").GetString()!.Length <= 20);
+        });
+
+        AssertSuccessPayload(server, "explain", new Dictionary<string, object?> { ["id"] = "docs/auth.md", ["query"] = "refresh token" }, payload =>
+        {
+            Assert.Equal("docs/auth.md", payload.GetProperty("id").GetString());
+            Assert.Equal(JsonValueKind.Array, payload.GetProperty("lexical").GetProperty("terms").ValueKind);
+        });
+
+        AssertSuccessPayload(server, "facets", new Dictionary<string, object?> { ["query"] = "refresh", ["fields"] = new[] { "category" } }, payload =>
+        {
+            Assert.True(payload.TryGetProperty("facets", out JsonElement facets));
+            Assert.Equal(JsonValueKind.Array, facets.ValueKind);
+        });
+
+        AssertSuccessPayload(server, "facet_values", new Dictionary<string, object?> { ["query"] = "refresh", ["field"] = "category" }, payload =>
+        {
+            Assert.Equal("category", payload.GetProperty("field").GetString());
+            Assert.Equal(JsonValueKind.Array, payload.GetProperty("values").ValueKind);
+        });
+
+        AssertSuccessPayload(server, "stats", new Dictionary<string, object?>(), payload =>
+        {
+            // Minimal expected contract.
+            Assert.Equal(3, payload.GetProperty("documents").GetInt32());
+            Assert.Equal("default", payload.GetProperty("analyzer").GetString());
+            Assert.Equal(5, payload.GetProperty("default_top_k").GetInt32());
+            Assert.False(payload.GetProperty("has_model").GetBoolean());
+        });
+    }
+
+    [Fact]
+    public void InvalidCalls_ReturnJsonRpcOrToolErrors_NotCrashes()
+    {
+        McpServer server = CreateServer();
+
+        Assert.Equal(-32601, Request("nope").GetProperty("error").GetProperty("code").GetInt32());
+        Assert.Equal(-32602, Request("tools/call", new Dictionary<string, object?>()).GetProperty("error").GetProperty("code").GetInt32());
+        Assert.Equal(-32602, Request("tools/call", new Dictionary<string, object?> { ["name"] = "missing" }).GetProperty("error").GetProperty("code").GetInt32());
+        Assert.Equal(-32602, Request("tools/call", new Dictionary<string, object?> { ["name"] = "search" }).GetProperty("error").GetProperty("code").GetInt32());
+
+        JsonElement missingDoc = ToolError(server, "fetch", new Dictionary<string, object?> { ["id"] = "missing.md" });
+        Assert.Contains("Document not found", missingDoc.GetProperty("text").GetString(), StringComparison.Ordinal);
+
+        // Expected contract: unknown field is reported explicitly (not silently ignored as empty result).
+        JsonElement unknownField = Call(server, "facet_values", new Dictionary<string, object?> { ["query"] = "refresh", ["field"] = "nope" });
+        Assert.Equal(-32602, unknownField.GetProperty("error").GetProperty("code").GetInt32());
+        Assert.Contains("unknown facet field", unknownField.GetProperty("error").GetProperty("message").GetString(), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("nope", unknownField.GetProperty("error").GetProperty("message").GetString(), StringComparison.Ordinal);
+    }
+
+    private static void AssertSuccessPayload(McpServer server, string name, Dictionary<string, object?> args, Action<JsonElement> assertPayload)
+    {
+        JsonElement response = Call(server, name, args);
+        JsonElement result = response.GetProperty("result");
+        Assert.False(result.GetProperty("isError").GetBoolean());
+        Assert.Equal("text", result.GetProperty("content")[0].GetProperty("type").GetString());
+        Assert.False(string.IsNullOrWhiteSpace(result.GetProperty("content")[0].GetProperty("text").GetString()));
+        JsonElement payload = result.GetProperty("structuredContent");
+        assertPayload(payload);
+    }
+
+    private static JsonElement ToolError(McpServer server, string name, Dictionary<string, object?> args)
+    {
+        JsonElement response = Call(server, name, args);
+        if (response.TryGetProperty("error", out _))
+            return response;
+        JsonElement result = response.GetProperty("result");
+        Assert.True(result.GetProperty("isError").GetBoolean(), response.ToString());
+        return result.GetProperty("content")[0];
+    }
+
+    private static JsonElement Call(McpServer server, string name, Dictionary<string, object?> args)
+    {
+        string response = server.HandleMessage(JsonSerializer.Serialize(new
+        {
+            jsonrpc = "2.0",
+            id = 1,
+            method = "tools/call",
+            @params = new { name, arguments = args },
+        }))!;
+        using JsonDocument doc = JsonDocument.Parse(response);
+        return doc.RootElement.Clone();
+    }
+
+    private static JsonElement Request(string method, object? parameters = null)
+    {
+        McpServer server = CreateServer();
+        string response = server.HandleMessage(JsonSerializer.Serialize(new Dictionary<string, object?>
+        {
+            ["jsonrpc"] = "2.0",
+            ["id"] = 1,
+            ["method"] = method,
+            ["params"] = parameters,
+        }))!;
+        using JsonDocument doc = JsonDocument.Parse(response);
+        return doc.RootElement.Clone();
+    }
+}
