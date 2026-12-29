@@ -122,7 +122,7 @@ internal sealed class McpServer
             {
                 _documentById[passage.Id] = passage;
                 _chunkById[passage.Id] = passage;
-                string source = PassageSource(passage);
+                string source = PassageSelection.PassageSource(passage);
 
                 if (!_passagesBySource.TryGetValue(source, out List<SearchDocument>? list))
                 {
@@ -271,7 +271,7 @@ internal sealed class McpServer
                 _passageIndex!.Remove(id);
                 _documentById.Remove(id);
                 RemovePassageFromSource(removed);
-                affectedSources.Add(PassageSource(removed));
+                affectedSources.Add(PassageSelection.PassageSource(removed));
             }
 
             if (_fileDocuments.Remove(id))
@@ -284,7 +284,7 @@ internal sealed class McpServer
 
         foreach (SearchDocument document in change.UpsertedDocuments)
         {
-            if (Program.IsChunkDocument(document))
+            if (WorkspaceChunkCollapse.IsChunkDocument(document))
             {
                 if (_chunkById!.TryGetValue(document.Id, out SearchDocument? previous))
                     RemovePassageFromSource(previous);
@@ -293,7 +293,7 @@ internal sealed class McpServer
                 _passageIndex!.Add(document);
                 _documentById[document.Id] = document;
                 AddPassageToSource(document);
-                affectedSources.Add(PassageSource(document));
+                affectedSources.Add(PassageSelection.PassageSource(document));
             }
             else
             {
@@ -305,7 +305,7 @@ internal sealed class McpServer
         {
             if (_passagesBySource!.TryGetValue(source, out List<SearchDocument>? chunks) && chunks.Count > 0)
             {
-                UpsertFileDocument(Program.CollapseChunkGroup(source, chunks));
+                UpsertFileDocument(WorkspaceChunkCollapse.CollapseChunkGroup(source, chunks));
             }
             else
             {
@@ -331,7 +331,7 @@ internal sealed class McpServer
 
     private void RemovePassageFromSource(SearchDocument passage)
     {
-        string source = PassageSource(passage);
+        string source = PassageSelection.PassageSource(passage);
 
         if (_passagesBySource!.TryGetValue(source, out List<SearchDocument>? list))
             list.RemoveAll(p => string.Equals(p.Id, passage.Id, StringComparison.Ordinal));
@@ -339,7 +339,7 @@ internal sealed class McpServer
 
     private void AddPassageToSource(SearchDocument passage)
     {
-        string source = PassageSource(passage);
+        string source = PassageSelection.PassageSource(passage);
 
         if (!_passagesBySource!.TryGetValue(source, out List<SearchDocument>? list))
         {
@@ -1144,20 +1144,6 @@ internal sealed class McpServer
         return ToolResult(text, payload);
     }
 
-    private static string PassageSource(SearchDocument passage) =>
-        passage.Fields is { } fields
-        && fields.TryGetValue(TextChunk.SourceField, out string? source)
-        && !string.IsNullOrEmpty(source)
-            ? source
-            : passage.Id.Split('#')[0];
-
-    private static string FileSource(SearchDocument file) =>
-        file.Fields is { } fields
-        && fields.TryGetValue("path", out string? path)
-        && !string.IsNullOrEmpty(path)
-            ? path
-            : PassageSource(file);
-
     /// <summary>
     /// Dual-level context selection: file-level <paramref name="fileHits"/> decide which files
     /// matter and in what order; passage-level matches supply the cited chunk spans inside them.
@@ -1174,66 +1160,8 @@ internal sealed class McpServer
         IReadOnlyList<SearchResult> passageHits = _passageEngine!.Search(
             query,
             new SearchOptions(Limit: passagePool, ParseQuerySyntax: parseSyntax));
-        var bySource = new Dictionary<string, List<SearchResult>>(StringComparer.Ordinal);
 
-        foreach (SearchResult hit in passageHits)
-        {
-            string source = PassageSource(hit.Document);
-
-            if (!bySource.TryGetValue(source, out List<SearchResult>? list))
-            {
-                list = new List<SearchResult>();
-                bySource[source] = list;
-            }
-
-            list.Add(hit);
-        }
-
-        var selected = new List<SearchResult>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-
-        foreach (SearchResult fileHit in fileHits)
-        {
-            string source = FileSource(fileHit.Document);
-            int added = 0;
-
-            if (bySource.TryGetValue(source, out List<SearchResult>? chunkHits))
-            {
-                foreach (SearchResult chunkHit in chunkHits)
-                {
-                    if (seen.Add(chunkHit.DocumentId))
-                    {
-                        selected.Add(new SearchResult(chunkHit.DocumentId, fileHit.Score, chunkHit.Document));
-                        added++;
-                    }
-
-                    if (added >= 3)
-                        break;
-                }
-            }
-
-            if (added == 0
-                && _passagesBySource is not null
-                && _passagesBySource.TryGetValue(source, out List<SearchDocument>? fallback))
-            {
-                SearchDocument first = fallback.OrderBy(passage => ChunkOrder(passage)).First();
-
-                if (seen.Add(first.Id))
-                    selected.Add(new SearchResult(first.Id, fileHit.Score, first));
-            }
-        }
-
-        return selected;
-    }
-
-    private static int ChunkOrder(SearchDocument passage)
-    {
-        if (passage.Fields is { } fields
-            && fields.TryGetValue(TextChunk.ChunkIndexField, out string? text)
-            && int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int index))
-            return index;
-
-        return 0;
+        return PassageSelection.Select(fileHits, passageHits, _passagesBySource);
     }
 
     private static string RenderContext(PackedContext packed)

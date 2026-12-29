@@ -1298,10 +1298,10 @@ public static class Program
                     IReadOnlyList<SearchDocument>? storePassages;
                     IReadOnlyList<SearchDocument> storeFiles;
 
-                    if (storeDocuments.Any(IsChunkDocument))
+                    if (storeDocuments.Any(WorkspaceChunkCollapse.IsChunkDocument))
                     {
                         storePassages = storeDocuments;
-                        storeFiles = CollapseChunksToFiles(storeDocuments);
+                        storeFiles = WorkspaceChunkCollapse.CollapseChunksToFiles(storeDocuments);
                     }
                     else
                     {
@@ -1619,7 +1619,7 @@ public static class Program
     {
         (IReadOnlyList<LoadedDocument> markdown, IReadOnlyList<LoadedDocument> code, IReadOnlyList<SearchDocument> documentChunks) =
             LoadWorkspaceSources(corpusDir, extraExcludedDirectories, useDefaultExcludes, includeDocuments, includeFile);
-        IReadOnlyList<SearchDocument> documents = WithDocumentMetadata(documentChunks);
+        IReadOnlyList<SearchDocument> documents = WorkspaceMetadata.WithDocumentMetadata(documentChunks);
 
         if (chunkDocuments)
         {
@@ -1637,7 +1637,7 @@ public static class Program
             return files;
 
         var allFiles = new List<SearchDocument>(files);
-        allFiles.AddRange(CollapseChunksToFiles(documents));
+        allFiles.AddRange(WorkspaceChunkCollapse.CollapseChunksToFiles(documents));
         return allFiles;
     }
 
@@ -1653,7 +1653,7 @@ public static class Program
     {
         (IReadOnlyList<LoadedDocument> markdown, IReadOnlyList<LoadedDocument> code, IReadOnlyList<SearchDocument> documentChunks) =
             LoadWorkspaceSources(corpusDir, extraExcludedDirectories, useDefaultExcludes, includeDocuments);
-        IReadOnlyList<SearchDocument> documents = WithDocumentMetadata(documentChunks);
+        IReadOnlyList<SearchDocument> documents = WorkspaceMetadata.WithDocumentMetadata(documentChunks);
         IReadOnlyList<SearchDocument> files = BuildWorkspaceFiles(markdown, code);
         IReadOnlyList<SearchDocument> passages = BuildWorkspaceChunks(markdown, code);
 
@@ -1661,7 +1661,7 @@ public static class Program
             return (files, passages);
 
         var allFiles = new List<SearchDocument>(files);
-        allFiles.AddRange(CollapseChunksToFiles(documents));
+        allFiles.AddRange(WorkspaceChunkCollapse.CollapseChunksToFiles(documents));
         var allPassages = new List<SearchDocument>(passages);
         allPassages.AddRange(documents);
 
@@ -1854,31 +1854,6 @@ public static class Program
         return result.Documents;
     }
 
-    private static IReadOnlyList<SearchDocument> WithDocumentMetadata(IReadOnlyList<SearchDocument> documents)
-    {
-        if (documents.Count == 0)
-            return documents;
-
-        var result = new List<SearchDocument>(documents.Count);
-
-        foreach (SearchDocument document in documents)
-        {
-            string path = document.Fields is { } sourceFields && sourceFields.TryGetValue("path", out string? value)
-                ? value
-                : document.Id.Split('#')[0];
-            var fields = document.Fields is null
-                ? new Dictionary<string, string>(StringComparer.Ordinal)
-                : new Dictionary<string, string>(document.Fields, StringComparer.Ordinal);
-
-            fields["path"] = path;
-            fields["language"] = WorkspaceLanguage(path);
-            fields["is_test"] = WorkspaceIsTestPath(path) ? "true" : "false";
-            result.Add(document with { Fields = fields });
-        }
-
-        return result;
-    }
-
     private static IReadOnlyList<SearchDocument> BuildWorkspaceFiles(
         IReadOnlyList<LoadedDocument> markdown,
         IReadOnlyList<LoadedDocument> code)
@@ -1886,10 +1861,10 @@ public static class Program
         var files = new List<SearchDocument>(markdown.Count + code.Count);
 
         foreach (LoadedDocument document in markdown)
-            files.AddRange(WithWorkspaceMetadata(document, [document.ToSearchDocument()]));
+            files.AddRange(WorkspaceMetadata.WithWorkspaceMetadata(document, [document.ToSearchDocument()]));
 
         foreach (LoadedDocument document in code)
-            files.AddRange(WithWorkspaceMetadata(document, [document.ToSearchDocument()]));
+            files.AddRange(WorkspaceMetadata.WithWorkspaceMetadata(document, [document.ToSearchDocument()]));
 
         return files;
     }
@@ -1903,126 +1878,12 @@ public static class Program
         var documents = new List<SearchDocument>();
 
         foreach (LoadedDocument document in markdown)
-            documents.AddRange(WithWorkspaceMetadata(document, DocumentChunking.ToSearchDocuments(document, markdownChunker)));
+            documents.AddRange(WorkspaceMetadata.WithWorkspaceMetadata(document, DocumentChunking.ToSearchDocuments(document, markdownChunker)));
 
         foreach (LoadedDocument document in code)
-            documents.AddRange(WithWorkspaceMetadata(document, DocumentChunking.ToSearchDocuments(document, codeChunker)));
+            documents.AddRange(WorkspaceMetadata.WithWorkspaceMetadata(document, DocumentChunking.ToSearchDocuments(document, codeChunker)));
 
         return documents;
-    }
-
-    /// <summary>
-    /// Stamps workspace metadata on each chunk/document: <c>path</c>, <c>language</c>,
-    /// <c>is_test</c>, <c>line_start</c> and <c>line_end</c> (1-based source lines), on top of the
-    /// chunk provenance fields. These are ordinary filterable/facetable fields.
-    /// </summary>
-    private static IReadOnlyList<SearchDocument> WithWorkspaceMetadata(
-        LoadedDocument source,
-        IReadOnlyList<SearchDocument> documents)
-    {
-        string language = WorkspaceLanguage(source.Id);
-        string isTest = WorkspaceIsTestPath(source.Id) ? "true" : "false";
-        var result = new List<SearchDocument>(documents.Count);
-
-        foreach (SearchDocument document in documents)
-        {
-            var fields = document.Fields is null
-                ? new Dictionary<string, string>(StringComparer.Ordinal)
-                : new Dictionary<string, string>(document.Fields, StringComparer.Ordinal);
-
-            fields["path"] = source.Id;
-            fields["language"] = language;
-            fields["is_test"] = isTest;
-
-            int start = 0;
-            int length = source.Text.Length;
-
-            if (fields.TryGetValue(TextChunk.ChunkStartField, out string? startText)
-                && fields.TryGetValue(TextChunk.ChunkLengthField, out string? lengthText)
-                && int.TryParse(startText, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedStart)
-                && int.TryParse(lengthText, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedLength)
-                && parsedStart >= 0)
-            {
-                start = Math.Min(parsedStart, source.Text.Length);
-                length = Math.Max(0, parsedLength);
-            }
-
-            int lastOffset = length > 0
-                ? Math.Min(source.Text.Length - 1, start + length - 1)
-                : start;
-            fields["line_start"] = LineNumberAt(source.Text, start).ToString(CultureInfo.InvariantCulture);
-            fields["line_end"] = LineNumberAt(source.Text, lastOffset).ToString(CultureInfo.InvariantCulture);
-
-            result.Add(document with { Fields = fields });
-        }
-
-        return result;
-    }
-
-    private static int LineNumberAt(string text, int offset)
-    {
-        if (offset <= 0)
-            return 1;
-
-        offset = Math.Min(offset, text.Length);
-        int line = 1;
-
-        for (int i = 0; i < offset; i++)
-        {
-            if (text[i] == '\n')
-                line++;
-        }
-
-        return line;
-    }
-
-    private static string WorkspaceLanguage(string path)
-    {
-        string extension = Path.GetExtension(path).ToLowerInvariant();
-
-        return extension switch
-        {
-            ".cs" => "csharp",
-            ".csproj" or ".props" or ".targets" or ".sln" or ".slnx" or ".xml" => "xml",
-            ".json" or ".jsonc" => "json",
-            ".yml" or ".yaml" => "yaml",
-            ".ts" or ".tsx" => "typescript",
-            ".js" or ".jsx" or ".mjs" or ".cjs" => "javascript",
-            ".py" => "python",
-            ".md" or ".markdown" or ".mdx" => "markdown",
-            ".txt" => "text",
-            ".sh" => "shell",
-            ".ps1" => "powershell",
-            ".sql" => "sql",
-            ".html" => "html",
-            ".css" => "css",
-            ".razor" or ".cshtml" => "razor",
-            ".toml" => "toml",
-            _ => extension.TrimStart('.') is { Length: > 0 } name ? name : "text",
-        };
-    }
-
-    private static bool WorkspaceIsTestPath(string path)
-    {
-        string normalized = path.Replace('\\', '/').ToLowerInvariant();
-
-        foreach (string segment in normalized.Split('/'))
-        {
-            if (segment is "test" or "tests" or "__tests__" or "spec" or "specs" or "testdata"
-                || segment.EndsWith(".tests", StringComparison.Ordinal))
-                return true;
-        }
-
-        string fileName = Path.GetFileName(normalized);
-
-        return fileName.EndsWith("test.cs", StringComparison.Ordinal)
-            || fileName.EndsWith("tests.cs", StringComparison.Ordinal)
-            || fileName.EndsWith(".test.ts", StringComparison.Ordinal)
-            || fileName.EndsWith(".spec.ts", StringComparison.Ordinal)
-            || fileName.EndsWith(".test.js", StringComparison.Ordinal)
-            || fileName.EndsWith(".spec.js", StringComparison.Ordinal)
-            || fileName.StartsWith("test_", StringComparison.Ordinal)
-            || fileName.EndsWith("_test.py", StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -2030,87 +1891,6 @@ public static class Program
     /// patterns. Nested <c>.gitignore</c> files are not read yet; the root files cover the common
     /// build-output and local-file exclusions.
     /// </summary>
-    internal static bool IsChunkDocument(SearchDocument document) =>
-        document.Fields is { } fields && fields.ContainsKey(TextChunk.ChunkIndexField);
-
-    /// <summary>
-    /// Reconstructs file-level documents from a chunked store's passages (used when `mcp` serves a
-    /// workspace store): orders chunks by source offset, concatenates their verbatim text and keeps
-    /// the shared path/language/is_test metadata.
-    /// </summary>
-    internal static IReadOnlyList<SearchDocument> CollapseChunksToFiles(IReadOnlyList<SearchDocument> chunks)
-    {
-        var files = new List<SearchDocument>();
-        var groups = new Dictionary<string, List<SearchDocument>>(StringComparer.Ordinal);
-
-        foreach (SearchDocument chunk in chunks)
-        {
-            string source = chunk.Fields is { } fields
-                && fields.TryGetValue(TextChunk.SourceField, out string? value)
-                && !string.IsNullOrEmpty(value)
-                ? value
-                : chunk.Id.Split('#')[0];
-
-            if (!groups.TryGetValue(source, out List<SearchDocument>? list))
-            {
-                list = new List<SearchDocument>();
-                groups[source] = list;
-            }
-
-            list.Add(chunk);
-        }
-
-        foreach ((string source, List<SearchDocument> sourceChunks) in groups)
-            files.Add(CollapseChunkGroup(source, sourceChunks));
-
-        return files;
-    }
-
-    /// <summary>Reconstructs one file-level document from the chunks of a single source, ordered by offset.</summary>
-    internal static SearchDocument CollapseChunkGroup(string source, List<SearchDocument> sourceChunks)
-    {
-        sourceChunks.Sort((left, right) =>
-        {
-            int leftStart = ChunkStart(left);
-            int rightStart = ChunkStart(right);
-            int byStart = leftStart.CompareTo(rightStart);
-            return byStart != 0 ? byStart : string.CompareOrdinal(left.Id, right.Id);
-        });
-
-        var text = new StringBuilder();
-        foreach (SearchDocument chunk in sourceChunks)
-            text.Append(chunk.Text);
-
-        IReadOnlyDictionary<string, string>? sourceFields = sourceChunks[0].Fields;
-        var fields = sourceFields is null
-            ? new Dictionary<string, string>(StringComparer.Ordinal)
-            : new Dictionary<string, string>(sourceFields, StringComparer.Ordinal);
-        fields.Remove(TextChunk.ChunkIndexField);
-        fields.Remove(TextChunk.ChunkStartField);
-        fields.Remove(TextChunk.ChunkLengthField);
-        fields.Remove("page");
-        fields.Remove("sheet");
-        fields.Remove("range");
-        fields.Remove("slide");
-        fields.Remove("heading");
-        fields["path"] = source;
-        fields["line_start"] = "1";
-        fields["line_end"] = LineNumberAt(text.ToString(), Math.Max(0, text.Length - 1)).ToString(CultureInfo.InvariantCulture);
-
-        return new SearchDocument(source, text.ToString(), fields, sourceChunks[0].Category, sourceChunks[0].TextFields);
-    }
-
-    private static int ChunkStart(SearchDocument chunk)
-    {
-        if (chunk.Fields is { } fields
-            && fields.TryGetValue(TextChunk.ChunkStartField, out string? startText)
-            && int.TryParse(startText, NumberStyles.Integer, CultureInfo.InvariantCulture, out int start)
-            && start >= 0)
-            return start;
-
-        return int.MaxValue;
-    }
-
     private static IReadOnlyList<string> LoadWorkspaceIgnorePatterns(string root)
     {
         var patterns = new List<string>();

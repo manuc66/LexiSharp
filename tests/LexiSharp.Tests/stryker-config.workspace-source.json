@@ -1,0 +1,29 @@
+{
+  "stryker-config": {
+    "project": "LexiSharp.Cli.csproj",
+    "mutate": [
+      "**/WorkspaceChunkCollapse.cs",
+      "**/WorkspaceMetadata.cs",
+      "**/WorkspaceBoost.cs",
+      "**/SourceCollapsingSearchEngine.cs",
+      "**/PassageSelection.cs"
+    ],
+    "test-case-filter": "FullyQualifiedName~WorkspaceSourcePropertiesTests|FullyQualifiedName~WorkspaceCorpusTests|FullyQualifiedName~McpServerTests|FullyQualifiedName~McpReloadTests|FullyQualifiedName~DocumentCliTests",
+    "ignore-mutations": [
+      "string"
+    ],
+    "configuration": "Release",
+    "concurrency": 2,
+    "additional-timeout": 30000,
+    "reporters": [
+      "html",
+      "json",
+      "progress"
+    ],
+    "thresholds": {
+      "high": 90,
+      "low": 80,
+      "break": 70
+    }
+  }
+}

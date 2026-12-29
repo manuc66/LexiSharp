@@ -59,10 +59,10 @@ public sealed class McpReloadTests
         Assert.True(SegmentCommands.TryReadStore(
             store, out Tokenizer tokenizer, out string analyzer, out IReadOnlyList<SearchDocument> documents));
 
-        bool chunked = documents.Any(CliProgram.IsChunkDocument);
+        bool chunked = documents.Any(WorkspaceChunkCollapse.IsChunkDocument);
         IReadOnlyList<SearchDocument>? passages = chunked ? documents : null;
         IReadOnlyList<SearchDocument> files = chunked
-            ? CliProgram.CollapseChunksToFiles(documents)
+            ? WorkspaceChunkCollapse.CollapseChunksToFiles(documents)
             : documents;
 
         return CliProgram.CreateServer(files, tokenizer, analyzer, null, 10, null, 1.0, passages);
