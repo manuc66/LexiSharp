@@ -1,0 +1,26 @@
+{
+  "stryker-config": {
+    "project": "LexiSharp.csproj",
+    "mutate": [
+      "**/IgnoreRules.cs",
+      "**/SourceScanFilters.cs"
+    ],
+    "test-case-filter": "FullyQualifiedName~SourceScanPropertiesTests|FullyQualifiedName~LoaderTests|FullyQualifiedName~DocumentLoaderTests|FullyQualifiedName~WorkspaceCorpusTests|FullyQualifiedName~DocumentCliTests",
+    "ignore-mutations": [
+      "string"
+    ],
+    "configuration": "Release",
+    "concurrency": 2,
+    "additional-timeout": 30000,
+    "reporters": [
+      "html",
+      "json",
+      "progress"
+    ],
+    "thresholds": {
+      "high": 90,
+      "low": 80,
+      "break": 70
+    }
+  }
+}

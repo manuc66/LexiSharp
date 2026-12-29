@@ -17,6 +17,10 @@ internal sealed class IgnoreRules
 
     private IgnoreRules(List<Rule> rules) => _rules = rules;
 
+    /// <summary>The regex options every rule is compiled with.</summary>
+    internal static RegexOptions RuleRegexOptions =>
+        RegexOptions.CultureInvariant | RegexOptions.Compiled;
+
     public static IgnoreRules? Create(IEnumerable<string>? patterns)
     {
         if (patterns is null)
@@ -39,9 +43,6 @@ internal sealed class IgnoreRules
                 line = line[1..];
             }
 
-            if (line.Length == 0)
-                continue;
-
             bool directoryOnly = line.EndsWith('/');
             if (directoryOnly)
                 line = line[..^1];
@@ -58,7 +59,7 @@ internal sealed class IgnoreRules
 
             string regexText = (anchored ? "^" : "(?:^|/)") + GlobToRegex(line) + "$";
             rules.Add(new Rule(
-                new Regex(regexText, RegexOptions.CultureInvariant | RegexOptions.Compiled),
+                new Regex(regexText, RuleRegexOptions),
                 negated,
                 directoryOnly));
         }
