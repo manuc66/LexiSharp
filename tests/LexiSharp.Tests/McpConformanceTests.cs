@@ -375,4 +375,52 @@ public sealed class McpConformanceTests
 
                 return true;
             });
+
+    [Property(MaxTest = 50)]
+    public Property Context_Response_RespectsBudget_AndHasCoherentSources() =>
+        Prop.ForAll(
+            Arb.From(Gen.Elements("refresh", "token", "bread", "recipe", "database", "oauth", "missingterm")),
+            Arb.From(Gen.Choose(1, 10)),
+            Arb.From(Gen.Choose(20, 500)),
+            (query, topK, budget) =>
+            {
+                McpServer server = CreateServer();
+                JsonElement result = Call(server, "context", new Dictionary<string, object?>
+                {
+                    ["query"] = query,
+                    ["top_k"] = topK,
+                    ["budget"] = budget,
+                }).GetProperty("result");
+
+                if (result.GetProperty("isError").GetBoolean())
+                    return false;
+
+                JsonElement payload = result.GetProperty("structuredContent");
+                int usedChars = payload.GetProperty("used_chars").GetInt32();
+                int count = payload.GetProperty("count").GetInt32();
+                JsonElement sources = payload.GetProperty("sources");
+                if (usedChars > budget || usedChars < 0)
+                    return false;
+                if (count != sources.GetArrayLength() || count > topK)
+                    return false;
+
+                var knownIds = Corpus().Select(d => d.Id).ToHashSet(StringComparer.Ordinal);
+                var seenCites = new HashSet<int>();
+                for (int i = 0; i < sources.GetArrayLength(); i++)
+                {
+                    JsonElement source = sources[i];
+                    int cite = source.GetProperty("cite").GetInt32();
+                    string? id = source.GetProperty("id").GetString();
+                    string? sourceId = source.GetProperty("source").GetString();
+                    if (cite != i + 1 || !seenCites.Add(cite))
+                        return false;
+                    if (id is null || !knownIds.Contains(id))
+                        return false;
+                    if (sourceId is null || !knownIds.Contains(sourceId))
+                        return false;
+                }
+
+                string? context = payload.GetProperty("context").GetString();
+                return context is not null && (count == 0 || context.Length > 0);
+            });
 }
