@@ -1,0 +1,34 @@
+{
+  "stryker-config": {
+    "project": "LexiSharp.Postgres.csproj",
+    "mutate": [
+      "**/PostgresSchema.Expressions.cs",
+      "**/TsvExpressionSql.cs",
+      "**/PostgresIndexOptions.cs",
+      "**/PostgresVectorOptions.cs",
+      "**/PostgresSparseOptions.cs",
+      "**/PostgresFuzzyOptions.cs",
+      "**/PostgresMatchExpression.cs",
+      "**/PostgresTsQueryText.cs",
+      "**/PostgresDocumentExclusion.cs",
+      "**/ParadeDB/ParadeDBOptions.cs"
+    ],
+    "test-case-filter": "FullyQualifiedName~PostgresSchemaPropertiesTests|FullyQualifiedName~PostgresIdentifierValidationTests|FullyQualifiedName~PostgresFieldWeightingTests|FullyQualifiedName~PostgresDocumentExclusionTests|FullyQualifiedName~VectorAnnPlanTests",
+    "ignore-mutations": [
+      "string"
+    ],
+    "configuration": "Release",
+    "concurrency": 2,
+    "additional-timeout": 30000,
+    "reporters": [
+      "html",
+      "json",
+      "progress"
+    ],
+    "thresholds": {
+      "high": 90,
+      "low": 80,
+      "break": 70
+    }
+  }
+}
