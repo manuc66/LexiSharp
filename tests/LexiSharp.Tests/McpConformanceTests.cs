@@ -185,6 +185,24 @@ public sealed class McpConformanceTests
         Assert.Contains("unknown facet field", unknownFacetField.GetProperty("error").GetProperty("message").GetString(), StringComparison.OrdinalIgnoreCase);
     }
 
+    [Fact]
+    public void InvalidStructuredArguments_AreReportedAsJsonRpcInvalidParams()
+    {
+        McpServer server = CreateServer();
+
+        static void ExpectInvalid(string name, JsonElement response)
+        {
+            Assert.True(response.TryGetProperty("error", out JsonElement error), name + ": " + response);
+            Assert.Equal(-32602, error.GetProperty("code").GetInt32());
+        }
+
+        ExpectInvalid("where", Call(server, "search", new Dictionary<string, object?> { ["query"] = "alpha", ["where"] = new { kind = "nope" } }));
+        ExpectInvalid("sort", Call(server, "search", new Dictionary<string, object?> { ["query"] = "alpha", ["sort"] = "bad" }));
+        ExpectInvalid("numeric_facets", Call(server, "search", new Dictionary<string, object?> { ["query"] = "alpha", ["numeric_facets"] = "bad" }));
+        ExpectInvalid("parse_query_syntax", Call(server, "search", new Dictionary<string, object?> { ["query"] = "\"unterminated", ["parse_query_syntax"] = true }));
+        ExpectInvalid("context.where", Call(server, "context", new Dictionary<string, object?> { ["query"] = "alpha", ["where"] = new { kind = "nope" } }));
+    }
+
     private static void AssertSuccessPayload(McpServer server, string name, Dictionary<string, object?> args, Action<JsonElement> assertPayload)
     {
         JsonElement response = Call(server, name, args);
