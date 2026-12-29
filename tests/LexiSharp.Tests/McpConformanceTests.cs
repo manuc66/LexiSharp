@@ -1,5 +1,8 @@
 using System.Text;
 using System.Text.Json;
+using FsCheck;
+using FsCheck.Fluent;
+using FsCheck.Xunit;
 using LexiSharp.Cli;
 using LexiSharp.Core;
 using LexiSharp.Linguistics;
@@ -332,4 +335,44 @@ public sealed class McpConformanceTests
             try { Directory.Delete(root, recursive: true); } catch { /* best effort */ }
         }
     }
+
+    [Property(MaxTest = 50)]
+    public Property Search_Response_RespectsLimits_AndUsesKnownDocuments() =>
+        Prop.ForAll(
+            Arb.From(Gen.Elements("refresh", "token", "bread", "recipe", "database", "oauth", "missingterm")),
+            Arb.From(Gen.Choose(1, 10)),
+            Arb.From(Gen.Choose(1, 200)),
+            (query, topK, maxChars) =>
+            {
+                McpServer server = CreateServer();
+                JsonElement result = Call(server, "search", new Dictionary<string, object?>
+                {
+                    ["query"] = query,
+                    ["top_k"] = topK,
+                    ["max_chars"] = maxChars,
+                }).GetProperty("result");
+
+                if (result.GetProperty("isError").GetBoolean())
+                    return false;
+
+                JsonElement payload = result.GetProperty("structuredContent");
+                JsonElement results = payload.GetProperty("results");
+                int count = payload.GetProperty("count").GetInt32();
+                if (count != results.GetArrayLength() || count > topK)
+                    return false;
+
+                var knownIds = Corpus().Select(d => d.Id).ToHashSet(StringComparer.Ordinal);
+                foreach (JsonElement item in results.EnumerateArray())
+                {
+                    string? id = item.GetProperty("id").GetString();
+                    if (id is null || !knownIds.Contains(id))
+                        return false;
+
+                    string? snippet = item.GetProperty("snippet").GetString();
+                    if (snippet is null || snippet.Length > maxChars)
+                        return false;
+                }
+
+                return true;
+            });
 }
