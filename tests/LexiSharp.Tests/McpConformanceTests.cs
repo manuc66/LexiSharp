@@ -186,6 +186,14 @@ public sealed class McpConformanceTests
         JsonElement unknownFacetField = Call(server, "facets", new Dictionary<string, object?> { ["query"] = "refresh", ["fields"] = new[] { "nope" } });
         Assert.Equal(-32602, unknownFacetField.GetProperty("error").GetProperty("code").GetInt32());
         Assert.Contains("unknown facet field", unknownFacetField.GetProperty("error").GetProperty("message").GetString(), StringComparison.OrdinalIgnoreCase);
+
+        JsonElement unknownSortField = Call(server, "search", new Dictionary<string, object?> { ["query"] = "refresh", ["sort"] = new[] { new { field = "nope" } } });
+        Assert.Equal(-32602, unknownSortField.GetProperty("error").GetProperty("code").GetInt32());
+        Assert.Contains("unknown sort field", unknownSortField.GetProperty("error").GetProperty("message").GetString(), StringComparison.OrdinalIgnoreCase);
+
+        JsonElement unknownDistinctField = Call(server, "search", new Dictionary<string, object?> { ["query"] = "refresh", ["distinct"] = "nope" });
+        Assert.Equal(-32602, unknownDistinctField.GetProperty("error").GetProperty("code").GetInt32());
+        Assert.Contains("unknown distinct field", unknownDistinctField.GetProperty("error").GetProperty("message").GetString(), StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

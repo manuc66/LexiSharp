@@ -931,6 +931,7 @@ internal sealed class McpServer
         string? filterText = input.OptionalString("filter");
         string? searchAfter = input.OptionalString("search_after");
         string? distinct = input.OptionalString("distinct");
+        ValidateKnownFieldNames(sort, distinct);
 
         if (mode != "lexical"
             && (sort is not null || searchAfter is not null || distinct is not null
@@ -1657,6 +1658,34 @@ internal sealed class McpServer
 
     private static string FormatKnownFacetFields(IReadOnlyList<string> fields) =>
         fields.Count == 0 ? "(none)" : string.Join(", ", fields);
+
+    private void ValidateKnownFieldNames(IReadOnlyList<SortField>? sort, string? distinct)
+    {
+        if (sort is null && distinct is null)
+            return;
+
+        IReadOnlyList<string> knownFields = KnownFacetFieldNames();
+
+        if (distinct is not null && !knownFields.Contains(distinct, StringComparer.Ordinal))
+        {
+            throw new McpRpcException(
+                -32602,
+                $"Invalid params: unknown distinct field '{distinct}'. Known fields: {FormatKnownFacetFields(knownFields)}.");
+        }
+
+        if (sort is null)
+            return;
+
+        foreach (SortField field in sort)
+        {
+            if (!knownFields.Contains(field.Field, StringComparer.Ordinal))
+            {
+                throw new McpRpcException(
+                    -32602,
+                    $"Invalid params: unknown sort field '{field.Field}'. Known fields: {FormatKnownFacetFields(knownFields)}.");
+            }
+        }
+    }
 
     private static List<Dictionary<string, object?>> SerializeNumericBuckets(IReadOnlyList<NumericFacetBucket> buckets)
     {
