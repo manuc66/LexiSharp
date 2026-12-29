@@ -232,4 +232,86 @@ public sealed class McpConformanceTests
         using JsonDocument doc = JsonDocument.Parse(response);
         return doc.RootElement.Clone();
     }
+
+    [Fact]
+    public void RealProcess_StdioMcp_EndToEnd_OnSyntheticCorpus()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "lexisharp-mcp-e2e-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            File.WriteAllText(Path.Combine(root, "alpha.md"), "# Alpha\n\nrefresh token rotation guide\n");
+            File.WriteAllText(Path.Combine(root, "beta.txt"), "bread recipe starter flour\n");
+
+            string cliDll = Path.Combine(AppContext.BaseDirectory, "LexiSharp.Cli.dll");
+            Assert.True(File.Exists(cliDll), "CLI dll not found: " + cliDll);
+
+            using var process = new System.Diagnostics.Process();
+            process.StartInfo = new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "dotnet",
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+            };
+            process.StartInfo.ArgumentList.Add(cliDll);
+            process.StartInfo.ArgumentList.Add("mcp");
+            process.StartInfo.ArgumentList.Add(root);
+            process.StartInfo.ArgumentList.Add("--no-default-excludes");
+
+            Assert.True(process.Start());
+            var stderr = new StringBuilder();
+            process.ErrorDataReceived += (_, e) => { if (e.Data is not null) stderr.AppendLine(e.Data); };
+            process.BeginErrorReadLine();
+
+            JsonDocument Send(object message)
+            {
+                string line = JsonSerializer.Serialize(message);
+                process.StandardInput.WriteLine(line);
+                process.StandardInput.Flush();
+                string? response = process.StandardOutput.ReadLine();
+                Assert.False(string.IsNullOrWhiteSpace(response), "No MCP response. stderr: " + stderr);
+                return JsonDocument.Parse(response!);
+            }
+
+            using (JsonDocument init = Send(new { jsonrpc = "2.0", id = 1, method = "initialize", @params = new { protocolVersion = "2025-06-18" } }))
+            {
+                Assert.Equal("lexisharp", init.RootElement.GetProperty("result").GetProperty("serverInfo").GetProperty("name").GetString());
+            }
+
+            using (JsonDocument list = Send(new { jsonrpc = "2.0", id = 2, method = "tools/list" }))
+            {
+                Assert.Contains(list.RootElement.GetProperty("result").GetProperty("tools").EnumerateArray().Select(t => t.GetProperty("name").GetString()), n => n == "search");
+            }
+
+            using (JsonDocument search = Send(new { jsonrpc = "2.0", id = 3, method = "tools/call", @params = new { name = "search", arguments = new { query = "refresh token", top_k = 2 } } }))
+            {
+                JsonElement result = search.RootElement.GetProperty("result");
+                Assert.False(result.GetProperty("isError").GetBoolean());
+                Assert.True(result.GetProperty("structuredContent").GetProperty("count").GetInt32() >= 1);
+            }
+
+            using (JsonDocument unknownField = Send(new { jsonrpc = "2.0", id = 4, method = "tools/call", @params = new { name = "facet_values", arguments = new { query = "refresh", field = "nope" } } }))
+            {
+                Assert.Equal(-32602, unknownField.RootElement.GetProperty("error").GetProperty("code").GetInt32());
+            }
+
+            process.StandardInput.Close();
+            bool exited = process.WaitForExit(10000);
+            if (!exited)
+            {
+                process.Kill(entireProcessTree: true);
+                Assert.Fail("MCP process did not exit after stdin closed. stderr: " + stderr);
+            }
+
+            Assert.Equal(0, process.ExitCode);
+            // Diagnostics allowed on stderr, but no protocol frames.
+            Assert.DoesNotContain("\"jsonrpc\"", stderr.ToString());
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { /* best effort */ }
+        }
+    }
 }
