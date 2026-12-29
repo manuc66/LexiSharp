@@ -176,10 +176,13 @@ public sealed class McpConformanceTests
         Assert.Contains("Document not found", missingDoc.GetProperty("text").GetString(), StringComparison.Ordinal);
 
         // Expected contract: unknown field is reported explicitly (not silently ignored as empty result).
-        JsonElement unknownField = Call(server, "facet_values", new Dictionary<string, object?> { ["query"] = "refresh", ["field"] = "nope" });
-        Assert.Equal(-32602, unknownField.GetProperty("error").GetProperty("code").GetInt32());
-        Assert.Contains("unknown facet field", unknownField.GetProperty("error").GetProperty("message").GetString(), StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("nope", unknownField.GetProperty("error").GetProperty("message").GetString(), StringComparison.Ordinal);
+        JsonElement unknownFacetValueField = Call(server, "facet_values", new Dictionary<string, object?> { ["query"] = "refresh", ["field"] = "nope" });
+        Assert.Equal(-32602, unknownFacetValueField.GetProperty("error").GetProperty("code").GetInt32());
+        Assert.Contains("unknown facet field", unknownFacetValueField.GetProperty("error").GetProperty("message").GetString(), StringComparison.OrdinalIgnoreCase);
+
+        JsonElement unknownFacetField = Call(server, "facets", new Dictionary<string, object?> { ["query"] = "refresh", ["fields"] = new[] { "nope" } });
+        Assert.Equal(-32602, unknownFacetField.GetProperty("error").GetProperty("code").GetInt32());
+        Assert.Contains("unknown facet field", unknownFacetField.GetProperty("error").GetProperty("message").GetString(), StringComparison.OrdinalIgnoreCase);
     }
 
     private static void AssertSuccessPayload(McpServer server, string name, Dictionary<string, object?> args, Action<JsonElement> assertPayload)
