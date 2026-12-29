@@ -857,6 +857,11 @@ internal sealed class McpServer
             LogToolCall(name, arguments, started, isError: true, result: null, exception.Message);
             throw;
         }
+        catch (Exception exception) when (exception is ArgumentException or FormatException)
+        {
+            LogToolCall(name, arguments, started, isError: true, result: null, exception.Message);
+            throw new McpRpcException(-32602, "Invalid params: " + exception.Message);
+        }
         catch (Exception exception)
         {
             if (exception is not McpToolException)
