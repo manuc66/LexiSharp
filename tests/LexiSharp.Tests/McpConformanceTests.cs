@@ -194,6 +194,14 @@ public sealed class McpConformanceTests
         JsonElement unknownDistinctField = Call(server, "search", new Dictionary<string, object?> { ["query"] = "refresh", ["distinct"] = "nope" });
         Assert.Equal(-32602, unknownDistinctField.GetProperty("error").GetProperty("code").GetInt32());
         Assert.Contains("unknown distinct field", unknownDistinctField.GetProperty("error").GetProperty("message").GetString(), StringComparison.OrdinalIgnoreCase);
+
+        JsonElement unknownNumericFacetField = Call(server, "search", new Dictionary<string, object?>
+        {
+            ["query"] = "refresh",
+            ["numeric_facets"] = new[] { new { kind = "histogram", field = "nope", buckets = 3 } },
+        });
+        Assert.Equal(-32602, unknownNumericFacetField.GetProperty("error").GetProperty("code").GetInt32());
+        Assert.Contains("unknown numeric facet field", unknownNumericFacetField.GetProperty("error").GetProperty("message").GetString(), StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
