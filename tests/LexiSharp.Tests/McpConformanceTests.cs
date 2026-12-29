@@ -220,6 +220,7 @@ public sealed class McpConformanceTests
         ExpectInvalid("numeric_facets", Call(server, "search", new Dictionary<string, object?> { ["query"] = "alpha", ["numeric_facets"] = "bad" }));
         ExpectInvalid("parse_query_syntax", Call(server, "search", new Dictionary<string, object?> { ["query"] = "\"unterminated", ["parse_query_syntax"] = true }));
         ExpectInvalid("context.where", Call(server, "context", new Dictionary<string, object?> { ["query"] = "alpha", ["where"] = new { kind = "nope" } }));
+        ExpectInvalid("search_after_without_sort", Call(server, "search", new Dictionary<string, object?> { ["query"] = "alpha", ["search_after"] = "cursor" }));
     }
 
     private static void AssertSuccessPayload(McpServer server, string name, Dictionary<string, object?> args, Action<JsonElement> assertPayload)

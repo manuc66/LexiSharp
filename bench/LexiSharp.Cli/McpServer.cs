@@ -1753,6 +1753,13 @@ internal sealed class McpServer
     {
         try
         {
+            if (searchAfter is not null && (sort is null || sort.Count == 0))
+            {
+                throw new McpRpcException(
+                    -32602,
+                    "Invalid params: 'search_after' requires 'sort' with at least one field.");
+            }
+
             FilterExpression? filter = string.IsNullOrWhiteSpace(filterText)
                 ? null
                 : FilterString.Parse(filterText);
