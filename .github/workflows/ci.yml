@@ -333,7 +333,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: paradedb/paradedb:pg16@sha256:0cf32f28d852957549d95db28da7d8de9a5a73ccd52dedba5d8ad789cfc91f3e
+        image: paradedb/paradedb:pg16@sha256:8399d6d280bcaaaa31894704561fb8c1a02627478aed538c401038e841f4733d
         env:
           POSTGRES_PASSWORD: postgres  # NOSONAR:S2068 (local test container only; Sonar flags the dummy dev password)
           POSTGRES_DB: lexisharp
