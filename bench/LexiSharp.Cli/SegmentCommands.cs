@@ -217,15 +217,41 @@ public static class SegmentCommands
         return 2;
     }
 
-    private static int Build(
+    internal static int Build(
         string? corpusDir,
         string? storeDir,
         string analyzer,
         bool workspace,
         bool includeDocuments,
         IReadOnlyCollection<string> excludes,
-        bool noDefaultExcludes)
+        bool noDefaultExcludes,
+        TextWriter? output = null,
+        string? signatureCachePath = null,
+        bool skipIfExists = false)
     {
+        using (StoreLock.Acquire(storeDir ?? NestedStoreDirectory))
+        {
+            if (skipIfExists && File.Exists(ManifestPath(storeDir ?? NestedStoreDirectory)))
+                return 0;
+
+            return BuildCore(
+                corpusDir, storeDir, analyzer, workspace, includeDocuments,
+                excludes, noDefaultExcludes, output, signatureCachePath);
+        }
+    }
+
+    private static int BuildCore(
+        string? corpusDir,
+        string? storeDir,
+        string analyzer,
+        bool workspace,
+        bool includeDocuments,
+        IReadOnlyCollection<string> excludes,
+        bool noDefaultExcludes,
+        TextWriter? output,
+        string? signatureCachePath)
+    {
+        output ??= Console.Out;
         if (corpusDir is null)
         {
             Console.Error.WriteLine("build requires <corpus-dir>.");
@@ -241,13 +267,22 @@ public static class SegmentCommands
         Directory.CreateDirectory(storeDir);
 
         using var store = new SegmentedTextIndex(storeDir, tokenizer);
+        var previousIds = store.Documents.Select(document => document.Id).ToList();
         store.Index(documents);
         using var committed = store.Commit();
 
         WriteManifest(storeDir, analyzer, committed.Count, useWorkspace, includeDocuments);
+        AppendDelta(storeDir, previousIds, documents.Select(document => document.Id).ToList());
+        WriteSignatures(
+            signatureCachePath,
+            signatureCachePath is null
+                ? null
+                : Program.ResolveChangedFiles(
+                    corpusDir, excludes, !noDefaultExcludes, includeDocuments,
+                    new Dictionary<string, Program.FileSignature>(StringComparer.Ordinal)).Current);
 
-        Console.WriteLine($"Built {committed.Count.ToString("N0", CultureInfo.InvariantCulture)} documents from {corpusDir}");
-        Console.WriteLine($"Store:   {Path.GetFullPath(storeDir)} ({committed.SegmentCount} segment, analyzer {analyzer})");
+        output.WriteLine($"Built {committed.Count.ToString("N0", CultureInfo.InvariantCulture)} documents from {corpusDir}");
+        output.WriteLine($"Store:   {Path.GetFullPath(storeDir)} ({committed.SegmentCount} segment, analyzer {analyzer})");
         return 0;
     }
 
@@ -265,22 +300,26 @@ public static class SegmentCommands
             return 2;
         }
 
-        var tokenizer = ReadTokenizer(storeDir, out string analyzer);
-        StoreManifest manifest = ReadManifest(storeDir);
-        bool useDocuments = includeDocuments || manifest.IncludeDocuments;
-        bool useWorkspace = workspace || manifest.Workspace || useDocuments;
-        var documents = LoadStoreDocuments(corpusDir, useWorkspace, useDocuments, excludes, noDefaultExcludes);
+        using (StoreLock.Acquire(storeDir))
+        {
+            var tokenizer = ReadTokenizer(storeDir, out string analyzer);
+            StoreManifest manifest = ReadManifest(storeDir);
+            bool useDocuments = includeDocuments || manifest.IncludeDocuments;
+            bool useWorkspace = workspace || manifest.Workspace || useDocuments;
+            var documents = LoadStoreDocuments(corpusDir, useWorkspace, useDocuments, excludes, noDefaultExcludes);
 
-        using var store = new SegmentedTextIndex(storeDir, tokenizer);
+            using var store = new SegmentedTextIndex(storeDir, tokenizer);
 
-        foreach (var document in documents)
-            store.Add(document);
+            foreach (var document in documents)
+                store.Add(document);
 
-        using var committed = store.Commit();
-        WriteManifest(storeDir, analyzer, committed.Count, useWorkspace, useDocuments);
+            using var committed = store.Commit();
+            WriteManifest(storeDir, analyzer, committed.Count, useWorkspace, useDocuments);
+            AppendDelta(storeDir, [], documents.Select(document => document.Id).ToList());
 
-        Console.WriteLine($"Added {documents.Count.ToString("N0", CultureInfo.InvariantCulture)} documents; {committed.Count.ToString("N0", CultureInfo.InvariantCulture)} now in the store.");
-        return 0;
+            Console.WriteLine($"Added {documents.Count.ToString("N0", CultureInfo.InvariantCulture)} documents; {committed.Count.ToString("N0", CultureInfo.InvariantCulture)} now in the store.");
+            return 0;
+        }
     }
 
     private static int Remove(string? storeDir, string? documentId)
@@ -291,24 +330,28 @@ public static class SegmentCommands
             return 2;
         }
 
-        var tokenizer = ReadTokenizer(storeDir, out string analyzer);
-
-        using var store = new SegmentedTextIndex(storeDir, tokenizer);
-
-        if (!store.Remove(documentId))
+        using (StoreLock.Acquire(storeDir))
         {
-            Console.Error.WriteLine($"No document '{documentId}' in the store.");
-            return 1;
+            var tokenizer = ReadTokenizer(storeDir, out string analyzer);
+
+            using var store = new SegmentedTextIndex(storeDir, tokenizer);
+
+            if (!store.Remove(documentId))
+            {
+                Console.Error.WriteLine($"No document '{documentId}' in the store.");
+                return 1;
+            }
+
+            int tombstones = store.TombstoneCount;
+
+            using var committed = store.Commit();
+            StoreManifest manifest = ReadManifest(storeDir);
+            WriteManifest(storeDir, analyzer, committed.Count, manifest.Workspace, manifest.IncludeDocuments);
+            AppendDelta(storeDir, [documentId], []);
+
+            Console.WriteLine($"Removed '{documentId}'; {tombstones} tombstone(s) reclaimed, {committed.Count.ToString("N0", CultureInfo.InvariantCulture)} documents remain.");
+            return 0;
         }
-
-        int tombstones = store.TombstoneCount;
-
-        using var committed = store.Commit();
-        StoreManifest manifest = ReadManifest(storeDir);
-        WriteManifest(storeDir, analyzer, committed.Count, manifest.Workspace, manifest.IncludeDocuments);
-
-        Console.WriteLine($"Removed '{documentId}'; {tombstones} tombstone(s) reclaimed, {committed.Count.ToString("N0", CultureInfo.InvariantCulture)} documents remain.");
-        return 0;
     }
 
     private static int Commit(string? storeDir)
@@ -319,19 +362,22 @@ public static class SegmentCommands
             return 2;
         }
 
-        var tokenizer = ReadTokenizer(storeDir, out string analyzer);
+        using (StoreLock.Acquire(storeDir))
+        {
+            var tokenizer = ReadTokenizer(storeDir, out string analyzer);
 
-        using var store = new SegmentedTextIndex(storeDir, tokenizer);
+            using var store = new SegmentedTextIndex(storeDir, tokenizer);
 
-        int before = store.Count;
-        int segments = store.SegmentCount;
+            int before = store.Count;
+            int segments = store.SegmentCount;
 
-        using var committed = store.Commit();
-        StoreManifest manifest = ReadManifest(storeDir);
-        WriteManifest(storeDir, analyzer, committed.Count, manifest.Workspace, manifest.IncludeDocuments);
+            using var committed = store.Commit();
+            StoreManifest manifest = ReadManifest(storeDir);
+            WriteManifest(storeDir, analyzer, committed.Count, manifest.Workspace, manifest.IncludeDocuments);
 
-        Console.WriteLine($"Committed {before.ToString("N0", CultureInfo.InvariantCulture)} documents from {segments} segment(s) to {committed.Count.ToString("N0", CultureInfo.InvariantCulture)} in {committed.SegmentCount} segment on disk.");
-        return 0;
+            Console.WriteLine($"Committed {before.ToString("N0", CultureInfo.InvariantCulture)} documents from {segments} segment(s) to {committed.Count.ToString("N0", CultureInfo.InvariantCulture)} in {committed.SegmentCount} segment on disk.");
+            return 0;
+        }
     }
 
     private static int Search(string? storeDir, string? query, int topK, string? jsonPath, double testBoost = 1.0)
@@ -535,14 +581,16 @@ public static class SegmentCommands
         bool workspace,
         bool includeDocuments,
         IReadOnlyCollection<string> excludes,
-        bool noDefaultExcludes) =>
+        bool noDefaultExcludes,
+        Func<string, bool>? includeFile = null) =>
         workspace || includeDocuments
             ? Program.LoadWorkspaceCorpus(
                 corpusDir,
                 excludes,
                 !noDefaultExcludes,
                 chunkDocuments: true,
-                includeDocuments: includeDocuments)
+                includeDocuments: includeDocuments,
+                includeFile: includeFile)
             : Program.LoadCorpus(corpusDir);
 
     private static int SyncCommand(
@@ -570,56 +618,92 @@ public static class SegmentCommands
         IReadOnlyCollection<string> excludes,
         bool noDefaultExcludes,
         bool commit = false,
-        bool includeDocuments = false)
+        bool includeDocuments = false,
+        Action<IReadOnlyList<string>, IReadOnlyList<SearchDocument>>? onDiff = null,
+        TextWriter? output = null,
+        string? signatureCachePath = null,
+        bool verifyHashes = false)
     {
+        using (StoreLock.Acquire(storeDir))
+            return SyncCore(
+                storeDir, corpusDir, workspace, excludes, noDefaultExcludes,
+                commit, includeDocuments, onDiff, output, signatureCachePath, verifyHashes);
+    }
+
+    private static int SyncCore(
+        string storeDir,
+        string corpusDir,
+        bool workspace,
+        IReadOnlyCollection<string> excludes,
+        bool noDefaultExcludes,
+        bool commit,
+        bool includeDocuments,
+        Action<IReadOnlyList<string>, IReadOnlyList<SearchDocument>>? onDiff,
+        TextWriter? output,
+        string? signatureCachePath,
+        bool verifyHashes)
+    {
+        output ??= Console.Out;
         var tokenizer = ReadTokenizer(storeDir, out string analyzer);
         StoreManifest manifest = ReadManifest(storeDir);
         bool useDocuments = includeDocuments || manifest.IncludeDocuments;
         bool useWorkspace = workspace || manifest.Workspace || useDocuments;
-        IReadOnlyList<SearchDocument> documents = LoadStoreDocuments(corpusDir, useWorkspace, useDocuments, excludes, noDefaultExcludes);
+
+        Dictionary<string, Program.FileSignature> cachedSignatures = ReadSignatures(signatureCachePath);
+        Program.FileScanDelta? scan = null;
+        Func<string, bool>? includeFile = null;
+        HashSet<string>? reloadPaths = null;
+
+        if (signatureCachePath is not null)
+        {
+            scan = Program.ResolveChangedFiles(
+                corpusDir,
+                excludes,
+                !noDefaultExcludes,
+                useDocuments,
+                cachedSignatures,
+                verifyHashes: verifyHashes);
+            var changed = scan.ChangedPaths;
+            includeFile = path => changed.Contains(path);
+            reloadPaths = new HashSet<string>(
+                scan.ChangedRelativeIds.Concat(scan.RemovedRelativeIds), StringComparer.Ordinal);
+        }
+
+        IReadOnlyList<SearchDocument> documents = includeFile is not null && scan!.ChangedPaths.Count == 0
+            ? Array.Empty<SearchDocument>()
+            : LoadStoreDocuments(
+                corpusDir, useWorkspace, useDocuments, excludes, noDefaultExcludes, includeFile);
 
         using var store = new SegmentedTextIndex(storeDir, tokenizer);
-        var existing = new Dictionary<string, string>(StringComparer.Ordinal);
+        var existing = new Dictionary<string, SearchDocument>(StringComparer.Ordinal);
 
         foreach (SearchDocument document in store.Documents)
-            existing[document.Id] = document.Text;
+            existing[document.Id] = document;
 
-        var next = new Dictionary<string, SearchDocument>(StringComparer.Ordinal);
+        IReadOnlyDictionary<string, SearchDocument> next = SegmentDiff.MergeNext(
+            existing.Values, reloadPaths, documents);
+        SegmentDiffResult diff = SegmentDiff.ComputeDiff(existing, next);
+        List<string> removedIds = diff.RemovedIds;
+        List<SearchDocument> upsertedDocuments = diff.UpsertedDocuments;
+        int added = diff.Added;
+        int updated = diff.Updated;
+        int unchanged = diff.Unchanged;
 
-        foreach (SearchDocument document in documents)
-            next[document.Id] = document;
+        // Apply to the live server before committing anything on disk. ApplyChanges is
+        // idempotent, so a failure here leaves the store untouched and the next sync retries;
+        // a later store failure is absorbed by the same idempotent diff on the next sync.
+        onDiff?.Invoke(removedIds, upsertedDocuments);
 
-        int removed = 0;
-        foreach (string id in existing.Keys)
-        {
-            if (!next.ContainsKey(id) && store.Remove(id))
-                removed++;
-        }
+        foreach (string id in removedIds)
+            store.Remove(id);
 
-        int added = 0;
-        int updated = 0;
-        int unchanged = 0;
+        foreach (SearchDocument document in upsertedDocuments)
+            store.Add(document);
 
-        foreach ((string id, SearchDocument document) in next)
-        {
-            if (!existing.TryGetValue(id, out string? oldText))
-            {
-                store.Add(document);
-                added++;
-            }
-            else if (!string.Equals(oldText, document.Text, StringComparison.Ordinal))
-            {
-                store.Add(document);
-                updated++;
-            }
-            else
-            {
-                unchanged++;
-            }
-        }
-
+        int changes = added + updated + removedIds.Count;
         int count;
-        if (commit)
+
+        if (changes > 0 && commit)
         {
             using SegmentedTextIndex committed = store.Commit();
             count = committed.Count;
@@ -629,15 +713,129 @@ public static class SegmentCommands
             count = store.Count;
         }
 
-        WriteManifest(storeDir, analyzer, count, useWorkspace, useDocuments);
+        if (changes > 0)
+        {
+            WriteManifest(storeDir, analyzer, count, useWorkspace, useDocuments);
+            AppendDelta(storeDir, removedIds, upsertedDocuments.Select(document => document.Id).ToList());
+        }
 
-        Console.WriteLine(
-            $"Synced {corpusDir}: {added.ToString("N0", CultureInfo.InvariantCulture)} added, "
+        if (changes > 0 || (signatureCachePath is not null && !File.Exists(signatureCachePath)))
+            WriteSignatures(signatureCachePath, scan?.Current);
+
+        if (changes > 0)
+            output.WriteLine(
+                $"Synced {corpusDir}: {added.ToString("N0", CultureInfo.InvariantCulture)} added, "
             + $"{updated.ToString("N0", CultureInfo.InvariantCulture)} updated, "
-            + $"{removed.ToString("N0", CultureInfo.InvariantCulture)} removed, "
+            + $"{removedIds.Count.ToString("N0", CultureInfo.InvariantCulture)} removed, "
             + $"{unchanged.ToString("N0", CultureInfo.InvariantCulture)} unchanged; "
             + $"{count.ToString("N0", CultureInfo.InvariantCulture)} document(s) in the store.");
         return 0;
+    }
+
+    private const int DeltaWindow = 32;
+
+    /// <summary>Appends this sync's changed ids as a new version in the store's delta log.</summary>
+    internal static void AppendDelta(string storeDir, IReadOnlyList<string> removed, IReadOnlyList<string> upserted)
+    {
+        string path = Path.Combine(storeDir, "delta.json");
+        StoreDeltaLog log = ReadDeltaLog(path) ?? new StoreDeltaLog(0, []);
+        long nextVersion = log.LastVersion + 1;
+        log = log with { LastVersion = nextVersion };
+        log.Entries.Add(new StoreDeltaEntry(nextVersion, removed.ToList(), upserted.ToList()));
+
+        if (log.Entries.Count > DeltaWindow)
+            log.Entries.RemoveRange(0, log.Entries.Count - DeltaWindow);
+
+        File.WriteAllText(path, JsonSerializer.Serialize(log));
+    }
+
+    /// <summary>
+    /// Reads all delta entries newer than <paramref name="sinceVersion"/> merged into one change.
+    /// Returns false when the log is absent or the requested versions have been pruned.
+    /// </summary>
+    internal static bool TryReadDeltasSince(
+        string storeDir,
+        long sinceVersion,
+        out List<string> removed,
+        out List<string> upserted,
+        out long version)
+    {
+        removed = [];
+        upserted = [];
+        version = sinceVersion;
+
+        StoreDeltaLog? log = ReadDeltaLog(Path.Combine(storeDir, "delta.json"));
+
+        if (log is null || sinceVersion >= log.LastVersion)
+            return false;
+
+        List<StoreDeltaEntry> relevant = log.Entries.Where(entry => entry.Version > sinceVersion).ToList();
+
+        if (relevant.Count == 0 || relevant[0].Version > sinceVersion + 1)
+            return false;
+
+        // Apply versions in order: a later removal must win over an earlier upsert.
+        var state = new Dictionary<string, bool>(StringComparer.Ordinal);
+
+        foreach (StoreDeltaEntry entry in relevant.OrderBy(item => item.Version))
+        {
+            foreach (string id in entry.Removed)
+                state[id] = false;
+
+            foreach (string id in entry.Upserted)
+                state[id] = true;
+        }
+
+        removed = state.Where(item => !item.Value).Select(item => item.Key).ToList();
+        upserted = state.Where(item => item.Value).Select(item => item.Key).ToList();
+        version = log.LastVersion;
+        return true;
+    }
+
+    internal static long CurrentDeltaVersion(string storeDir) =>
+        ReadDeltaLog(Path.Combine(storeDir, "delta.json"))?.LastVersion ?? 0;
+
+    private static StoreDeltaLog? ReadDeltaLog(string path)
+    {
+        if (!File.Exists(path))
+            return null;
+
+        try
+        {
+            return JsonSerializer.Deserialize<StoreDeltaLog>(File.ReadAllText(path));
+        }
+        catch (Exception exception) when (exception is IOException or JsonException)
+        {
+            return null;
+        }
+    }
+
+    internal sealed record StoreDeltaEntry(long Version, List<string> Removed, List<string> Upserted);
+    internal sealed record StoreDeltaLog(long LastVersion, List<StoreDeltaEntry> Entries);
+
+    private static Dictionary<string, Program.FileSignature> ReadSignatures(string? path)
+    {
+        if (path is null || !File.Exists(path))
+            return new Dictionary<string, Program.FileSignature>(StringComparer.Ordinal);
+
+        try
+        {
+            return JsonSerializer.Deserialize<Dictionary<string, Program.FileSignature>>(File.ReadAllText(path))
+                ?? new Dictionary<string, Program.FileSignature>(StringComparer.Ordinal);
+        }
+        catch (Exception exception) when (exception is IOException or JsonException)
+        {
+            // A truncated or unreadable cache just triggers one full rescan.
+            return new Dictionary<string, Program.FileSignature>(StringComparer.Ordinal);
+        }
+    }
+
+    private static void WriteSignatures(string? path, IReadOnlyDictionary<string, Program.FileSignature>? current)
+    {
+        if (path is null || current is null)
+            return;
+
+        File.WriteAllText(path, JsonSerializer.Serialize(current));
     }
 
     private static int WatchCommand(

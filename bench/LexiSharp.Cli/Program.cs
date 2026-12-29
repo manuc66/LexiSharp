@@ -33,7 +33,7 @@ public static class Program
         + "  with --model). Without --model only 'lexical' is available.\n";
 
     private const string McpUsage =
-        "Usage: lexisharp mcp [<dir>] [--model <dir>] [--analyzer default|english] [--top-k <n>] [--exclude <dir>]... [--no-default-excludes] [--documents]\n"
+        "Usage: lexisharp mcp [<dir>] [--model <dir>] [--analyzer default|english] [--top-k <n>] [--exclude <dir>]... [--no-default-excludes] [--documents] [--watch]\n"
         + "  Serve the corpus in <dir> over the Model Context Protocol on stdin/stdout (JSON-RPC 2.0,\n"
         + "  one message per line). <dir> indexes markdown, text and common source files, skipping\n"
         + "  build/dependency directories and chunking documents for cited context. Defaults to '.'.\n"
@@ -44,6 +44,8 @@ public static class Program
         + "  --no-default-excludes  Do not apply the default skip list; only --exclude entries apply.\n"
         + "  --log <path>         Append one JSON line per tool call (tool, args, duration, count, error).\n"
         + "  --test-boost <factor>  Multiply scores of documents with is_test=true (workspace default 0.75; 1.0 = off).\n"
+        + "  --watch            Reload the index when the corpus folder or a persistent store changes.\n"
+        + "                     Use 'lexisharp segment watch <store> --corpus <dir>' to keep a store current.\n"
         + "  --model loads a Model2Vec checkpoint\n"
         + "  directory and adds a semantic lane to search plus the 'similar' tool; without it the\n"
         + "  server is lexical only. --top-k sets the default result count (1-100, default 10).\n"
@@ -1110,6 +1112,56 @@ public static class Program
         }
     }
 
+    internal static McpServer CreateServer(
+        IReadOnlyList<SearchDocument> documents,
+        Tokenizer tokenizer,
+        string analyzerName,
+        LexiSharp.StaticEmbeddings.StaticEmbeddingModel? model,
+        int topK,
+        TextWriter? requestLog,
+        double testBoost,
+        IReadOnlyList<SearchDocument>? passages,
+        VectorIndexSnapshot? vectorSnapshot = null,
+        long cachedVectorVersion = 0,
+        long currentStoreVersion = 0)
+    {
+        var server = new McpServer(
+            documents,
+            tokenizer,
+            analyzerName,
+            model,
+            topK,
+            requestLog,
+            testBoost,
+            passages,
+            new Bm25PlusScorer(),
+            deferDenseIndexing: vectorSnapshot is not null && cachedVectorVersion >= currentStoreVersion);
+
+        if (vectorSnapshot is not null && cachedVectorVersion >= currentStoreVersion)
+        {
+            try
+            {
+                server.ImportVectorSnapshot(vectorSnapshot);
+
+                if (model is not null
+                    && (server.ExportVectorSnapshot()?.Entries.Count ?? 0) < documents.Count)
+                    server.IndexDenseCorpus();
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or ArgumentException)
+            {
+                // A different embedding model or preprocessing: embed the corpus instead.
+                Console.Error.WriteLine($"lexisharp mcp: vector cache ignored ({exception.Message})");
+                server.IndexDenseCorpus();
+            }
+        }
+        string lane = model is null
+            ? $"workspace lexical BM25+ (test boost {testBoost.ToString("0.##", CultureInfo.InvariantCulture)})"
+            : $"semantic model {model.Name} ({model.EmbeddingSignature![..12]})";
+        Console.Error.WriteLine(
+            $"lexisharp mcp: {documents.Count} document(s), analyzer {analyzerName}, {lane}");
+        return server;
+    }
+
     private static int RunMcp(string[] args)
     {
         string? target = null;
@@ -1121,11 +1173,15 @@ public static class Program
         var excludes = new List<string>();
         bool noDefaultExcludes = false;
         bool includeDocuments = false;
+        bool watch = false;
 
         for (int i = 0; i < args.Length; i++)
         {
             switch (args[i])
             {
+                case "--watch":
+                    watch = true;
+                    break;
                 case "--model" when i + 1 < args.Length:
                     modelDir = args[++i];
                     break;
@@ -1183,47 +1239,6 @@ public static class Program
 
         try
         {
-            Tokenizer tokenizer;
-            IReadOnlyList<SearchDocument> documents;
-            IReadOnlyList<SearchDocument>? passages = null;
-
-            if (SegmentCommands.TryReadStore(target, out Tokenizer storeTokenizer, out string storeAnalyzer, out IReadOnlyList<SearchDocument> storeDocuments))
-            {
-                if (analyzer is not null)
-                {
-                    Console.Error.WriteLine(
-                        "--analyzer is not accepted when the target holds a store: the store records the "
-                        + "analyzer it was built with.");
-                    return 2;
-                }
-
-                if (includeDocuments)
-                {
-                    Console.Error.WriteLine(
-                        "--documents is not accepted when the target holds a store: rebuild the store with "
-                        + "'lexisharp segment build --documents'.");
-                    return 2;
-                }
-
-                tokenizer = storeTokenizer;
-                analyzerName = storeAnalyzer;
-
-                if (storeDocuments.Any(IsChunkDocument))
-                {
-                    passages = storeDocuments;
-                    documents = CollapseChunksToFiles(storeDocuments);
-                }
-                else
-                {
-                    documents = storeDocuments;
-                }
-            }
-            else
-            {
-                tokenizer = ResolveTokenizer(analyzerName);
-                (documents, passages) = LoadWorkspaceCorpusDual(target, excludes, !noDefaultExcludes, includeDocuments);
-            }
-
             LexiSharp.StaticEmbeddings.StaticEmbeddingModel? model = null;
 
             if (modelDir is not null)
@@ -1238,22 +1253,161 @@ public static class Program
                 {
                     AutoFlush = true,
                 };
-            var server = new McpServer(
-                documents,
-                tokenizer,
-                analyzerName,
-                model,
-                topK,
-                requestLog,
-                testBoost,
-                passages,
-                new Bm25PlusScorer());
-            string lane = model is null
-                ? $"workspace lexical BM25+ (test boost {testBoost.ToString("0.##", CultureInfo.InvariantCulture)})"
-                : $"semantic model {model.Name} ({model.EmbeddingSignature![..12]})";
-            Console.Error.WriteLine(
-                $"lexisharp mcp: {documents.Count} document(s), analyzer {analyzerName}, {lane}");
-            server.Run(Console.OpenStandardInput(), Console.OpenStandardOutput());
+
+            bool preExistingStore = SegmentCommands.TryResolveStore(target, out string resolvedStore);
+            bool autoStore = false;
+            string storeDirForCache = preExistingStore
+                ? resolvedStore
+                : Path.Combine(Path.GetFullPath(target), SegmentCommands.NestedStoreDirectory);
+            string? vectorCachePath = model is null || !watch
+                ? null
+                : Path.Combine(storeDirForCache, "embeddings.bin");
+            long cachedVectorVersion = 0;
+            VectorIndexSnapshot? vectorSnapshot = vectorCachePath is null
+                ? null
+                : VectorSnapshotFile.TryLoad(vectorCachePath, out cachedVectorVersion);
+            long currentStoreVersion = vectorCachePath is null
+                ? 0
+                : SegmentCommands.CurrentDeltaVersion(storeDirForCache);
+            Action? saveVectors = null;
+
+            // Builds the initial server; later changes are applied incrementally to it.
+            McpServer? BuildServer()
+            {
+                if (SegmentCommands.TryReadStore(target, out Tokenizer storeTokenizer, out string storeAnalyzer, out IReadOnlyList<SearchDocument> storeDocuments))
+                {
+                    if (!autoStore)
+                    {
+                        if (analyzer is not null)
+                        {
+                            Console.Error.WriteLine(
+                                "--analyzer is not accepted when the target holds a store: the store records the "
+                                + "analyzer it was built with.");
+                            return null;
+                        }
+
+                        if (includeDocuments)
+                        {
+                            Console.Error.WriteLine(
+                                "--documents is not accepted when the target holds a store: rebuild the store with "
+                                + "'lexisharp segment build --documents'.");
+                            return null;
+                        }
+                    }
+
+                    IReadOnlyList<SearchDocument>? storePassages;
+                    IReadOnlyList<SearchDocument> storeFiles;
+
+                    if (storeDocuments.Any(IsChunkDocument))
+                    {
+                        storePassages = storeDocuments;
+                        storeFiles = CollapseChunksToFiles(storeDocuments);
+                    }
+                    else
+                    {
+                        storePassages = null;
+                        storeFiles = storeDocuments;
+                    }
+
+                    return CreateServer(
+                        storeFiles,
+                        storeTokenizer,
+                        storeAnalyzer,
+                        model,
+                        topK,
+                        requestLog,
+                        testBoost,
+                        storePassages,
+                        vectorSnapshot,
+                        cachedVectorVersion,
+                        currentStoreVersion);
+                }
+
+                Tokenizer tokenizer = ResolveTokenizer(analyzerName);
+                (IReadOnlyList<SearchDocument> documents, IReadOnlyList<SearchDocument>? passages) =
+                    LoadWorkspaceCorpusDual(target, excludes, !noDefaultExcludes, includeDocuments);
+
+                return CreateServer(
+                    documents,
+                    tokenizer,
+                    analyzerName,
+                    model,
+                    topK,
+                    requestLog,
+                    testBoost,
+                    passages,
+                    vectorSnapshot,
+                    cachedVectorVersion,
+                    currentStoreVersion);
+            }
+
+            if (watch && !preExistingStore)
+            {
+                // A watched folder keeps a persistent segment store in its .lexisharp directory
+                // so later changes are diffed against stored document texts rather than rebuilt.
+                autoStore = true;
+                SegmentCommands.Build(
+                    target,
+                    Path.Combine(Path.GetFullPath(target), SegmentCommands.NestedStoreDirectory),
+                    analyzerName,
+                    workspace: true,
+                    includeDocuments,
+                    excludes,
+                    !noDefaultExcludes,
+                    Console.Error,
+                    Path.Combine(Path.GetFullPath(target), SegmentCommands.NestedStoreDirectory, "files.json"),
+                    skipIfExists: true);
+            }
+
+            McpServer current = BuildServer() ?? throw new ArgumentException("Invalid MCP options.");
+
+            if (vectorCachePath is not null)
+            {
+                saveVectors = () =>
+                {
+                    try
+                    {
+                        VectorIndexSnapshot? snapshot = current.ExportVectorSnapshot();
+
+                        if (snapshot is not null)
+                            VectorSnapshotFile.Save(
+                                vectorCachePath,
+                                snapshot,
+                                SegmentCommands.CurrentDeltaVersion(storeDirForCache));
+                    }
+                    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                    {
+                        Console.Error.WriteLine($"lexisharp mcp: vector cache save failed: {exception.Message}");
+                    }
+                };
+            }
+
+            if (watch)
+            {
+                string watchPath = preExistingStore ? resolvedStore : Path.GetFullPath(target);
+                McpCorpusReloader reloader = preExistingStore
+                    ? McpCorpusReloader.ForStore(resolvedStore, current, saveVectors)
+                    : McpCorpusReloader.ForDirectory(
+                        Path.GetFullPath(target),
+                        storeDirForCache,
+                        current,
+                        excludes,
+                        !noDefaultExcludes,
+                        includeDocuments,
+                        saveVectors);
+
+                using (reloader)
+                {
+                    Console.Error.WriteLine(
+                        $"lexisharp mcp: watching {watchPath} for changes");
+                    current.Run(Console.OpenStandardInput(), Console.OpenStandardOutput());
+                }
+            }
+            else
+            {
+                current.Run(Console.OpenStandardInput(), Console.OpenStandardOutput());
+            }
+
             return 0;
         }
         catch (Exception exception) when (
@@ -1460,10 +1614,11 @@ public static class Program
         IReadOnlyCollection<string>? extraExcludedDirectories = null,
         bool useDefaultExcludes = true,
         bool chunkDocuments = true,
-        bool includeDocuments = false)
+        bool includeDocuments = false,
+        Func<string, bool>? includeFile = null)
     {
         (IReadOnlyList<LoadedDocument> markdown, IReadOnlyList<LoadedDocument> code, IReadOnlyList<SearchDocument> documentChunks) =
-            LoadWorkspaceSources(corpusDir, extraExcludedDirectories, useDefaultExcludes, includeDocuments);
+            LoadWorkspaceSources(corpusDir, extraExcludedDirectories, useDefaultExcludes, includeDocuments, includeFile);
         IReadOnlyList<SearchDocument> documents = WithDocumentMetadata(documentChunks);
 
         if (chunkDocuments)
@@ -1513,11 +1668,121 @@ public static class Program
         return (allFiles, allPassages);
     }
 
+    /// <summary>
+    /// File mtime, length and optional content hash. The hash is only computed during a periodic
+    /// full verification, to catch same-length writes inside one filesystem timestamp tick.
+    /// </summary>
+    internal sealed record FileSignature
+    {
+        public long Ticks { get; init; }
+        public long Length { get; init; }
+        public string? Hash { get; init; }
+    }
+
+    /// <summary>Result of comparing current file signatures with the last incremental sync.</summary>
+    internal sealed record FileScanDelta(
+        HashSet<string> ChangedPaths,
+        HashSet<string> ChangedRelativeIds,
+        HashSet<string> RemovedRelativeIds,
+        Dictionary<string, FileSignature> Current);
+
+    /// <summary>
+    /// Compares file signatures against the last incremental sync without reading any file bytes,
+    /// returning the paths whose contents must be reloaded and the relative ids that disappeared.
+    /// </summary>
+    internal static FileScanDelta ResolveChangedFiles(
+        string corpusDir,
+        IReadOnlyCollection<string> excludedDirectories,
+        bool useDefaultExcludes,
+        bool includeDocuments,
+        IReadOnlyDictionary<string, FileSignature> cached,
+        bool verifyHashes = false)
+    {
+        string root = Path.GetFullPath(corpusDir);
+        var excluded = new List<string>();
+
+        if (useDefaultExcludes)
+            excluded.AddRange(DefaultWorkspaceExcludedDirectories);
+
+        excluded.AddRange(excludedDirectories);
+
+        IReadOnlyList<string> patterns = LoadWorkspaceIgnorePatterns(root);
+        var extensions = new List<string>(new MarkdownLoadOptions().Extensions);
+        extensions.AddRange(WorkspaceExtensions);
+
+        if (includeDocuments)
+            extensions.AddRange(CliDocumentExtensions);
+
+        var changedPaths = new HashSet<string>(StringComparer.Ordinal);
+        var changedRelativeIds = new HashSet<string>(StringComparer.Ordinal);
+        var current = new Dictionary<string, FileSignature>(StringComparer.Ordinal);
+
+        foreach (string file in FileSystemScan.Enumerate(root, extensions, recursive: true, excluded, patterns))
+        {
+            string relative = FileSystemScan.RelativeId(root, file);
+            var info = new FileInfo(file);
+            cached.TryGetValue(relative, out FileSignature? cachedSignature);
+            var signature = new FileSignature
+            {
+                Ticks = info.LastWriteTimeUtc.Ticks,
+                Length = info.Length,
+                Hash = verifyHashes
+                    ? ComputeFileHash(file)
+                    : cachedSignature?.Hash,
+            };
+            current[relative] = signature;
+
+            bool changed = cachedSignature is null
+                || cachedSignature.Ticks != signature.Ticks
+                || cachedSignature.Length != signature.Length
+                || (verifyHashes && cachedSignature.Hash is not null
+                    && !string.Equals(cachedSignature.Hash, signature.Hash, StringComparison.Ordinal));
+
+            if (changed)
+            {
+                changedPaths.Add(file);
+                changedRelativeIds.Add(relative);
+            }
+        }
+
+        var removed = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (string relative in cached.Keys)
+            if (!current.ContainsKey(relative))
+                removed.Add(relative);
+
+        return new FileScanDelta(changedPaths, changedRelativeIds, removed, current);
+    }
+
+    /// <summary>Fast FNV-1a 64-bit content fingerprint over a file's bytes.</summary>
+    private static string ComputeFileHash(string path)
+    {
+        const ulong offsetBasis = 14695981039346656037UL;
+        const ulong prime = 1099511628211UL;
+        ulong hash = offsetBasis;
+        var buffer = new byte[8192];
+
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        int read;
+
+        while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            for (int i = 0; i < read; i++)
+            {
+                hash ^= buffer[i];
+                hash *= prime;
+            }
+        }
+
+        return hash.ToString("x16", System.Globalization.CultureInfo.InvariantCulture);
+    }
+
     private static (IReadOnlyList<LoadedDocument> Markdown, IReadOnlyList<LoadedDocument> Code, IReadOnlyList<SearchDocument> DocumentChunks) LoadWorkspaceSources(
         string corpusDir,
         IReadOnlyCollection<string>? extraExcludedDirectories,
         bool useDefaultExcludes,
-        bool includeDocuments)
+        bool includeDocuments,
+        Func<string, bool>? includeFile = null)
     {
         LexiSharp.PathSafety.ThrowIfUnsafe(corpusDir, nameof(corpusDir));
 
@@ -1543,6 +1808,7 @@ public static class Program
                 TextFieldNames = ["title"],
                 ExcludedDirectories = excluded,
                 ExcludedPatterns = patterns,
+                IncludeFile = includeFile,
             });
         IReadOnlyList<LoadedDocument> code = TextFileLoader.ScanDirectory(
             root,
@@ -1551,9 +1817,10 @@ public static class Program
                 Extensions = WorkspaceExtensions,
                 ExcludedDirectories = excluded,
                 ExcludedPatterns = patterns,
+                IncludeFile = includeFile,
             });
         IReadOnlyList<SearchDocument> documentChunks = includeDocuments
-            ? LoadDocumentChunks(root, excluded, patterns)
+            ? LoadDocumentChunks(root, excluded, patterns, includeFile)
             : Array.Empty<SearchDocument>();
 
         if (markdown.Count == 0 && code.Count == 0 && documentChunks.Count == 0)
@@ -1568,7 +1835,8 @@ public static class Program
     private static IReadOnlyList<SearchDocument> LoadDocumentChunks(
         string root,
         IReadOnlyCollection<string> excludedDirectories,
-        IReadOnlyCollection<string> excludedPatterns)
+        IReadOnlyCollection<string> excludedPatterns,
+        Func<string, bool>? includeFile = null)
     {
         DocumentLoadResult result = DocumentLoader.LoadDirectory(
             root,
@@ -1577,6 +1845,7 @@ public static class Program
                 Extensions = CliDocumentExtensions,
                 ExcludedDirectories = excludedDirectories,
                 ExcludedPatterns = excludedPatterns,
+                IncludeFile = includeFile,
             });
 
         foreach (DocumentReadFailure failure in result.Failures)
@@ -1761,7 +2030,7 @@ public static class Program
     /// patterns. Nested <c>.gitignore</c> files are not read yet; the root files cover the common
     /// build-output and local-file exclusions.
     /// </summary>
-    private static bool IsChunkDocument(SearchDocument document) =>
+    internal static bool IsChunkDocument(SearchDocument document) =>
         document.Fields is { } fields && fields.ContainsKey(TextChunk.ChunkIndexField);
 
     /// <summary>
@@ -1769,7 +2038,7 @@ public static class Program
     /// workspace store): orders chunks by source offset, concatenates their verbatim text and keeps
     /// the shared path/language/is_test metadata.
     /// </summary>
-    private static IReadOnlyList<SearchDocument> CollapseChunksToFiles(IReadOnlyList<SearchDocument> chunks)
+    internal static IReadOnlyList<SearchDocument> CollapseChunksToFiles(IReadOnlyList<SearchDocument> chunks)
     {
         var files = new List<SearchDocument>();
         var groups = new Dictionary<string, List<SearchDocument>>(StringComparer.Ordinal);
@@ -1792,39 +2061,43 @@ public static class Program
         }
 
         foreach ((string source, List<SearchDocument> sourceChunks) in groups)
-        {
-            sourceChunks.Sort((left, right) =>
-            {
-                int leftStart = ChunkStart(left);
-                int rightStart = ChunkStart(right);
-                int byStart = leftStart.CompareTo(rightStart);
-                return byStart != 0 ? byStart : string.CompareOrdinal(left.Id, right.Id);
-            });
-
-            var text = new StringBuilder();
-            foreach (SearchDocument chunk in sourceChunks)
-                text.Append(chunk.Text);
-
-            IReadOnlyDictionary<string, string>? sourceFields = sourceChunks[0].Fields;
-            var fields = sourceFields is null
-                ? new Dictionary<string, string>(StringComparer.Ordinal)
-                : new Dictionary<string, string>(sourceFields, StringComparer.Ordinal);
-            fields.Remove(TextChunk.ChunkIndexField);
-            fields.Remove(TextChunk.ChunkStartField);
-            fields.Remove(TextChunk.ChunkLengthField);
-            fields.Remove("page");
-            fields.Remove("sheet");
-            fields.Remove("range");
-            fields.Remove("slide");
-            fields.Remove("heading");
-            fields["path"] = source;
-            fields["line_start"] = "1";
-            fields["line_end"] = LineNumberAt(text.ToString(), Math.Max(0, text.Length - 1)).ToString(CultureInfo.InvariantCulture);
-
-            files.Add(new SearchDocument(source, text.ToString(), fields, sourceChunks[0].Category, sourceChunks[0].TextFields));
-        }
+            files.Add(CollapseChunkGroup(source, sourceChunks));
 
         return files;
+    }
+
+    /// <summary>Reconstructs one file-level document from the chunks of a single source, ordered by offset.</summary>
+    internal static SearchDocument CollapseChunkGroup(string source, List<SearchDocument> sourceChunks)
+    {
+        sourceChunks.Sort((left, right) =>
+        {
+            int leftStart = ChunkStart(left);
+            int rightStart = ChunkStart(right);
+            int byStart = leftStart.CompareTo(rightStart);
+            return byStart != 0 ? byStart : string.CompareOrdinal(left.Id, right.Id);
+        });
+
+        var text = new StringBuilder();
+        foreach (SearchDocument chunk in sourceChunks)
+            text.Append(chunk.Text);
+
+        IReadOnlyDictionary<string, string>? sourceFields = sourceChunks[0].Fields;
+        var fields = sourceFields is null
+            ? new Dictionary<string, string>(StringComparer.Ordinal)
+            : new Dictionary<string, string>(sourceFields, StringComparer.Ordinal);
+        fields.Remove(TextChunk.ChunkIndexField);
+        fields.Remove(TextChunk.ChunkStartField);
+        fields.Remove(TextChunk.ChunkLengthField);
+        fields.Remove("page");
+        fields.Remove("sheet");
+        fields.Remove("range");
+        fields.Remove("slide");
+        fields.Remove("heading");
+        fields["path"] = source;
+        fields["line_start"] = "1";
+        fields["line_end"] = LineNumberAt(text.ToString(), Math.Max(0, text.Length - 1)).ToString(CultureInfo.InvariantCulture);
+
+        return new SearchDocument(source, text.ToString(), fields, sourceChunks[0].Category, sourceChunks[0].TextFields);
     }
 
     private static int ChunkStart(SearchDocument chunk)

@@ -22,6 +22,13 @@ namespace LexiSharp.Cli;
 /// constructed with the already-loaded corpus and optional embedding model, so tests drive
 /// <see cref="HandleMessage"/> or <see cref="Run"/> in-process without spawning a process.
 /// </remarks>
+/// <summary>
+/// An incremental store update: ids deleted from the store and documents added or replaced.
+/// </summary>
+internal sealed record McpCorpusChange(
+    IReadOnlyList<string> RemovedIds,
+    IReadOnlyList<SearchDocument> UpsertedDocuments);
+
 internal sealed class McpServer
 {
     private const string ServerName = "lexisharp";
@@ -38,10 +45,12 @@ internal sealed class McpServer
         "2025-06-18",
     };
 
-    private readonly IReadOnlyList<SearchDocument> _documents;
-    private readonly IReadOnlyList<SearchDocument>? _passages;
+    private readonly Dictionary<string, SearchDocument> _fileDocuments;
     private readonly Dictionary<string, SearchDocument> _documentById;
+    private readonly Dictionary<string, SearchDocument>? _chunkById;
     private readonly Dictionary<string, List<SearchDocument>>? _passagesBySource;
+    private readonly InMemoryTextIndex _fileIndex;
+    private readonly InMemoryTextIndex? _passageIndex;
     private readonly string _analyzerName;
     private readonly int _defaultTopK;
     private readonly ITokenizer _tokenizer;
@@ -54,6 +63,7 @@ internal sealed class McpServer
     private readonly double _testBoost;
     private readonly TextWriter? _requestLog;
     private readonly object _requestLogLock = new();
+    private readonly object _mutationLock = new();
 
     /// <summary>Builds the engines over <paramref name="documents"/>.</summary>
     /// <param name="documents">Corpus documents.</param>
@@ -77,7 +87,8 @@ internal sealed class McpServer
         TextWriter? requestLog = null,
         double testBoost = 1.0,
         IReadOnlyList<SearchDocument>? passages = null,
-        ITextScorer? scorer = null)
+        ITextScorer? scorer = null,
+        bool deferDenseIndexing = false)
     {
         ArgumentNullException.ThrowIfNull(documents);
         ArgumentNullException.ThrowIfNull(tokenizer);
@@ -88,26 +99,29 @@ internal sealed class McpServer
         if (double.IsNaN(testBoost) || double.IsInfinity(testBoost) || testBoost < 0)
             throw new ArgumentOutOfRangeException(nameof(testBoost), testBoost, "testBoost must be non-negative and finite.");
 
-        _documents = documents.ToList();
-        _passages = passages?.ToList();
+        _fileDocuments = new Dictionary<string, SearchDocument>(StringComparer.Ordinal);
+        _documentById = new Dictionary<string, SearchDocument>(StringComparer.Ordinal);
         _analyzerName = analyzerName;
         _defaultTopK = defaultTopK;
         _model = model;
         _testBoost = testBoost;
         _requestLog = requestLog;
 
-        _documentById = new Dictionary<string, SearchDocument>(StringComparer.Ordinal);
-
-        foreach (SearchDocument document in _documents)
-            _documentById[document.Id] = document;
-
-        if (_passages is not null)
+        foreach (SearchDocument document in documents)
         {
+            _fileDocuments[document.Id] = document;
+            _documentById[document.Id] = document;
+        }
+
+        if (passages is not null)
+        {
+            _chunkById = new Dictionary<string, SearchDocument>(StringComparer.Ordinal);
             _passagesBySource = new Dictionary<string, List<SearchDocument>>(StringComparer.Ordinal);
 
-            foreach (SearchDocument passage in _passages)
+            foreach (SearchDocument passage in passages)
             {
                 _documentById[passage.Id] = passage;
+                _chunkById[passage.Id] = passage;
                 string source = PassageSource(passage);
 
                 if (!_passagesBySource.TryGetValue(source, out List<SearchDocument>? list))
@@ -119,15 +133,16 @@ internal sealed class McpServer
                 list.Add(passage);
             }
 
-            var passageIndex = new InMemoryTextIndex(tokenizer);
-            passageIndex.Index(_passages);
-            _passageEngine = new RankedTextSearchEngine(passageIndex, scorer ?? new Bm25Scorer(), tokenizer);
+            _passageIndex = new InMemoryTextIndex(tokenizer);
+            _passageIndex.Index(passages);
+            _passageEngine = new RankedTextSearchEngine(
+                _passageIndex, scorer ?? new Bm25Scorer(), tokenizer);
         }
 
-        var index = new InMemoryTextIndex(tokenizer);
-        index.Index(_documents);
+        _fileIndex = new InMemoryTextIndex(tokenizer);
+        _fileIndex.Index(_fileDocuments.Values);
         _tokenizer = tokenizer;
-        _lexical = new RankedTextSearchEngine(index, scorer ?? new Bm25Scorer(), tokenizer);
+        _lexical = new RankedTextSearchEngine(_fileIndex, scorer ?? new Bm25Scorer(), tokenizer);
         _boostedLexical = testBoost == 1.0
             ? null
             : new BoostedTextSearchEngine(
@@ -138,7 +153,10 @@ internal sealed class McpServer
         if (model is not null)
         {
             _dense = new InMemoryVectorSearchEngine(model);
-            _dense.Index(_documents);
+
+            if (!deferDenseIndexing)
+                _dense.Index(_fileDocuments.Values);
+
             _hybrid = new HybridTextSearchEngine(
                 new ITextSearchEngine[] { _lexical, _dense },
                 new ReciprocalRankFusionMerger(),
@@ -148,6 +166,190 @@ internal sealed class McpServer
 
     /// <summary>Whether a semantic model was supplied and the semantic tools are available.</summary>
     public bool HasModel => _model is not null;
+
+    /// <summary>Embeds the live corpus into the dense lane when no compatible cached vectors exist.</summary>
+    internal void IndexDenseCorpus()
+    {
+        lock (_mutationLock)
+            _dense?.Index(_fileDocuments.Values);
+    }
+
+    /// <summary>Exports the current dense vectors for persistence across restarts and syncs.</summary>
+    internal VectorIndexSnapshot? ExportVectorSnapshot()
+    {
+        lock (_mutationLock)
+            return _dense?.ExportSnapshot();
+    }
+
+    /// <summary>
+    /// Imports previously persisted dense vectors, refusing a different model signature and
+    /// discarding vectors for documents that no longer exist in the corpus.
+    /// </summary>
+    internal void ImportVectorSnapshot(VectorIndexSnapshot snapshot)
+    {
+        lock (_mutationLock)
+        {
+            if (_dense is null)
+                return;
+
+            _dense.ImportSnapshot(
+                FilterToLive(snapshot, _fileDocuments.Keys),
+                allowSignatureMismatch: false);
+        }
+    }
+
+    /// <summary>Drops vectors for documents that are no longer in the live corpus.</summary>
+    internal static VectorIndexSnapshot FilterToLive(
+        VectorIndexSnapshot snapshot,
+        IReadOnlyCollection<string> liveIds)
+    {
+        var live = new HashSet<string>(liveIds, StringComparer.Ordinal);
+        return new VectorIndexSnapshot(
+            snapshot.Entries.Where(entry => live.Contains(entry.Document.Id)).ToList(),
+            snapshot.EmbeddingSignature);
+    }
+
+    /// <summary>
+    /// Snapshot of the documents as stored (chunks in dual-level mode, files otherwise), used to
+    /// compute an incremental diff when an external process updates the persistent store.
+    /// </summary>
+    internal IReadOnlyList<SearchDocument> ServedStoreDocuments()
+    {
+        lock (_mutationLock)
+        {
+            return (_chunkById ?? (IReadOnlyDictionary<string, SearchDocument>)_fileDocuments)
+                .Values.ToList();
+        }
+    }
+
+    /// <summary>
+    /// Applies an incremental store diff to the live indexes under the same lock as tool calls,
+    /// instead of rebuilding the whole server.
+    /// </summary>
+    internal void ApplyChanges(McpCorpusChange change)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+
+        lock (_mutationLock)
+        {
+            if (_chunkById is not null)
+                ApplyChunkChanges(change);
+            else
+                ApplyFileChanges(change);
+        }
+    }
+
+    private void ApplyFileChanges(McpCorpusChange change)
+    {
+        foreach (string id in change.RemovedIds)
+        {
+            if (!_fileDocuments.Remove(id))
+                continue;
+
+            _fileIndex.Remove(id);
+            _dense?.Remove(id);
+            _documentById.Remove(id);
+        }
+
+        foreach (SearchDocument document in change.UpsertedDocuments)
+        {
+            _fileDocuments[document.Id] = document;
+            _fileIndex.Add(document);
+            _dense?.Add(document);
+            _documentById[document.Id] = document;
+        }
+    }
+
+    private void ApplyChunkChanges(McpCorpusChange change)
+    {
+        var affectedSources = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (string id in change.RemovedIds)
+        {
+            if (_chunkById!.Remove(id, out SearchDocument? removed))
+            {
+                _passageIndex!.Remove(id);
+                _documentById.Remove(id);
+                RemovePassageFromSource(removed);
+                affectedSources.Add(PassageSource(removed));
+            }
+
+            if (_fileDocuments.Remove(id))
+            {
+                _fileIndex.Remove(id);
+                _dense?.Remove(id);
+                _documentById.Remove(id);
+            }
+        }
+
+        foreach (SearchDocument document in change.UpsertedDocuments)
+        {
+            if (Program.IsChunkDocument(document))
+            {
+                if (_chunkById!.TryGetValue(document.Id, out SearchDocument? previous))
+                    RemovePassageFromSource(previous);
+
+                _chunkById[document.Id] = document;
+                _passageIndex!.Add(document);
+                _documentById[document.Id] = document;
+                AddPassageToSource(document);
+                affectedSources.Add(PassageSource(document));
+            }
+            else
+            {
+                UpsertFileDocument(document);
+            }
+        }
+
+        foreach (string source in affectedSources)
+        {
+            if (_passagesBySource!.TryGetValue(source, out List<SearchDocument>? chunks) && chunks.Count > 0)
+            {
+                UpsertFileDocument(Program.CollapseChunkGroup(source, chunks));
+            }
+            else
+            {
+                _passagesBySource.Remove(source);
+
+                if (_fileDocuments.Remove(source))
+                {
+                    _fileIndex.Remove(source);
+                    _dense?.Remove(source);
+                    _documentById.Remove(source);
+                }
+            }
+        }
+    }
+
+    private void UpsertFileDocument(SearchDocument document)
+    {
+        _fileDocuments[document.Id] = document;
+        _fileIndex.Add(document);
+        _dense?.Add(document);
+        _documentById[document.Id] = document;
+    }
+
+    private void RemovePassageFromSource(SearchDocument passage)
+    {
+        string source = PassageSource(passage);
+
+        if (_passagesBySource!.TryGetValue(source, out List<SearchDocument>? list))
+            list.RemoveAll(p => string.Equals(p.Id, passage.Id, StringComparison.Ordinal));
+    }
+
+    private void AddPassageToSource(SearchDocument passage)
+    {
+        string source = PassageSource(passage);
+
+        if (!_passagesBySource!.TryGetValue(source, out List<SearchDocument>? list))
+        {
+            list = new List<SearchDocument>();
+            _passagesBySource[source] = list;
+        }
+
+        list.RemoveAll(p => string.Equals(p.Id, passage.Id, StringComparison.Ordinal));
+        list.Add(passage);
+    }
 
     /// <summary>
     /// Serves the protocol loop on <paramref name="input"/> and <paramref name="output"/> until
@@ -239,7 +441,13 @@ internal sealed class McpServer
 
             try
             {
-                object result = HandleRequest(method, root);
+                object result;
+
+                lock (_mutationLock)
+                {
+                    result = HandleRequest(method, root);
+                }
+
                 var response = new Dictionary<string, object?>
                 {
                     ["jsonrpc"] = "2.0",
@@ -1201,7 +1409,7 @@ internal sealed class McpServer
 
         if (_hybrid is not null)
         {
-            var options = new SearchOptions(Limit: Math.Max(1, _documents.Count), ParseQuerySyntax: false);
+            var options = new SearchOptions(Limit: Math.Max(1, _fileDocuments.Count), ParseQuerySyntax: false);
 
             foreach (DetailedSearchResult detailed in _hybrid.SearchWithDetails(query, options))
             {
@@ -1318,7 +1526,7 @@ internal sealed class McpServer
         {
             var inferred = new SortedSet<string>(StringComparer.Ordinal);
 
-            foreach (SearchDocument document in _documents)
+            foreach (SearchDocument document in _fileDocuments.Values)
             {
                 if (document.Fields is null)
                     continue;
@@ -1629,14 +1837,14 @@ internal sealed class McpServer
         _ = arguments;
         var payload = new Dictionary<string, object?>
         {
-            ["documents"] = _documents.Count,
+            ["documents"] = _fileDocuments.Count,
             ["analyzer"] = _analyzerName,
             ["default_top_k"] = _defaultTopK,
             ["has_model"] = _model is not null,
         };
 
         var text = new StringBuilder();
-        text.Append(_documents.Count).Append(" document(s), analyzer ").Append(_analyzerName);
+        text.Append(_fileDocuments.Count).Append(" document(s), analyzer ").Append(_analyzerName);
 
         if (_model is { } model)
         {

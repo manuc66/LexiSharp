@@ -32,6 +32,9 @@ internal sealed record DocumentLoadOptions
     /// </summary>
     public IReadOnlyCollection<string> ExcludedPatterns { get; init; } = Array.Empty<string>();
 
+    /// <summary>Optional file predicate used by the incremental watch to skip unchanged files.</summary>
+    public Func<string, bool>? IncludeFile { get; init; }
+
     /// <summary>Maximum input file size in bytes. Default: 64 MiB.</summary>
     public long MaxInputBytes { get; init; } = 64L * 1024 * 1024;
 
@@ -133,7 +136,8 @@ internal static class DocumentLoader
                      loaderOptions.Extensions,
                      loaderOptions.Recursive,
                      loaderOptions.ExcludedDirectories,
-                     loaderOptions.ExcludedPatterns))
+                     loaderOptions.ExcludedPatterns,
+                     loaderOptions.IncludeFile))
         {
             string relativeId = FileSystemScan.RelativeId(rootPath, file);
 

@@ -48,6 +48,9 @@ public sealed record MarkdownLoadOptions
     /// </para>
     /// </remarks>
     public IReadOnlyCollection<string> TextFieldNames { get; init; } = Array.Empty<string>();
+
+    /// <summary>Optional file predicate used by the CLI's incremental watch to skip unchanged files.</summary>
+    internal Func<string, bool>? IncludeFile { get; init; }
 }
 
 /// <summary>
@@ -122,7 +125,8 @@ public static class MarkdownLoader
                      loaderOptions.Extensions,
                      loaderOptions.Recursive,
                      loaderOptions.ExcludedDirectories,
-                     loaderOptions.ExcludedPatterns))
+                     loaderOptions.ExcludedPatterns,
+                     loaderOptions.IncludeFile))
             documents.Add(ParseCore(File.ReadAllText(file), FileSystemScan.RelativeId(root, file), loaderOptions));
 
         return documents;

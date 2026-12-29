@@ -1,0 +1,30 @@
+{
+  "stryker-config": {
+    "project": "LexiSharp.Cli.csproj",
+    "mutate": [
+      "**/McpCorpusReloader.cs",
+      "**/StoreLock.cs",
+      "**/StoreLockDepths.cs",
+      "**/StoreWatcher.cs",
+      "**/WatchScheduler.cs",
+      "**/VectorSnapshotFile.cs"
+    ],
+    "test-case-filter": "FullyQualifiedName~McpReloadTests|FullyQualifiedName~McpWatchPropertiesTests|FullyQualifiedName~McpWatchInfrastructureTests|FullyQualifiedName~WatchSchedulerPropertiesTests",
+    "ignore-mutations": [
+      "string"
+    ],
+    "configuration": "Release",
+    "concurrency": 2,
+    "additional-timeout": 30000,
+    "reporters": [
+      "html",
+      "json",
+      "progress"
+    ],
+    "thresholds": {
+      "high": 85,
+      "low": 70,
+      "break": 50
+    }
+  }
+}

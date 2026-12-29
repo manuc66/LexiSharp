@@ -22,6 +22,9 @@ public sealed record TextFileLoadOptions
     /// Default: none.
     /// </summary>
     public IReadOnlyCollection<string> ExcludedPatterns { get; init; } = Array.Empty<string>();
+
+    /// <summary>Optional file predicate used by the CLI's incremental watch to skip unchanged files.</summary>
+    internal Func<string, bool>? IncludeFile { get; init; }
 }
 
 /// <summary>
@@ -49,7 +52,8 @@ public static class TextFileLoader
                      loaderOptions.Extensions,
                      loaderOptions.Recursive,
                      loaderOptions.ExcludedDirectories,
-                     loaderOptions.ExcludedPatterns))
+                     loaderOptions.ExcludedPatterns,
+                     loaderOptions.IncludeFile))
         {
             string relativeId = FileSystemScan.RelativeId(rootPath, file);
             var fields = new Dictionary<string, string>(StringComparer.Ordinal)

@@ -67,10 +67,20 @@ the manifest records the choice so later syncs keep loading them.
 lexisharp mcp ./docs                                  # lexical only (BM25)
 lexisharp mcp ./docs --documents                      # + PDF/Office/email documents
 lexisharp mcp ./docs --model ./models/potion-base-8M  # hybrid: BM25 + static embeddings
+lexisharp mcp ./docs --watch                          # reload when the corpus changes
 ```
 
 `lexisharp mcp` speaks Model Context Protocol over stdin/stdout (newline-delimited JSON-RPC
-2.0); diagnostics go to stderr. On a workspace it uses a dual-level index: `search` ranks
+2.0); diagnostics go to stderr. Add `--watch` to apply incremental updates when the corpus changes:
+on a folder it maintains a persistent store in `<dir>/.lexisharp` with a file signature cache
+(mtime + size + periodic content hash), so only changed files are read and parsed, and a periodic
+scan catches events lost by the filesystem watcher; on a store built by `segment build` and kept
+current by `segment watch`, it watches `store.json` and consumes versioned id deltas left in
+`delta.json` by `segment sync`. With `--model`, vectors are reused across restarts and syncs from
+`embeddings.bin` (signature- and store-version-checked, orphans dropped). Only added, changed or removed documents
+are re-indexed. `watch.lock` serializes store access across processes, so several MCP servers or
+an external `segment watch` can share one store. A failed sync keeps serving the last good index
+and retries. On a workspace it uses a dual-level index: `search` ranks
 whole files (with `path`/`language`/`is_test`/line metadata and the code profile), while
 `context` selects matching chunks inside those top files and returns cited passages
 (`source`/`start`/`length`) under a character budget in one call. It exposes `search` (BM25+,

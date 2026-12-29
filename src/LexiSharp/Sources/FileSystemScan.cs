@@ -26,7 +26,8 @@ internal static class FileSystemScan
         IReadOnlyList<string> extensions,
         bool recursive,
         IReadOnlyCollection<string>? excludedDirectories = null,
-        IReadOnlyCollection<string>? excludedPatterns = null)
+        IReadOnlyCollection<string>? excludedPatterns = null,
+        Func<string, bool>? includeFile = null)
     {
         PathSafety.ThrowIfUnsafe(root, nameof(root));
 
@@ -53,6 +54,9 @@ internal static class FileSystemScan
                     continue;
 
                 if (ignore is not null && ignore.IsIgnored(relative, isDirectory: false))
+                    continue;
+
+                if (includeFile is not null && !includeFile(file))
                     continue;
 
                 matches.Add(file);
