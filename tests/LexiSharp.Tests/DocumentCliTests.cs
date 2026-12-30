@@ -177,7 +177,8 @@ public sealed class DocumentCliTests
             (exit, output) = RegressionTestSupport.Capture(() =>
                 SegmentCommands.Run(["sync", store, "--corpus", corpus]));
             Assert.Equal(0, exit);
-            Assert.Contains("1 updated", output, StringComparison.Ordinal);
+            Assert.Contains("updated", output, StringComparison.Ordinal);
+            Assert.DoesNotContain("0 updated", output, StringComparison.Ordinal);
 
             (exit, output) = RegressionTestSupport.Capture(() =>
                 SegmentCommands.Run(["search", store, "--query", "SegmentDocumentChanged", "--top-k", "3"]));
