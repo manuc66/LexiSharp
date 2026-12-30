@@ -58,7 +58,7 @@ public sealed class McpConformanceTests
         McpServer server = CreateServer();
         string input = string.Join('\n',
         [
-            """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}""",
+            """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}""",
             """{"jsonrpc":"2.0","method":"notifications/initialized"}""",
             """{"jsonrpc":"2.0","id":2,"method":"tools/list"}""",
             """{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"search","arguments":{"query":"refresh token","top_k":2}}}""",
@@ -314,7 +314,7 @@ public sealed class McpConformanceTests
                 return JsonDocument.Parse(response!);
             }
 
-            using (JsonDocument init = Send(new { jsonrpc = "2.0", id = 1, method = "initialize", @params = new { protocolVersion = "2025-06-18" } }))
+            using (JsonDocument init = Send(new { jsonrpc = "2.0", id = 1, method = "initialize", @params = new { protocolVersion = "2025-06-18", capabilities = new { }, clientInfo = new { name = "test", version = "1.0" } } }))
             {
                 Assert.Equal("lexisharp", init.RootElement.GetProperty("result").GetProperty("serverInfo").GetProperty("name").GetString());
             }

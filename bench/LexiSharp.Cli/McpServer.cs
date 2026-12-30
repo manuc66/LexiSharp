@@ -9,6 +9,11 @@ using LexiSharp.Indexing;
 using LexiSharp.Linguistics;
 using LexiSharp.Ranking;
 using LexiSharp.StaticEmbeddings;
+using Microsoft.Extensions.AI;
+using ModelContextProtocol;
+using ModelContextProtocol.Protocol;
+using ModelContextProtocol.Server;
+using SdkMcpServer = ModelContextProtocol.Server.McpServer;
 
 namespace LexiSharp.Cli;
 
@@ -387,6 +392,120 @@ internal sealed class McpServer
 
             if (response is not null)
                 writer.WriteLine(response);
+        }
+    }
+
+    /// <summary>Runs the MCP server over stdio/streams using the official MCP SDK transport.</summary>
+    internal async Task RunAsync(Stream input, Stream output, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        ArgumentNullException.ThrowIfNull(output);
+
+        McpServerOptions options = BuildSdkOptionsForHosting();
+        await using var transport = new StreamServerTransport(input, output, ServerName);
+        await using SdkMcpServer server = SdkMcpServer.Create(transport, options);
+        await server.RunAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    internal McpServerOptions BuildSdkOptionsForHosting()
+    {
+        return new McpServerOptions
+        {
+            ServerInfo = new Implementation
+            {
+                Name = ServerName,
+                Version = typeof(McpServer).Assembly.GetName().Version?.ToString(3) ?? "1.0.0",
+            },
+            ServerInstructions = "Search a local corpus with LexiSharp. Use search to find documents, context to pack cited passages under a character budget in one call, fetch to read one by id, explain to inspect the per-term and per-source score breakdown, facets to count metadata values, and similar (when a model is loaded) to find dense neighbours of a document.",
+            Handlers = new McpServerHandlers
+            {
+                ListToolsHandler = (ctx, cancellationToken) => ValueTask.FromResult(new ListToolsResult { Tools = BuildSdkTools() }),
+                CallToolHandler = (ctx, cancellationToken) => ValueTask.FromResult(CallToolSdk(ctx.Params)),
+            },
+        };
+    }
+
+    private List<Tool> BuildSdkTools()
+    {
+        var tools = new List<Tool>();
+        foreach (var obj in BuildTools())
+        {
+            string json = JsonSerializer.Serialize(obj);
+            Tool? tool = JsonSerializer.Deserialize<Tool>(json);
+            if (tool is not null)
+                tools.Add(tool);
+        }
+        return tools;
+    }
+
+    private CallToolResult CallToolSdk(CallToolRequestParams? parameters)
+    {
+        try
+        {
+            string name = parameters?.Name ?? throw new McpProtocolException("Missing tool name", McpErrorCode.InvalidParams);
+            JsonElement? args = parameters.Arguments is null
+                ? null
+                : JsonSerializer.SerializeToElement(parameters.Arguments);
+
+            long started = Stopwatch.GetTimestamp();
+            Dictionary<string, object?> result = name switch
+            {
+                "search" => CallSearch(args),
+                "context" => CallContext(args),
+                "fetch" => CallFetch(args),
+                "similar" when _model is not null => CallSimilar(args),
+                "explain" => CallExplain(args),
+                "facets" => CallFacets(args),
+                "facet_values" => CallFacetValues(args),
+                "stats" => CallStats(args),
+                _ => throw new McpProtocolException(
+                    name == "similar"
+                        ? "Tool 'similar' requires a model; start the server with --model <checkpoint>."
+                        : $"Unknown tool: {name}",
+                    McpErrorCode.InvalidParams),
+            };
+
+            bool isError = result.TryGetValue("isError", out object? errorFlag) && errorFlag is true;
+            LogToolCall(name, args, started, isError, result, isError ? "tool error" : null);
+
+            object? contentObj = result.TryGetValue("content", out object? c) ? c : null;
+            string text = string.Empty;
+            if (contentObj is IEnumerable<object> blocks)
+            {
+                object? first = blocks.FirstOrDefault();
+                if (first is Dictionary<string, object?> block && block.TryGetValue("text", out object? t))
+                    text = t?.ToString() ?? string.Empty;
+            }
+
+            object? structured = result.TryGetValue("structuredContent", out object? sc) ? sc : null;
+            return new CallToolResult
+            {
+                Content = [new TextContentBlock { Text = text }],
+                StructuredContent = structured is null ? null : JsonSerializer.SerializeToElement(structured),
+                IsError = isError,
+            };
+        }
+        catch (McpProtocolException)
+        {
+            throw;
+        }
+        catch (McpRpcException ex)
+        {
+            throw new McpProtocolException(ex.Message, (McpErrorCode)ex.Code);
+        }
+        catch (Exception ex) when (ex is ArgumentException or FormatException)
+        {
+            throw new McpProtocolException("Invalid params: " + ex.Message, McpErrorCode.InvalidParams);
+        }
+        catch (Exception ex)
+        {
+            if (ex is not McpToolException)
+                Console.Error.WriteLine($"lexisharp mcp: tool failed: {ex.Message}");
+            return new CallToolResult
+            {
+                Content = [new TextContentBlock { Text = "Error: " + ex.Message }],
+                IsError = true,
+            };
         }
     }
 

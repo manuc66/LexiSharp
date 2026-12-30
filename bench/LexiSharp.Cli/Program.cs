@@ -11,6 +11,11 @@ using LexiSharp.Ranking;
 using LexiSharp.Sources;
 using LexiSharp.StaticEmbeddings;
 
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.DependencyInjection;
+using ModelContextProtocol.Server;
+
 namespace LexiSharp.Cli;
 
 public static class Program
@@ -33,10 +38,14 @@ public static class Program
         + "  with --model). Without --model only 'lexical' is available.\n";
 
     private const string McpUsage =
-        "Usage: lexisharp mcp [<dir>] [--model <dir>] [--analyzer default|english] [--top-k <n>] [--exclude <dir>]... [--no-default-excludes] [--documents] [--watch]\n"
-        + "  Serve the corpus in <dir> over the Model Context Protocol on stdin/stdout (JSON-RPC 2.0,\n"
-        + "  one message per line). <dir> indexes markdown, text and common source files, skipping\n"
-        + "  build/dependency directories and chunking documents for cited context. Defaults to '.'.\n"
+        "Usage: lexisharp mcp [<dir>] [--model <dir>] [--analyzer default|english] [--top-k <n>] [--exclude <dir>]... [--no-default-excludes] [--documents] [--watch] [--http <url>]\n"
+        + "  Serve the corpus in <dir> over the Model Context Protocol. Default transport is stdio\n"
+        + "  (JSON-RPC 2.0, one message per line). With --http, runs a shared Streamable HTTP MCP\n"
+        + "  server (one index in memory, multiple agents). <dir> indexes markdown, text and common\n"
+        + "  source files, skipping build/dependency directories and chunking documents for cited context.\n"
+        + "  Defaults to '.'.\n"
+        + "  --http <url>         Serve MCP over Streamable HTTP at this URL (e.g. http://localhost:5178).\n"
+        + "                       Use this for a shared instance across multiple coding agents.\n"
         + "  --documents          Also extract PDF, Word, Excel, PowerPoint, OpenDocument, ebook,\n"
         + "                       email, HTML, CSV and other document formats (OfficeIMO.Reader).\n"
         + "                       A store must be built with 'segment build --documents' instead.\n"
@@ -1112,6 +1121,7 @@ public static class Program
         }
     }
 
+
     internal static McpServer CreateServer(
         IReadOnlyList<SearchDocument> documents,
         Tokenizer tokenizer,
@@ -1174,6 +1184,7 @@ public static class Program
         bool noDefaultExcludes = false;
         bool includeDocuments = false;
         bool watch = false;
+        string? httpUrl = null;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -1181,6 +1192,9 @@ public static class Program
             {
                 case "--watch":
                     watch = true;
+                    break;
+                case "--http" when i + 1 < args.Length:
+                    httpUrl = args[++i];
                     break;
                 case "--model" when i + 1 < args.Length:
                     modelDir = args[++i];
@@ -1400,12 +1414,12 @@ public static class Program
                 {
                     Console.Error.WriteLine(
                         $"lexisharp mcp: watching {watchPath} for changes");
-                    current.Run(Console.OpenStandardInput(), Console.OpenStandardOutput());
+                    RunMcpServer(current, httpUrl);
                 }
             }
             else
             {
-                current.Run(Console.OpenStandardInput(), Console.OpenStandardOutput());
+                RunMcpServer(current, httpUrl);
             }
 
             return 0;
@@ -1421,6 +1435,29 @@ public static class Program
             Console.Error.WriteLine($"Error: {exception.Message}");
             return exception is ArgumentException ? 2 : 1;
         }
+    }
+
+    private static void RunMcpServer(McpServer server, string? httpUrl)
+    {
+        if (string.IsNullOrWhiteSpace(httpUrl))
+        {
+            server.RunAsync(Console.OpenStandardInput(), Console.OpenStandardOutput()).GetAwaiter().GetResult();
+            return;
+        }
+
+        var builder = Microsoft.AspNetCore.Builder.WebApplication.CreateSlimBuilder();
+        builder.WebHost.UseUrls(httpUrl);
+        builder.Services.AddMcpServer(options =>
+        {
+            ModelContextProtocol.Server.McpServerOptions sdk = server.BuildSdkOptionsForHosting();
+            options.ServerInfo = sdk.ServerInfo;
+            options.ServerInstructions = sdk.ServerInstructions;
+            options.Handlers = sdk.Handlers;
+        }).WithHttpTransport();
+        var app = builder.Build();
+        app.MapMcp();
+        Console.Error.WriteLine($"lexisharp mcp: listening on {httpUrl}");
+        app.Run();
     }
 
     private static Tokenizer ResolveTokenizer(string analyzerName) => analyzerName switch

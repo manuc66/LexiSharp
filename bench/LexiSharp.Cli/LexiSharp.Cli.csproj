@@ -30,6 +30,8 @@
 
   <ItemGroup>
     <PackageReference Include="JsonSubTypes.Text.Json" Version="1.0.0" />
+    <PackageReference Include="ModelContextProtocol" Version="2.5.0" />
+    <PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.5.0" />
     <PackageReference Include="OfficeIMO.Reader.All" Version="4.1.0" />
     <PackageReference Include="JsonSubTypes.Text.Json.Aot" Version="1.0.1" PrivateAssets="all" />
     <PackageReference Include="System.IO.Hashing" Version="10.0.0" />
