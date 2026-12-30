@@ -1258,8 +1258,8 @@
       },
       "System.IO.Hashing": {
         "type": "Transitive",
-        "resolved": "10.0.0",
-        "contentHash": "MqSp5IfX9RdWVwTED0WSRL1kZDNB7GlFj64O/NAJs4uO1beBHWEAFLlC7j8Fw/PkI+SUzooLVNvAe4aEkSwsRg=="
+        "resolved": "10.0.16",
+        "contentHash": "bu1jJucgnXHL1SYdQhNoIc996eWpeq8VibqDpXvd2k31/jpSpBCJHk+ABh78tI0OuUcPtMv0ZX9apZS0h70P8w=="
       },
       "System.Management": {
         "type": "Transitive",
@@ -1356,7 +1356,7 @@
           "ModelContextProtocol": "[2.5.0, )",
           "ModelContextProtocol.AspNetCore": "[2.5.0, )",
           "OfficeIMO.Reader.All": "[4.1.0, )",
-          "System.IO.Hashing": "[10.0.0, )"
+          "System.IO.Hashing": "[10.0.16, )"
         }
       },
       "lexisharp.codeshape": {
