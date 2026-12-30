@@ -441,4 +441,54 @@ public sealed class McpConformanceTests
                 string? context = payload.GetProperty("context").GetString();
                 return context is not null && (count == 0 || context.Length > 0);
             });
+
+    [Property(MaxTest = 30)]
+    public Property Fetch_Response_RespectsMaxChars_AndKnownIds() =>
+        Prop.ForAll(
+            Arb.From(Gen.Elements(Corpus().Select(d => d.Id).ToArray())),
+            Arb.From(Gen.Choose(1, 200)),
+            (id, maxChars) =>
+            {
+                McpServer server = CreateServer();
+                JsonElement result = Call(server, "fetch", new Dictionary<string, object?>
+                {
+                    ["id"] = id,
+                    ["max_chars"] = maxChars,
+                }).GetProperty("result");
+
+                if (result.GetProperty("isError").GetBoolean())
+                    return false;
+
+                JsonElement payload = result.GetProperty("structuredContent");
+                string? text = payload.GetProperty("text").GetString();
+                return payload.GetProperty("id").GetString() == id
+                    && text is not null
+                    && text.Length <= maxChars;
+            });
+
+    [Fact]
+    public void Explain_And_Facets_ReturnExpectedShape()
+    {
+        McpServer server = CreateServer();
+
+        JsonElement explain = Call(server, "explain", new Dictionary<string, object?>
+        {
+            ["id"] = "docs/auth.md",
+            ["query"] = "refresh token",
+        }).GetProperty("result");
+        Assert.False(explain.GetProperty("isError").GetBoolean());
+        JsonElement explainPayload = explain.GetProperty("structuredContent");
+        Assert.Equal("docs/auth.md", explainPayload.GetProperty("id").GetString());
+        Assert.Equal(JsonValueKind.Array, explainPayload.GetProperty("lexical").GetProperty("terms").ValueKind);
+
+        JsonElement facets = Call(server, "facets", new Dictionary<string, object?>
+        {
+            ["query"] = "refresh",
+            ["fields"] = new[] { "category", "lang" },
+        }).GetProperty("result");
+        Assert.False(facets.GetProperty("isError").GetBoolean());
+        JsonElement facetList = facets.GetProperty("structuredContent").GetProperty("facets");
+        Assert.Equal(JsonValueKind.Array, facetList.ValueKind);
+        Assert.Contains(facetList.EnumerateArray(), f => f.GetProperty("field").GetString() == "category");
+    }
 }
