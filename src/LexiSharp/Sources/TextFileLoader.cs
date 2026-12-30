@@ -25,6 +25,12 @@ public sealed record TextFileLoadOptions
 
     /// <summary>Optional file predicate used by the CLI's incremental watch to skip unchanged files.</summary>
     internal Func<string, bool>? IncludeFile { get; init; }
+
+    /// <summary>
+    /// Maximum file size in bytes. Files larger than this are skipped to avoid unbounded memory use
+    /// when a non-text or unexpectedly large file is picked up by extension. Default: 64 MiB.
+    /// </summary>
+    public long MaxInputBytes { get; init; } = TextFileRead.DefaultMaxInputBytes;
 }
 
 /// <summary>
@@ -55,6 +61,11 @@ public static class TextFileLoader
                      loaderOptions.ExcludedPatterns,
                      loaderOptions.IncludeFile))
         {
+            string? text = TextFileRead.TryReadText(file, loaderOptions.MaxInputBytes);
+
+            if (text is null)
+                continue;
+
             string relativeId = FileSystemScan.RelativeId(rootPath, file);
             var fields = new Dictionary<string, string>(StringComparer.Ordinal)
             {
@@ -62,7 +73,7 @@ public static class TextFileLoader
                 ["source"] = relativeId,
             };
 
-            documents.Add(new LoadedDocument(relativeId, File.ReadAllText(file), fields));
+            documents.Add(new LoadedDocument(relativeId, text, fields));
         }
 
         return documents;

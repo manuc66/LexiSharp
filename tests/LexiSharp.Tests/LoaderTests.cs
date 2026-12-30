@@ -363,4 +363,55 @@ public class LoaderTests
         Assert.Equal("architecture", hit.Document.Category);
         Assert.Equal("Distributed systems", hit.Document.Fields!["title"]);
     }
+
+    [Fact]
+    public void TextFileLoader_ScanDirectory_SkipsBinaryFiles()
+    {
+        using var dir = new TempDir();
+        dir.Write("good.txt", "hello world");
+        string bad = System.IO.Path.Combine(dir.Path, "bad.txt");
+        File.WriteAllBytes(bad, new byte[] { 0x7F, 0x45, 0x4C, 0x46, 0x00, 0x01, 0x02 });
+
+        var documents = TextFileLoader.ScanDirectory(dir.Path);
+
+        var doc = Assert.Single(documents);
+        Assert.Equal("good.txt", doc.Id);
+    }
+
+    [Fact]
+    public void MarkdownLoader_LoadDirectory_SkipsBinaryFiles()
+    {
+        using var dir = new TempDir();
+        dir.Write("good.md", "# Hello\nworld");
+        string bad = System.IO.Path.Combine(dir.Path, "bad.md");
+        File.WriteAllBytes(bad, new byte[] { 0x50, 0x4B, 0x03, 0x04, 0x00, 0x00, 0x00 });
+
+        var documents = MarkdownLoader.LoadDirectory(dir.Path);
+
+        var doc = Assert.Single(documents);
+        Assert.Equal("good.md", doc.Id);
+    }
+
+    [Fact]
+    public void TextFileLoader_ScanDirectory_SkipsOversizedFiles()
+    {
+        using var dir = new TempDir();
+        dir.Write("small.txt", "ok");
+        dir.Write("big.txt", "this is too large");
+
+        var documents = TextFileLoader.ScanDirectory(dir.Path, new TextFileLoadOptions { MaxInputBytes = 5 });
+
+        var doc = Assert.Single(documents);
+        Assert.Equal("small.txt", doc.Id);
+    }
+
+    [Fact]
+    public void MarkdownLoader_LoadFile_ThrowsOnBinaryFile()
+    {
+        using var dir = new TempDir();
+        string path = System.IO.Path.Combine(dir.Path, "bad.md");
+        File.WriteAllBytes(path, new byte[] { 0x00, 0x01, 0x02, 0x03 });
+
+        Assert.Throws<InvalidDataException>(() => MarkdownLoader.LoadFile(path));
+    }
 }

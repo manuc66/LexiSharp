@@ -51,6 +51,12 @@ public sealed record MarkdownLoadOptions
 
     /// <summary>Optional file predicate used by the CLI's incremental watch to skip unchanged files.</summary>
     internal Func<string, bool>? IncludeFile { get; init; }
+
+    /// <summary>
+    /// Maximum file size in bytes. Files larger than this are skipped to avoid unbounded memory use
+    /// when a non-text or unexpectedly large file is picked up by extension. Default: 64 MiB.
+    /// </summary>
+    public long MaxInputBytes { get; init; } = TextFileRead.DefaultMaxInputBytes;
 }
 
 /// <summary>
@@ -101,10 +107,13 @@ public static class MarkdownLoader
         ArgumentNullException.ThrowIfNull(path);
         PathSafety.ThrowIfUnsafe(path, nameof(path));
 
-        return ParseCore(
-            File.ReadAllText(path),
-            Path.GetFullPath(path),
-            options ?? new MarkdownLoadOptions());
+        var loaderOptions = options ?? new MarkdownLoadOptions();
+        string? text = TextFileRead.TryReadText(path, loaderOptions.MaxInputBytes);
+
+        if (text is null)
+            throw new InvalidDataException($"The file is too large or does not look like text: {path}");
+
+        return ParseCore(text, Path.GetFullPath(path), loaderOptions);
     }
 
     /// <summary>
@@ -127,7 +136,14 @@ public static class MarkdownLoader
                      loaderOptions.ExcludedDirectories,
                      loaderOptions.ExcludedPatterns,
                      loaderOptions.IncludeFile))
-            documents.Add(ParseCore(File.ReadAllText(file), FileSystemScan.RelativeId(root, file), loaderOptions));
+        {
+            string? text = TextFileRead.TryReadText(file, loaderOptions.MaxInputBytes);
+
+            if (text is null)
+                continue;
+
+            documents.Add(ParseCore(text, FileSystemScan.RelativeId(root, file), loaderOptions));
+        }
 
         return documents;
     }
