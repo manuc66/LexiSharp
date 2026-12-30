@@ -173,6 +173,9 @@ public class WorkspaceSourcePropertiesTests
             fields.Remove("slide");
             fields.Remove("heading");
             fields["path"] = source;
+            fields["filename"] = source[(Math.Max(source.LastIndexOf('/'), source.LastIndexOf('\\')) + 1)..];
+            string extension = Path.GetExtension(source);
+            fields["extension"] = extension.Length > 1 ? extension[1..].ToLowerInvariant() : string.Empty;
             fields["line_start"] = "1";
             fields["line_end"] = ReferenceLineNumber(text, Math.Max(0, text.Length - 1))
                 .ToString(CultureInfo.InvariantCulture);
@@ -345,6 +348,7 @@ public class WorkspaceSourcePropertiesTests
         Assert.Equal("a.md", file.Id);
         Assert.Equal("hello", file.Text);
         Assert.Equal("a.md", file.Fields!["path"]);
+        Assert.Equal("a.md", file.Fields["filename"]);
         Assert.Equal("1", file.Fields["line_start"]);
         Assert.Equal("1", file.Fields["line_end"]);
         Assert.Equal("cat", file.Category);
@@ -410,8 +414,12 @@ public class WorkspaceSourcePropertiesTests
             || fileName.EndsWith("tests.cs", StringComparison.Ordinal)
             || fileName.EndsWith(".test.ts", StringComparison.Ordinal)
             || fileName.EndsWith(".spec.ts", StringComparison.Ordinal)
+            || fileName.EndsWith(".test.tsx", StringComparison.Ordinal)
+            || fileName.EndsWith(".spec.tsx", StringComparison.Ordinal)
             || fileName.EndsWith(".test.js", StringComparison.Ordinal)
             || fileName.EndsWith(".spec.js", StringComparison.Ordinal)
+            || fileName.EndsWith(".test.jsx", StringComparison.Ordinal)
+            || fileName.EndsWith(".spec.jsx", StringComparison.Ordinal)
             || fileName.StartsWith("test_", StringComparison.Ordinal)
             || fileName.EndsWith("_test.py", StringComparison.Ordinal);
     }
@@ -456,6 +464,16 @@ public class WorkspaceSourcePropertiesTests
 
                 return WorkspaceMetadata.Language(path) == ReferenceLanguage(path);
             });
+
+    [Fact]
+    public void IsTestPath_RecognizesTsxAndJsxTestFiles()
+    {
+        Assert.True(WorkspaceMetadata.IsTestPath("src/Button.test.tsx"));
+        Assert.True(WorkspaceMetadata.IsTestPath("src/Button.spec.tsx"));
+        Assert.True(WorkspaceMetadata.IsTestPath("src/Button.test.jsx"));
+        Assert.True(WorkspaceMetadata.IsTestPath("src/Button.spec.jsx"));
+        Assert.False(WorkspaceMetadata.IsTestPath("src/Button.tsx"));
+    }
 
     [Property(MaxTest = 500)]
     public Property IsTestPath_MatchesDirectoryAndFileNameRules() =>
@@ -540,7 +558,13 @@ public class WorkspaceSourcePropertiesTests
 
                 bool expectedIsTest = ReferenceIsTestPath(sample.Source.Id);
 
+                string expectedFileName = sample.Source.Id[(Math.Max(sample.Source.Id.LastIndexOf('/'), sample.Source.Id.LastIndexOf('\\')) + 1)..];
+                string expectedExtension = Path.GetExtension(sample.Source.Id);
+                expectedExtension = expectedExtension.Length > 1 ? expectedExtension[1..].ToLowerInvariant() : string.Empty;
+
                 return result.Fields!["path"] == sample.Source.Id
+                    && result.Fields["filename"] == expectedFileName
+                    && result.Fields["extension"] == expectedExtension
                     && result.Fields["language"] == ReferenceLanguage(sample.Source.Id)
                     && result.Fields["is_test"] == (expectedIsTest ? "true" : "false")
                     && result.Fields["line_start"] == expectedStart.ToString(CultureInfo.InvariantCulture)
@@ -560,6 +584,7 @@ public class WorkspaceSourcePropertiesTests
         SearchDocument result = Assert.Single(WorkspaceMetadata.WithWorkspaceMetadata(source, [document]));
 
         Assert.Equal("src/Empty.cs", result.Fields!["path"]);
+        Assert.Equal("Empty.cs", result.Fields["filename"]);
         Assert.Equal("csharp", result.Fields["language"]);
         Assert.Equal("false", result.Fields["is_test"]);
         Assert.Equal("1", result.Fields["line_start"]);
@@ -629,7 +654,13 @@ public class WorkspaceSourcePropertiesTests
                 SearchDocument result = Assert.Single(stamped);
                 string expectedPath = sample.Mode is 1 or 3 ? sample.PathValue : sample.IdSource;
 
+                string expectedFileName = expectedPath[(Math.Max(expectedPath.LastIndexOf('/'), expectedPath.LastIndexOf('\\')) + 1)..];
+                string expectedExtension = Path.GetExtension(expectedPath);
+                expectedExtension = expectedExtension.Length > 1 ? expectedExtension[1..].ToLowerInvariant() : string.Empty;
+
                 return result.Fields!["path"] == expectedPath
+                    && result.Fields["filename"] == expectedFileName
+                    && result.Fields["extension"] == expectedExtension
                     && result.Fields["language"] == ReferenceLanguage(expectedPath)
                     && result.Fields["is_test"] == (ReferenceIsTestPath(expectedPath) ? "true" : "false")
                     && (sample.Mode != 2 || result.Fields["keep"] == "2")

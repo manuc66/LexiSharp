@@ -254,13 +254,22 @@ public sealed class WorkspaceCorpusTests
                 d.Id.StartsWith("src/Math.cs#", StringComparison.Ordinal)
                 && d.Text.Contains("public int Add", StringComparison.Ordinal));
             Assert.Equal("src/Math.cs", addChunk.Fields!["path"]);
+            Assert.Equal("Math.cs", addChunk.Fields["filename"]);
+            Assert.Equal("cs", addChunk.Fields["extension"]);
             Assert.Equal("csharp", addChunk.Fields["language"]);
             Assert.Equal("false", addChunk.Fields["is_test"]);
             Assert.Equal("4", addChunk.Fields["line_start"]);
             Assert.True(int.Parse(addChunk.Fields["line_end"]) >= 4);
+            Assert.True(long.Parse(addChunk.Fields["modified_unix_ms"], System.Globalization.CultureInfo.InvariantCulture) > 0);
+            Assert.True(long.Parse(addChunk.Fields["created_unix_ms"], System.Globalization.CultureInfo.InvariantCulture) > 0);
+            Assert.True(long.Parse(addChunk.Fields["size_bytes"], System.Globalization.CultureInfo.InvariantCulture) > 0);
+            Assert.False(string.IsNullOrWhiteSpace(addChunk.Fields["modified_utc"]));
+            Assert.False(string.IsNullOrWhiteSpace(addChunk.Fields["created_utc"]));
 
             SearchDocument testChunk = documents.First(d => d.Id.StartsWith("tests/MathTests.cs#", StringComparison.Ordinal));
             Assert.Equal("tests/MathTests.cs", testChunk.Fields!["path"]);
+            Assert.Equal("MathTests.cs", testChunk.Fields["filename"]);
+            Assert.Equal("cs", testChunk.Fields["extension"]);
             Assert.Equal("csharp", testChunk.Fields["language"]);
             Assert.Equal("true", testChunk.Fields["is_test"]);
 
@@ -268,6 +277,8 @@ public sealed class WorkspaceCorpusTests
             Assert.Equal("markdown", markdownChunk.Fields!["language"]);
             Assert.Equal("false", markdownChunk.Fields["is_test"]);
             Assert.Equal("1", markdownChunk.Fields["line_start"]);
+            Assert.Equal("notes.md", markdownChunk.Fields["filename"]);
+            Assert.Equal("md", markdownChunk.Fields["extension"]);
 
             // The metadata fields are ordinary filter fields for the engine.
             var index = new InMemoryTextIndex(Tokenizer.Default);
@@ -276,6 +287,12 @@ public sealed class WorkspaceCorpusTests
             IReadOnlyList<SearchResult> filtered = engine.Search(
                 "Adds",
                 new SearchOptions { Filter = FilterString.Parse("is_test = true AND language = \"csharp\"") });
+
+            IReadOnlyList<SearchResult> byFileMeta = engine.Search(
+                "Add",
+                new SearchOptions { Filter = FilterString.Parse("filename = \"Math.cs\" AND extension = \"cs\" AND size_bytes > 0 AND modified_unix_ms > 0") });
+            Assert.NotEmpty(byFileMeta);
+            Assert.All(byFileMeta, hit => Assert.Equal("Math.cs", hit.Document.Fields!["filename"]));
 
             Assert.NotEmpty(filtered);
             Assert.All(filtered, hit => Assert.Equal("true", hit.Document.Fields!["is_test"]));

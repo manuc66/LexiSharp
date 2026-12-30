@@ -1777,27 +1777,96 @@ public static class Program
         return new FileScanDelta(changedPaths, changedRelativeIds, removed, current);
     }
 
-    /// <summary>Fast FNV-1a 64-bit content fingerprint over a file's bytes.</summary>
+    /// <summary>Fast content fingerprint over a file's bytes (XxHash64, SIMD-accelerated when available).</summary>
     private static string ComputeFileHash(string path)
     {
-        const ulong offsetBasis = 14695981039346656037UL;
-        const ulong prime = 1099511628211UL;
-        ulong hash = offsetBasis;
-        var buffer = new byte[8192];
+        var hasher = new System.IO.Hashing.XxHash64();
+        Span<byte> buffer = stackalloc byte[8192];
 
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
         int read;
 
-        while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+        while ((read = stream.Read(buffer)) > 0)
+            hasher.Append(buffer[..read]);
+
+        return hasher.GetCurrentHashAsUInt64().ToString("x16", System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    private static IReadOnlyList<LoadedDocument> EnrichWithFileMetadata(string root, IReadOnlyList<LoadedDocument> documents)
+    {
+        if (documents.Count == 0)
+            return documents;
+
+        var result = new List<LoadedDocument>(documents.Count);
+
+        foreach (LoadedDocument document in documents)
         {
-            for (int i = 0; i < read; i++)
+            string fullPath = Path.IsPathRooted(document.Id)
+                ? document.Id
+                : Path.Combine(root, document.Id.Replace('/', Path.DirectorySeparatorChar));
+
+            if (!File.Exists(fullPath))
             {
-                hash ^= buffer[i];
-                hash *= prime;
+                result.Add(document);
+                continue;
             }
+
+            var info = new FileInfo(fullPath);
+            var fields = document.Fields is null
+                ? new Dictionary<string, string>(StringComparer.Ordinal)
+                : new Dictionary<string, string>(document.Fields, StringComparer.Ordinal);
+
+            DateTime modifiedUtc = info.LastWriteTimeUtc;
+            DateTime createdUtc = info.CreationTimeUtc;
+            fields["modified_utc"] = modifiedUtc.ToString("o", System.Globalization.CultureInfo.InvariantCulture);
+            fields["modified_unix_ms"] = new DateTimeOffset(modifiedUtc).ToUnixTimeMilliseconds().ToString(System.Globalization.CultureInfo.InvariantCulture);
+            fields["created_utc"] = createdUtc.ToString("o", System.Globalization.CultureInfo.InvariantCulture);
+            fields["created_unix_ms"] = new DateTimeOffset(createdUtc).ToUnixTimeMilliseconds().ToString(System.Globalization.CultureInfo.InvariantCulture);
+            fields["size_bytes"] = info.Length.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            result.Add(document with { Fields = fields });
         }
 
-        return hash.ToString("x16", System.Globalization.CultureInfo.InvariantCulture);
+        return result;
+    }
+
+    private static IReadOnlyList<SearchDocument> EnrichWithFileMetadata(string root, IReadOnlyList<SearchDocument> documents)
+    {
+        if (documents.Count == 0)
+            return documents;
+
+        var result = new List<SearchDocument>(documents.Count);
+
+        foreach (SearchDocument document in documents)
+        {
+            string sourcePath = document.Fields is { } sourceFields && sourceFields.TryGetValue("path", out string? value)
+                ? value
+                : document.Id.Split('#')[0];
+            string fullPath = Path.IsPathRooted(sourcePath)
+                ? sourcePath
+                : Path.Combine(root, sourcePath.Replace('/', Path.DirectorySeparatorChar));
+
+            if (!File.Exists(fullPath))
+            {
+                result.Add(document);
+                continue;
+            }
+
+            var info = new FileInfo(fullPath);
+            var fields = document.Fields is null
+                ? new Dictionary<string, string>(StringComparer.Ordinal)
+                : new Dictionary<string, string>(document.Fields, StringComparer.Ordinal);
+
+            DateTime modifiedUtc = info.LastWriteTimeUtc;
+            DateTime createdUtc = info.CreationTimeUtc;
+            fields["modified_utc"] = modifiedUtc.ToString("o", System.Globalization.CultureInfo.InvariantCulture);
+            fields["modified_unix_ms"] = new DateTimeOffset(modifiedUtc).ToUnixTimeMilliseconds().ToString(System.Globalization.CultureInfo.InvariantCulture);
+            fields["created_utc"] = createdUtc.ToString("o", System.Globalization.CultureInfo.InvariantCulture);
+            fields["created_unix_ms"] = new DateTimeOffset(createdUtc).ToUnixTimeMilliseconds().ToString(System.Globalization.CultureInfo.InvariantCulture);
+            fields["size_bytes"] = info.Length.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            result.Add(document with { Fields = fields });
+        }
+
+        return result;
     }
 
     private static (IReadOnlyList<LoadedDocument> Markdown, IReadOnlyList<LoadedDocument> Code, IReadOnlyList<SearchDocument> DocumentChunks) LoadWorkspaceSources(
@@ -1845,6 +1914,10 @@ public static class Program
         IReadOnlyList<SearchDocument> documentChunks = includeDocuments
             ? LoadDocumentChunks(root, excluded, patterns, includeFile)
             : Array.Empty<SearchDocument>();
+
+        markdown = EnrichWithFileMetadata(root, markdown);
+        code = EnrichWithFileMetadata(root, code);
+        documentChunks = EnrichWithFileMetadata(root, documentChunks);
 
         if (markdown.Count == 0 && code.Count == 0 && documentChunks.Count == 0)
         {

@@ -71,6 +71,8 @@ internal static class WorkspaceChunkCollapse
         fields.Remove("slide");
         fields.Remove("heading");
         fields["path"] = source;
+        fields["filename"] = WorkspaceMetadata.FileName(source);
+        fields["extension"] = WorkspaceMetadata.Extension(source);
         fields["line_start"] = "1";
         fields["line_end"] = WorkspaceMetadata.LineNumberAt(text.ToString(), Math.Max(0, text.Length - 1))
             .ToString(CultureInfo.InvariantCulture);
