@@ -808,6 +808,11 @@ public sealed class Tokenizer : ISpanTokenizer
         List<string>? terms,
         List<TokenSpan>? spans)
     {
+        // Defensive bound for Flat mode (no Lucene-parity chunking): skip absurdly long runs instead
+        // of normalizing/allocating a giant token on separator-less garbage input.
+        if (!_conditionalJoins && end - start > DefensiveMaxTokenLength)
+            return;
+
         var none = new NormalizedTermsBuilder(default, enabled: false);
 
         do
@@ -1418,4 +1423,11 @@ public sealed class Tokenizer : ISpanTokenizer
     /// not dropped, as the claim about Lucene's <c>maxTokenLength</c> is sometimes read.
     /// </summary>
     private const int MaxTokenLength = 255;
+
+    /// <summary>
+    /// Defensive upper bound for Flat mode, where there is no Lucene-parity chunking. A run longer
+    /// than this is not a real word or identifier; skipping it avoids unbounded normalization and
+    /// allocation on separator-less garbage input.
+    /// </summary>
+    private const int DefensiveMaxTokenLength = 1024;
 }
