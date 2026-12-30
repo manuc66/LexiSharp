@@ -44,8 +44,11 @@ public static class Program
         + "  server (one index in memory, multiple agents). <dir> indexes markdown, text and common\n"
         + "  source files, skipping build/dependency directories and chunking documents for cited context.\n"
         + "  Defaults to '.'.\n"
-        + "  --http <url>         Serve MCP over Streamable HTTP at this URL (e.g. http://localhost:5178).\n"
-        + "                       Use this for a shared instance across multiple coding agents.\n"
+        + "  --http <url>         Serve MCP over Streamable HTTP for a shared instance across agents.\n"
+        + "                       The endpoint defaults to <url>/mcp (a path in <url> overrides it), e.g.\n"
+        + "                       --http http://localhost:5178 serves http://localhost:5178/mcp.\n"
+        + "                       Binds exactly the host/port in <url> with no authentication: prefer a\n"
+        + "                       loopback address unless the network is trusted.\n"
         + "  --documents          Also extract PDF, Word, Excel, PowerPoint, OpenDocument, ebook,\n"
         + "                       email, HTML, CSV and other document formats (OfficeIMO.Reader).\n"
         + "                       A store must be built with 'segment build --documents' instead.\n"
@@ -1196,6 +1199,9 @@ public static class Program
                 case "--http" when i + 1 < args.Length:
                     httpUrl = args[++i];
                     break;
+                case "--http":
+                    Console.Error.WriteLine("--http requires a URL (e.g. http://localhost:5178).");
+                    return 2;
                 case "--model" when i + 1 < args.Length:
                     modelDir = args[++i];
                     break;
@@ -1247,6 +1253,22 @@ public static class Program
         {
             Console.Error.WriteLine("--top-k must be between 1 and 100.");
             return 2;
+        }
+
+        Uri? httpBaseUrl = null;
+        string? httpPath = null;
+
+        if (httpUrl is not null)
+        {
+            try
+            {
+                (httpBaseUrl, httpPath) = ParseHttpEndpoint(httpUrl);
+            }
+            catch (ArgumentException exception)
+            {
+                Console.Error.WriteLine($"Error: {exception.Message}");
+                return 2;
+            }
         }
 
         string analyzerName = analyzer ?? "default";
@@ -1414,12 +1436,12 @@ public static class Program
                 {
                     Console.Error.WriteLine(
                         $"lexisharp mcp: watching {watchPath} for changes");
-                    RunMcpServer(current, httpUrl);
+                    RunMcpServer(current, httpBaseUrl, httpPath);
                 }
             }
             else
             {
-                RunMcpServer(current, httpUrl);
+                RunMcpServer(current, httpBaseUrl, httpPath);
             }
 
             return 0;
@@ -1437,16 +1459,39 @@ public static class Program
         }
     }
 
-    private static void RunMcpServer(McpServer server, string? httpUrl)
+    private static (Uri BaseUrl, string Path) ParseHttpEndpoint(string url)
     {
-        if (string.IsNullOrWhiteSpace(httpUrl))
+        if (!Uri.TryCreate(url, UriKind.Absolute, out Uri? uri)
+            || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)
+            || !string.IsNullOrEmpty(uri.Query)
+            || !string.IsNullOrEmpty(uri.Fragment)
+            || !string.IsNullOrEmpty(uri.UserInfo)
+            || string.IsNullOrEmpty(uri.Host))
+        {
+            throw new ArgumentException(
+                $"Invalid --http URL '{url}': expected http://host[:port][/path] (no query, fragment or credentials).");
+        }
+
+        string path = uri.AbsolutePath;
+        if (string.IsNullOrEmpty(path) || path == "/")
+            path = "/mcp";
+        else
+            path = path.TrimEnd('/');
+
+        return (new Uri($"{uri.Scheme}://{uri.Authority}"), path);
+    }
+
+    private static void RunMcpServer(McpServer server, Uri? httpBaseUrl, string? httpPath)
+    {
+        if (httpBaseUrl is null)
         {
             server.RunAsync(Console.OpenStandardInput(), Console.OpenStandardOutput()).GetAwaiter().GetResult();
             return;
         }
 
+        string url = httpBaseUrl.GetLeftPart(UriPartial.Authority);
         var builder = Microsoft.AspNetCore.Builder.WebApplication.CreateSlimBuilder();
-        builder.WebHost.UseUrls(httpUrl);
+        builder.WebHost.UseUrls(url);
         builder.Services.AddMcpServer(options =>
         {
             ModelContextProtocol.Server.McpServerOptions sdk = server.BuildSdkOptionsForHosting();
@@ -1455,8 +1500,8 @@ public static class Program
             options.Handlers = sdk.Handlers;
         }).WithHttpTransport();
         var app = builder.Build();
-        app.MapMcp();
-        Console.Error.WriteLine($"lexisharp mcp: listening on {httpUrl}");
+        app.MapMcp(httpPath!);
+        Console.Error.WriteLine($"lexisharp mcp: listening on {url}{httpPath}");
         app.Run();
     }
 

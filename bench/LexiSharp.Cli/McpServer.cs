@@ -448,42 +448,48 @@ internal sealed class McpServer
                 : JsonSerializer.SerializeToElement(parameters.Arguments);
 
             long started = Stopwatch.GetTimestamp();
-            Dictionary<string, object?> result = name switch
-            {
-                "search" => CallSearch(args),
-                "context" => CallContext(args),
-                "fetch" => CallFetch(args),
-                "similar" when _model is not null => CallSimilar(args),
-                "explain" => CallExplain(args),
-                "facets" => CallFacets(args),
-                "facet_values" => CallFacetValues(args),
-                "stats" => CallStats(args),
-                _ => throw new McpProtocolException(
-                    name == "similar"
-                        ? "Tool 'similar' requires a model; start the server with --model <checkpoint>."
-                        : $"Unknown tool: {name}",
-                    McpErrorCode.InvalidParams),
-            };
 
-            bool isError = result.TryGetValue("isError", out object? errorFlag) && errorFlag is true;
-            LogToolCall(name, args, started, isError, result, isError ? "tool error" : null);
-
-            object? contentObj = result.TryGetValue("content", out object? c) ? c : null;
-            string text = string.Empty;
-            if (contentObj is IEnumerable<object> blocks)
+            // HTTP serves many agents concurrently while --watch mutates the live indexes;
+            // serialize tool execution with reloads exactly like the in-process message loop.
+            lock (_mutationLock)
             {
-                object? first = blocks.FirstOrDefault();
-                if (first is Dictionary<string, object?> block && block.TryGetValue("text", out object? t))
-                    text = t?.ToString() ?? string.Empty;
+                Dictionary<string, object?> result = name switch
+                {
+                    "search" => CallSearch(args),
+                    "context" => CallContext(args),
+                    "fetch" => CallFetch(args),
+                    "similar" when _model is not null => CallSimilar(args),
+                    "explain" => CallExplain(args),
+                    "facets" => CallFacets(args),
+                    "facet_values" => CallFacetValues(args),
+                    "stats" => CallStats(args),
+                    _ => throw new McpProtocolException(
+                        name == "similar"
+                            ? "Tool 'similar' requires a model; start the server with --model <checkpoint>."
+                            : $"Unknown tool: {name}",
+                        McpErrorCode.InvalidParams),
+                };
+
+                bool isError = result.TryGetValue("isError", out object? errorFlag) && errorFlag is true;
+                LogToolCall(name, args, started, isError, result, isError ? "tool error" : null);
+
+                object? contentObj = result.TryGetValue("content", out object? c) ? c : null;
+                string text = string.Empty;
+                if (contentObj is IEnumerable<object> blocks)
+                {
+                    object? first = blocks.FirstOrDefault();
+                    if (first is Dictionary<string, object?> block && block.TryGetValue("text", out object? t))
+                        text = t?.ToString() ?? string.Empty;
+                }
+
+                object? structured = result.TryGetValue("structuredContent", out object? sc) ? sc : null;
+                return new CallToolResult
+                {
+                    Content = [new TextContentBlock { Text = text }],
+                    StructuredContent = structured is null ? null : JsonSerializer.SerializeToElement(structured),
+                    IsError = isError,
+                };
             }
-
-            object? structured = result.TryGetValue("structuredContent", out object? sc) ? sc : null;
-            return new CallToolResult
-            {
-                Content = [new TextContentBlock { Text = text }],
-                StructuredContent = structured is null ? null : JsonSerializer.SerializeToElement(structured),
-                IsError = isError,
-            };
         }
         catch (McpProtocolException)
         {

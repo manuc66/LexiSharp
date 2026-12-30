@@ -1,15 +1,36 @@
 # MCP server
 
-LexiSharp ships an MCP server over stdio (`lexisharp mcp ...`, JSON-RPC 2.0, one message per line).
+LexiSharp ships an MCP server (`lexisharp mcp ...`) built on the official
+`ModelContextProtocol` .NET SDK.
 
-This page is a small **conformance contract** (what clients can rely on). The automated checks live in `tests/LexiSharp.Tests/McpConformanceTests.cs` and `McpServerTests.cs`.
+This page is a small **conformance contract** (what clients can rely on). The automated checks live in
+`tests/LexiSharp.Tests/McpConformanceTests.cs`, `McpServerTests.cs` and `McpHttpTests.cs`.
 
-## Transport / protocol
+## Transports
+
+### stdio (default)
+
+`lexisharp mcp [<dir>]` speaks MCP over stdin/stdout (JSON-RPC 2.0, one message per line).
 
 - stdout is reserved for JSON-RPC frames (one JSON object per line). Diagnostics/logs go to stderr.
+- One server process per agent; the index lives in that process.
 - `initialize` negotiates a supported protocol version; unsupported requested versions fall back to the server default.
 - Notifications (no `id` / `notifications/*`) produce no response.
 - JSON-RPC errors use standard codes (`-32700` parse, `-32600` invalid request, `-32601` method not found, `-32602` invalid params).
+
+### Streamable HTTP (`--http <url>`)
+
+`lexisharp mcp <dir> --http http://localhost:5178` serves the same tools over MCP **Streamable HTTP**
+for several agents sharing one process and one in-memory index.
+
+- The endpoint is `/mcp` by default: `--http http://localhost:5178` serves `http://localhost:5178/mcp`.
+  A path in the URL overrides it (`--http http://localhost:5178/agents/mcp` serves `/agents/mcp`).
+- Bind host and port come from the URL. The server has **no authentication**: prefer a loopback address
+  (`127.0.0.1` / `localhost`) unless the network is trusted, or put an authenticating reverse proxy in front.
+- The HTTP transport follows the MCP Streamable HTTP contract: JSON or SSE responses with
+  `Accept: application/json, text/event-stream`.
+- `--watch` updates the live shared index in place; concurrent tool calls and reload mutations are
+  serialized so agents never observe a partially updated index.
 
 ## Tools
 
