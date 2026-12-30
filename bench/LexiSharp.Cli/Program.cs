@@ -1722,21 +1722,44 @@ public static class Program
             string relative = FileSystemScan.RelativeId(root, file);
             var info = new FileInfo(file);
             cached.TryGetValue(relative, out FileSignature? cachedSignature);
+            string? hash = cachedSignature?.Hash;
+            bool changed;
+
+            if (cachedSignature is null)
+            {
+                hash = ComputeFileHash(file);
+                changed = true;
+            }
+            else if (cachedSignature.Length != info.Length)
+            {
+                hash = ComputeFileHash(file);
+                changed = true;
+            }
+            else if (cachedSignature.Ticks != info.LastWriteTimeUtc.Ticks)
+            {
+                // mtime changed but size same: compare content hash before reloading.
+                hash = ComputeFileHash(file);
+                changed = cachedSignature.Hash is not null
+                    && !string.Equals(hash, cachedSignature.Hash, StringComparison.Ordinal);
+            }
+            else if (verifyHashes)
+            {
+                hash = ComputeFileHash(file);
+                changed = cachedSignature.Hash is not null
+                    && !string.Equals(hash, cachedSignature.Hash, StringComparison.Ordinal);
+            }
+            else
+            {
+                changed = false;
+            }
+
             var signature = new FileSignature
             {
                 Ticks = info.LastWriteTimeUtc.Ticks,
                 Length = info.Length,
-                Hash = verifyHashes
-                    ? ComputeFileHash(file)
-                    : cachedSignature?.Hash,
+                Hash = hash,
             };
             current[relative] = signature;
-
-            bool changed = cachedSignature is null
-                || cachedSignature.Ticks != signature.Ticks
-                || cachedSignature.Length != signature.Length
-                || (verifyHashes && cachedSignature.Hash is not null
-                    && !string.Equals(cachedSignature.Hash, signature.Hash, StringComparison.Ordinal));
 
             if (changed)
             {
